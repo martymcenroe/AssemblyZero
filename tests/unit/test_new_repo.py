@@ -12,6 +12,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -79,6 +80,12 @@ def run_with_real_git_init(cmd, cwd=None, check=True):
     if cmd[:2] == ["git", "init"]:
         subprocess.run(["git", "init", "-q"], cwd=cwd, check=True)
     return completed(returncode=0)
+
+
+@pytest.fixture(autouse=True)
+def _projects_roots_are_temporary(temporary_projects_roots):
+    """main() reads temporary Projects roots, never this machine's (#4765)."""
+    return temporary_projects_roots
 
 
 class FakeResponse:
@@ -697,7 +704,7 @@ class TestMainAuditMode:
     @patch("new_repo.config")
     def test_T220_audit_nonexistent_directory(self, mock_config, tmp_path):
         """--audit on non-existent directory exits with error."""
-        mock_config.projects_root.return_value = str(tmp_path)
+        _setup_config_mock(mock_config, tmp_path)
         with patch("sys.argv", ["new_repo.py", "NonExistent", "--audit"]):
             with pytest.raises(SystemExit) as exc_info:
                 main()
@@ -707,7 +714,7 @@ class TestMainAuditMode:
     @patch("new_repo.audit_structure")
     def test_T221_audit_existing_directory(self, mock_audit, mock_config, tmp_path):
         """--audit on existing directory calls audit_structure."""
-        mock_config.projects_root.return_value = str(tmp_path)
+        _setup_config_mock(mock_config, tmp_path)
         (tmp_path / "TestProject").mkdir()
         mock_audit.return_value = 0
         with patch("sys.argv", ["new_repo.py", "TestProject", "--audit"]):
@@ -723,7 +730,7 @@ class TestMainDirectoryExists:
     @patch("new_repo.config")
     def test_T230_directory_already_exists(self, mock_config, tmp_path):
         """Exit with error if project directory already exists."""
-        mock_config.projects_root.return_value = str(tmp_path)
+        _setup_config_mock(mock_config, tmp_path)
         (tmp_path / "ExistingProject").mkdir()
         with patch("sys.argv", ["new_repo.py", "ExistingProject"]):
             with pytest.raises(SystemExit) as exc_info:
@@ -738,7 +745,7 @@ class TestMainGitHubAuth:
     @patch("new_repo.get_github_username")
     def test_T240_gh_not_authenticated(self, mock_gh, mock_config, tmp_path):
         """Exit with error when gh CLI is not authenticated."""
-        mock_config.projects_root.return_value = str(tmp_path)
+        _setup_config_mock(mock_config, tmp_path)
         mock_gh.side_effect = subprocess.CalledProcessError(1, "gh")
         with patch("sys.argv", ["new_repo.py", "NewProject"]):
             with pytest.raises(SystemExit) as exc_info:
@@ -748,8 +755,8 @@ class TestMainGitHubAuth:
 
 def _setup_config_mock(mock_config, tmp_path):
     """Configure the mock config object with all required attributes."""
-    mock_config.projects_root.return_value = str(tmp_path)
-    mock_config.projects_root_unix.return_value = "/tmp/projects"
+    mock_config.load_error = None
+    mock_config.new_repo_root.return_value = str(tmp_path)
     mock_config.assemblyzero_root.return_value = str(tmp_path / "AssemblyZero")
 
 
@@ -844,45 +851,95 @@ class TestMainLocalWorkflow:
         assert (tmp_path / "ForceProject").exists()
 
 
+class TestMainReadsTemporaryProjectsRoots:
+    """#4765: main() reads the fleet's Projects roots through projects_root, whose
+    CONFIG_PATH is this machine's own config. Once that config points at a roots
+    setting that leaves out a test's tmp_path, main() refuses the test's
+    new_repo_root. The module's autouse fixture keeps every test here off it."""
+
+    @patch("new_repo.config")
+    @patch("new_repo.run_command")
+    def test_a_pointer_set_on_this_machine_never_decides_a_test_of_main(
+            self, mock_run, mock_config, tmp_path, tmp_path_factory, monkeypatch, capsys):
+        from assemblyzero.core import projects_root
+
+        # The autouse fixture is in force: no pointer, and a temporary derived root.
+        temporary = projects_root.CONFIG_PATH
+        base = tmp_path_factory.getbasetemp()
+        assert temporary != Path.home() / ".assemblyzero" / "config.json"
+        assert temporary.is_relative_to(base) and not temporary.exists()
+        assert projects_root.REPO_ROOT.is_relative_to(base)
+        assert projects_root.roots_source() == projects_root.DERIVED
+
+        _setup_config_mock(mock_config, tmp_path)
+        mock_run.side_effect = run_with_real_git_init
+        argv = ["new_repo.py", "Isolated4765", "--no-github"]
+
+        # A machine whose pointer names a setting that leaves tmp_path out: the
+        # refusal every test of main() here would meet without the fixture.
+        elsewhere = tmp_path_factory.mktemp("elsewhere")
+        setting = elsewhere / "roots.json"
+        setting.write_text(json.dumps({"roots": [str(elsewhere)]}), encoding="utf-8")
+        machine = elsewhere / "config.json"
+        machine.write_text(json.dumps(
+            {"paths": {"projects_roots_file": {"unix": str(setting)}}}), encoding="utf-8")
+        monkeypatch.setattr(projects_root, "CONFIG_PATH", machine)
+        with patch("sys.argv", argv), pytest.raises(SystemExit) as exc_info:
+            main()
+        assert exc_info.value.code == 1
+        assert str(setting) in capsys.readouterr().err
+        assert not (tmp_path / "Isolated4765").exists()
+
+        # The fixture's config again: the same run proceeds and builds under tmp_path.
+        monkeypatch.setattr(projects_root, "CONFIG_PATH", temporary)
+        with patch("sys.argv", argv):
+            main()
+        assert (tmp_path / "Isolated4765").is_dir()
+
+
 # ===========================================================================
-# Pillar 1 — Required --cerberus-pem (#1206) + GitHub-side verification (#1200, #1202)
+# Pillar 1 — No Cerberus PEM (#4728; optional by #4724, required by #1206) +
+# GitHub-side verification (#1200, #1202)
 # ===========================================================================
 
-import base64 as _base64  # noqa: E402
-
+from _github_app_jwt import mint_app_jwt
 from new_repo import (  # noqa: E402
-    _CANONICAL_AUTO_REVIEWER_CALLER,
-    _mint_github_app_jwt,
     _parse_sentinel_app_bundle,
     run_pr_sentinel_check,
     verify_branch_protection_on_origin,
     verify_pr_sentinel_installation,
     verify_repo_settings_on_origin,
-    verify_workflow_content_on_origin,
 )
 
 
-class TestCerberusPemRequired:
-    """T290-T292: --cerberus-pem is REQUIRED for new GitHub repos (#1206).
+class TestCerberusPemOptional:
+    """T290-T292: a new GitHub repo takes no Cerberus PEM (#4724, #4728).
 
-    The DEFAULT_CERBERUS_PEM_GPG patch in T290 forces the default-PEM-fallback
-    branch (#1543) to miss, so the test continues to exercise the exit-1 path
-    even on a developer machine that has the real encrypted PEM at the
-    canonical location.
+    #1206 required one, because the Auto Review caller signed Cerberus's
+    approval with the per-repo secrets the PEM deploys. Auto Review is retired
+    (#3663) and nothing else reads them: the pr-sentinel Worker approves with
+    its own copy of the key. #4724 made the PEM optional and dropped the #1543
+    fallback to ~/.secrets/cerberus-pem.gpg; #4728 removed the two PEM flags
+    with the deploy tool they called. The full GitHub-path run is in
+    tests/unit/test_cerberus_after_auto_review.py, and the refused flags in
+    tests/unit/test_cerberus_secret_deploy_retired.py.
     """
 
-    @patch("new_repo.DEFAULT_CERBERUS_PEM_GPG",
-           Path("/nonexistent-for-T290/cerberus-pem.gpg"))
     @patch("new_repo.config")
-    def test_T290_missing_pem_without_no_github_exits_one(self, mock_config, tmp_path):
-        """Without --cerberus-pem and without --no-github, exit 1 BEFORE any creation."""
+    def test_T290_missing_pem_without_no_github_proceeds_to_creation(self, mock_config, tmp_path):
+        """Without --no-github, main hands off to creation, and the args carry no PEM."""
         _setup_config_mock(mock_config, tmp_path)
-        with patch("sys.argv", ["new_repo.py", "RequiredTest"]):
-            with pytest.raises(SystemExit) as exc_info:
-                main()
-            assert exc_info.value.code == 1
-        # Pre-flight must exit BEFORE creating the local directory.
-        assert not (tmp_path / "RequiredTest").exists()
+        seen = {}
+
+        def record(project_path, args, github_user):
+            seen["args"] = args
+
+        with patch("new_repo.get_github_username", return_value="owner"), \
+                patch("new_repo._create_repo", side_effect=record), \
+                patch("sys.argv", ["new_repo.py", "OptionalTest"]):
+            main()  # should NOT exit
+        assert not hasattr(seen["args"], "cerberus_pem")
+        assert not hasattr(seen["args"], "cerberus_pem_gpg")
 
     @patch("new_repo.config")
     @patch("new_repo.run_command")
@@ -895,36 +952,37 @@ class TestCerberusPemRequired:
         assert (tmp_path / "NoGitTest").exists()
 
     @patch("new_repo.config")
-    def test_T292_cerberus_pem_plus_no_github_still_conflict(self, mock_config, tmp_path):
-        """Pre-existing conflict check still fires: --cerberus-pem + --no-github → exit 1."""
+    def test_T292_cerberus_pem_is_refused_with_or_without_no_github(self, mock_config, tmp_path):
+        """--cerberus-pem is no longer a flag (#4728): argparse refuses it, exit 2."""
         _setup_config_mock(mock_config, tmp_path)
-        with patch("sys.argv", [
-            "new_repo.py", "ConflictTest", "--no-github", "--cerberus-pem", "/tmp/fake.pem",
-        ]):
-            with pytest.raises(SystemExit) as exc_info:
-                main()
-            assert exc_info.value.code == 1
+        for extra in ([], ["--no-github"]):
+            with patch("sys.argv", [
+                "new_repo.py", "ConflictTest", *extra, "--cerberus-pem", "/nowhere/fake.pem",
+            ]):
+                with pytest.raises(SystemExit) as exc_info:
+                    main()
+                assert exc_info.value.code == 2
+        assert not (tmp_path / "ConflictTest").exists()
 
     @patch("new_repo.config")
-    def test_T292b_default_gpg_fallback_used_when_neither_flag_passed(
+    def test_T292b_no_default_gpg_fallback_when_neither_flag_passed(
             self, mock_config, tmp_path, capsys):
-        """When neither flag passed AND DEFAULT_CERBERUS_PEM_GPG exists → fallback fires (#1543).
+        """An encrypted PEM at the canonical path is NOT picked up by itself (#4724).
 
-        Uses an invalid name so the script exits AFTER the fallback prints its
-        confirmation line but BEFORE any GitHub creation logic is reached.
+        Uses an invalid name so the script exits at validate_name, which runs
+        after the place the #1543 fallback used to print its confirmation line.
         """
         _setup_config_mock(mock_config, tmp_path)
-        fake_pem = tmp_path / "fake-cerberus-pem.gpg"
-        fake_pem.write_bytes(b"fake encrypted blob")
-        with patch("new_repo.DEFAULT_CERBERUS_PEM_GPG", fake_pem):
-            # "bad/name" fails validate_name's regex, exiting 1 — but AFTER the
-            # default-fallback block, so the confirmation line still prints.
-            with patch("sys.argv", ["new_repo.py", "bad/name"]):
-                with pytest.raises(SystemExit):
-                    main()
+        home = tmp_path / "home"
+        (home / ".secrets").mkdir(parents=True)
+        (home / ".secrets" / "cerberus-pem.gpg").write_bytes(b"fake encrypted blob")
+        with patch("new_repo.Path.home", return_value=home), \
+                patch("sys.argv", ["new_repo.py", "bad/name"]), \
+                pytest.raises(SystemExit):
+            main()
         captured = capsys.readouterr().out
-        assert "Using Cerberus PEM:" in captured
-        assert str(fake_pem) in captured
+        assert "Using Cerberus PEM:" not in captured
+        assert "cerberus-pem.gpg" not in captured
 
 
 class TestVerifyBranchProtection:
@@ -1005,48 +1063,6 @@ class TestVerifyRepoSettings:
         ok, msg = verify_repo_settings_on_origin("owner", "repo", "pat")
         assert ok is False
         assert "has_wiki" in msg
-
-
-class TestVerifyWorkflowContent:
-    """T298-T299: verify_workflow_content_on_origin — the #1193 regression test."""
-
-    @patch("new_repo._request_with_retry")
-    def test_T298_pass_when_content_matches_canonical(self, mock_req):
-        """Origin content == _CANONICAL_AUTO_REVIEWER_CALLER → (True, ...)."""
-        encoded = _base64.b64encode(
-            _CANONICAL_AUTO_REVIEWER_CALLER.encode("utf-8")
-        ).decode("ascii")
-        mock_resp = FakeResponse(200, payload={"content": encoded})
-        mock_req.return_value = mock_resp
-        ok, msg = verify_workflow_content_on_origin("owner", "repo", "pat")
-        assert ok is True
-
-    @patch("new_repo._request_with_retry")
-    def test_T299_fail_when_old_format_signature(self, mock_req):
-        """Origin content uses OLD caller format → (False, ...). The #1193 failure mode.
-
-        OLD format: `name: auto-reviewer` (lowercase), no permissions: block,
-        no with: required_checks input, secrets: inherit. Reusable workflow
-        fails with startup_failure.
-        """
-        old_format = (
-            "name: auto-reviewer\n"
-            "\n"
-            "on:\n"
-            "  pull_request:\n"
-            "    types: [opened, synchronize, reopened]\n"
-            "\n"
-            "jobs:\n"
-            "  review:\n"
-            "    uses: martymcenroe/AssemblyZero/.github/workflows/auto-reviewer.yml@main\n"
-            "    secrets: inherit\n"
-        )
-        encoded = _base64.b64encode(old_format.encode("utf-8")).decode("ascii")
-        mock_resp = FakeResponse(200, payload={"content": encoded})
-        mock_req.return_value = mock_resp
-        ok, msg = verify_workflow_content_on_origin("owner", "repo", "pat")
-        assert ok is False
-        assert "differs from canonical" in msg
 
 
 class TestVerifyPrSentinelInstallation:
@@ -1137,7 +1153,7 @@ class TestSentinelAppBundleAndJwt:
         from cryptography.hazmat.primitives.asymmetric import padding
 
         pem = self._test_pem()
-        token = _mint_github_app_jwt("123456", pem)
+        token = mint_app_jwt("123456", pem)
         header_b64, payload_b64, sig_b64 = token.split(".")
 
         def unb64(seg: str) -> bytes:
@@ -1160,37 +1176,122 @@ class TestSentinelAppBundleAndJwt:
         )
 
 
-class TestRunPrSentinelCheck:
-    """T314-T317: run_pr_sentinel_check three-state dispatch (#1822).
+import new_repo as _new_repo_module
 
-    "skip" outcomes must NOT count toward the GitHub-side denominator —
-    that is the whole point of the fix: an unperformable check must not
-    produce the WARNING banner.
+# The module new_repo's pr_sentinel_app_session really comes from, so a test
+# fakes the subprocess boundary of the session new_repo calls.
+_PAT_SESSION = sys.modules[_new_repo_module.pr_sentinel_app_session.__module__]
+
+# What gpg-agent answers when the operator presses Cancel in the passphrase box.
+AGENT_CANCELLED = "ERR 83886179 Operation cancelled <Pinentry>\n"
+
+
+def _gpg_boundary(agent_stdout: str, gpg: subprocess.CompletedProcess | None = None):
+    """A stand-in for _pat_session's subprocess module (#4785).
+
+    gpg-connect-agent answers `agent_stdout`; gpg, when it is reached, answers
+    `gpg`. Any other command fails the test. `calls` records each program run.
+    """
+    calls: list[str] = []
+
+    def run(cmd, *args, **kwargs):
+        calls.append(cmd[0])
+        if cmd[0] == "gpg-connect-agent":
+            return subprocess.CompletedProcess(cmd, 0, stdout=agent_stdout, stderr="")
+        if cmd[0] == "gpg" and gpg is not None:
+            return gpg
+        raise AssertionError(f"a test reached an unexpected command: {cmd[0]}")
+
+    return SimpleNamespace(run=run, calls=calls)
+
+
+class TestRunPrSentinelCheck:
+    """T314-T321: run_pr_sentinel_check's three outcomes (#1822, #4785).
+
+    A check that could not run is a counted failure: a missing key file, a
+    failed decrypt, a malformed bundle. Only the operator's own cancel of the
+    passphrase prompt is "declined", which stays out of the count.
     """
 
-    def test_T314_skip_when_bundle_not_provisioned(self, tmp_path):
-        """Missing encrypted bundle → ('skip', not attempted)."""
-        outcome, msg = run_pr_sentinel_check(
-            "martymcenroe", "repo-name", tmp_path / "absent.gpg",
+    def test_T314_missing_key_file_fails_and_names_the_file_and_program(self, tmp_path):
+        """Missing encrypted bundle → ('fail', the file and the program that creates it)."""
+        absent = tmp_path / "absent.gpg"
+        outcome, msg = run_pr_sentinel_check("martymcenroe", "repo-name", absent)
+        assert outcome == "fail"
+        assert msg == (
+            f"key file not found: {absent}; create it with "
+            "tools/store_pr_sentinel_app_key.py. The check did not run"
         )
-        assert outcome == "skip"
-        assert "not provisioned" in msg
-        assert "not attempted" in msg
+
+    def test_T315_cancel_in_the_passphrase_box_is_declined(self, tmp_path, monkeypatch):
+        """The real cancel path: gpg-agent answers Operation cancelled, and
+        _pat_session raises its declined error, which the check reports as
+        declined. gpg never runs."""
+        bundle = tmp_path / "pr-sentinel-app.gpg"
+        bundle.write_bytes(b"not a real bundle")
+        # mock-ok: subprocess boundary; the agent's answer when he presses Cancel.
+        boundary = _gpg_boundary(AGENT_CANCELLED)
+        monkeypatch.setattr(_PAT_SESSION, "subprocess", boundary)
+        outcome, msg = run_pr_sentinel_check("martymcenroe", "repo-name", bundle)
+        assert outcome == "declined"
+        assert msg == "you cancelled its passphrase prompt; the check did not run"
+        assert boundary.calls == ["gpg-connect-agent"]
+
+    def test_T318_cancel_reported_by_gpg_itself_is_declined(self, tmp_path, monkeypatch):
+        """The second cancel path in pr_sentinel_app_session: the box gave a
+        passphrase and gpg's own stderr says cancelled."""
+        bundle = tmp_path / "pr-sentinel-app.gpg"
+        bundle.write_bytes(b"not a real bundle")
+        gpg = subprocess.CompletedProcess(
+            ["gpg"], 2, stdout="", stderr="gpg: cancelled by user",
+        )
+        # mock-ok: subprocess boundary; a passphrase from the box, then gpg's cancel.
+        boundary = _gpg_boundary("OK 70617373\n", gpg)
+        monkeypatch.setattr(_PAT_SESSION, "subprocess", boundary)
+        outcome, _ = run_pr_sentinel_check("martymcenroe", "repo-name", bundle)
+        assert outcome == "declined"
+        assert boundary.calls == ["gpg-connect-agent", "gpg"]
+
+    def test_T319_no_prompt_shown_is_a_failure_not_a_decline(self, tmp_path, monkeypatch):
+        """gpg could not show its prompt (PinentryUnavailable): nothing was
+        asked of the operator, so nothing was declined. Counted as failed."""
+        bundle = tmp_path / "pr-sentinel-app.gpg"
+        bundle.write_bytes(b"not a real bundle")
+        # mock-ok: subprocess boundary; the agent's answer with no pinentry to draw.
+        boundary = _gpg_boundary("ERR 67108949 No pinentry <GPG Agent>\n")
+        monkeypatch.setattr(_PAT_SESSION, "subprocess", boundary)
+        outcome, msg = run_pr_sentinel_check("martymcenroe", "repo-name", bundle)
+        assert outcome == "fail"
+        assert msg.startswith("credential unavailable: gpg could not show the passphrase prompt")
+        assert msg.endswith("; the check did not run")
 
     @patch("new_repo.pr_sentinel_app_session")
-    def test_T315_skip_when_decrypt_declined(self, mock_session, tmp_path):
-        """Operator cancels pinentry (RuntimeError) → ('skip', ...)."""
+    def test_T320_failed_decrypt_is_a_failure(self, mock_session, tmp_path):
+        """A decrypt that failed after its retries → ('fail', ...), counted."""
         mock_session.side_effect = RuntimeError(
-            "decrypt declined by operator (pinentry cancelled)"
+            "gpg decrypt of pr-sentinel App bundle failed after 3 attempts. Last error: bad"
         )
         outcome, msg = run_pr_sentinel_check(
             "martymcenroe", "repo-name", tmp_path / "any.gpg",
         )
-        assert outcome == "skip"
-        assert "declined" in msg
+        assert outcome == "fail"
+        assert "failed after 3 attempts" in msg
+        assert msg.endswith("; the check did not run")
+
+    @patch("new_repo._parse_sentinel_app_bundle")
+    @patch("new_repo.pr_sentinel_app_session")
+    def test_T321_malformed_bundle_is_a_failure(self, mock_session, mock_parse, tmp_path):
+        """A bundle that decrypts but does not parse → ('fail', ...), counted."""
+        mock_session.side_effect = FakeSession("garbage")
+        mock_parse.side_effect = ValueError("no App ID on line 1")
+        outcome, msg = run_pr_sentinel_check(
+            "martymcenroe", "repo-name", tmp_path / "any.gpg",
+        )
+        assert outcome == "fail"
+        assert msg == "credential bundle malformed: no App ID on line 1; the check did not run"
 
     @patch("new_repo.verify_pr_sentinel_installation")
-    @patch("new_repo._mint_github_app_jwt")
+    @patch("_github_app_jwt.mint_app_jwt")
     @patch("new_repo._parse_sentinel_app_bundle")
     @patch("new_repo.pr_sentinel_app_session")
     def test_T316_pass_when_verified(
@@ -1210,9 +1311,26 @@ class TestRunPrSentinelCheck:
         # Proof-of-life: the credential was borrowed through `with`, and given
         # back. A pair of bare mocks could not tell this from never running.
         assert (session.entered, session.exited) == (1, 1)
+        # The one copy of the JWT code minted the token the probe sent (#4791).
+        mock_mint.assert_called_once_with("123456", "PEM")
+        mock_verify.assert_called_once_with("martymcenroe", "repo-name", "jwt")
+
+    def test_T325_new_repo_keeps_no_jwt_code_of_its_own(self):
+        """#4791: new_repo.py defines no JWT minting function and loads no
+        private key itself; the check mints through _github_app_jwt."""
+        import ast
+
+        assert not hasattr(_new_repo_module, "_mint_github_app_jwt")
+        assert _new_repo_module._github_app_jwt.mint_app_jwt is mint_app_jwt
+        tree = ast.parse(Path(_new_repo_module.__file__).read_text(encoding="utf-8"))
+        names = {n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+        assert not [n for n in names if "jwt" in n.lower()]
+        loads = [n for n in ast.walk(tree)
+                 if isinstance(n, ast.Attribute) and n.attr == "load_pem_private_key"]
+        assert loads == []
 
     @patch("new_repo.verify_pr_sentinel_installation")
-    @patch("new_repo._mint_github_app_jwt")
+    @patch("_github_app_jwt.mint_app_jwt")
     @patch("new_repo._parse_sentinel_app_bundle")
     @patch("new_repo.pr_sentinel_app_session")
     def test_T317_fail_when_app_absent(
@@ -1229,6 +1347,71 @@ class TestRunPrSentinelCheck:
         )
         assert outcome == "fail"
         assert "NOT installed" in msg
+
+
+from new_repo import failed_steps, pr_sentinel_summary
+
+MISSING_KEY_MSG = (
+    "key file not found: /home/someone/.secrets/pr-sentinel-app.gpg; create it "
+    "with tools/store_pr_sentinel_app_key.py. The check did not run"
+)
+
+
+def _clean_run(**overrides):
+    """failed_steps' arguments for a run where every step succeeded."""
+    flags = {
+        "no_github": False,
+        "local_checks": (7, 7),
+        "github_created": True,
+        "push_succeeded": True,
+        "repo_settings_ok": True,
+        "protection_ok": True,
+        "hook_results": [],
+        "gh_checks": (3, 3),
+    }
+    flags.update(overrides)
+    return flags
+
+
+class TestPrSentinelOutcomeInTheRunResult:
+    """T322-T324: the pr-sentinel outcome in failed_steps and SUMMARY (#4785)."""
+
+    def test_T322_a_failed_check_is_a_failed_step_that_names_its_cause(self):
+        failed = failed_steps(**_clean_run(
+            gh_checks=(2, 3), pr_sentinel=("fail", MISSING_KEY_MSG),
+        ))
+        assert failed == [
+            "GitHub-side verification (2/3)",
+            f"pr-sentinel check ({MISSING_KEY_MSG})",
+        ]
+
+    @pytest.mark.parametrize("result", [
+        ("pass", "App installation covers this repo (id 1)"),
+        ("declined", "you cancelled its passphrase prompt; the check did not run"),
+        None,
+    ], ids=["pass", "declined", "never-ran"])
+    def test_T323_pass_declined_or_absent_is_no_failed_step(self, result):
+        assert failed_steps(**_clean_run(pr_sentinel=result)) == []
+
+    def test_T323b_no_github_repo_judges_no_pr_sentinel_outcome(self):
+        """No repo was created: the failed step is the repo, not a check of it."""
+        failed = failed_steps(**_clean_run(
+            github_created=False, gh_checks=(0, 0), pr_sentinel=("fail", "x"),
+        ))
+        assert "pr-sentinel check (x)" not in failed
+        assert "GitHub repo" in failed
+
+    @pytest.mark.parametrize("result,github_created,expected", [
+        (("pass", "covers"), True, "passed"),
+        (("fail", MISSING_KEY_MSG), True, f"FAILED: {MISSING_KEY_MSG}"),
+        (("declined", "cancelled"), True, "declined"),
+        (None, False, "not run (no GitHub repo)"),
+        (None, True, "not run (the run stopped before it)"),
+    ], ids=["passed", "failed", "declined", "no-repo", "stopped"])
+    def test_T324_summary_names_the_outcome_on_every_run(
+        self, result, github_created, expected,
+    ):
+        assert pr_sentinel_summary(result, github_created) == expected
 
 
 # ===========================================================================
@@ -1539,29 +1722,16 @@ class TestGitHubRepoNameCasePreservation:
 
 
 class TestCerberusPostDeployAdvice:
-    """#134 supersedes #1536. The post-deploy advice must NOT branch.
+    """#134 superseded #1536; #4728 removed the deploy the advice followed.
 
-    #1536 split the advice by flow: the plaintext flow (`--cerberus-pem`)
-    deletes the .pem, so it was told to revoke as belt-and-braces, while
-    the encrypted-reusable flow (`--cerberus-pem-gpg`) was told not to,
-    because revoking would invalidate the blob it had just kept.
-
-    That split asks the wrong question. Revoking does not retire an
-    on-disk copy — it removes the PUBLIC half registered on the App, so
-    GitHub can no longer validate a JWT signed by that key, and the
-    REVIEWER_APP_PRIVATE_KEY secret the run just deployed becomes dead
-    bytes. No installation token, no approving review, mergeable_state
-    stuck at `blocked` — in the new repo AND in every other repo holding
-    the same key.
-
-    The question is not "did a plaintext file survive this run". It is
-    "is this key deployed anywhere", and after either flow the answer is
-    yes, because deploying it is the point of the run. So the advice is
-    the same on both paths: keep the key active, rotate via runbook 0939.
-
-    These tests previously asserted the presence of the revoke
-    instruction, which is how the defect stayed shipped through a green
-    suite. They now assert its absence.
+    #1536 told the plaintext `--cerberus-pem` flow to revoke the App key
+    after deploying it. Revoking does not retire an on-disk copy: it removes
+    the PUBLIC half registered on the App, so GitHub can no longer validate a
+    JWT signed by that key. #134 replaced that with "keep the key active,
+    rotate via runbook 0939". Since #4728 the scaffolder deploys no Cerberus
+    key at all, so it prints no post-deploy advice; the keep-active rule, which
+    still binds because the pr-sentinel Worker signs with the App key, lives
+    in runbook 0939 (tests/unit/test_new_repo_guidance.py holds it there).
     """
 
     def test_no_revoke_instruction_on_any_flow(self):
@@ -1569,43 +1739,18 @@ class TestCerberusPostDeployAdvice:
         script = Path(__file__).resolve().parent.parent.parent / "tools" / "new_repo.py"
         content = script.read_text(encoding="utf-8")
         assert "REMEMBER to revoke the key in the app UI" not in content, (
-            "#134: deploy-then-revoke instruction is back. Revoking "
-            "invalidates the Actions secret this run just deployed."
+            "#134: deploy-then-revoke instruction is back. Revoking the App "
+            "key stops the pr-sentinel Worker approving as Cerberus."
         )
         assert "Revoke the key you just used" not in content
 
-    def test_keep_active_guidance_is_present_on_both_flows(self):
-        """Deleting the bad advice without replacing it would pass the test
-        above and leave the operator at a Revoke button with no guidance."""
+    def test_the_scaffolder_gives_no_post_deploy_advice(self):
+        """Nothing is deployed, so nothing is reported as deployed (#4728)."""
         from pathlib import Path
         script = Path(__file__).resolve().parent.parent.parent / "tools" / "new_repo.py"
         content = script.read_text(encoding="utf-8")
-        assert "do NOT revoke" in content or "Do NOT revoke" in content
-        assert "0939" in content, "must point at the rotation runbook"
-
-    def test_anchor_comment_naming_issue_present(self):
-        """A comment naming #134 should sit at the cerberus_status branch so
-        the next reader does not re-derive the on-disk model and
-        re-introduce the split."""
-        from pathlib import Path
-        script = Path(__file__).resolve().parent.parent.parent / "tools" / "new_repo.py"
-        content = script.read_text(encoding="utf-8")
-        assert "#134" in content
-        # The #1536 anchor must be near the `elif cerberus_status == \"OK\":`
-        # branch (within a few hundred chars BEFORE the branch text — the
-        # anchor comment introduces the conditional).
-        branch_loc = content.find('elif cerberus_status == "OK":')
-        anchor = content.find("#1536")
-        assert branch_loc != -1 and anchor != -1
-        delta = branch_loc - anchor
-        # Comment may sit ON the same logical block as the branch, so the
-        # offset is small in either direction; just check they are within
-        # 800 chars of each other.
-        assert abs(delta) < 800, (
-            f"#1536 anchor at offset {anchor}; cerberus_status branch at "
-            f"{branch_loc} (delta={delta}). The fix-anchor comment is no "
-            "longer adjacent to the cerberus advice branch."
-        )
+        assert "Cerberus secrets deployed and verified" not in content
+        assert "cerberus_status" not in content
 
 
 # ===========================================================================

@@ -31,9 +31,16 @@ import re
 import subprocess
 import sys
 import tomllib
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from types import ModuleType
 from typing import Any
+
+# Every Projects root the fleet keeps (#4773). A new repository's name is
+# refused when any root already holds it, and --audit looks under each root
+# (#4765, #4778). Called through the module, so a test's roots take effect.
+from assemblyzero.core import projects_root as fleet_roots
 
 # Import AssemblyZero config for path resolution
 try:
@@ -43,12 +50,6 @@ except ImportError:
     sys.path.insert(0, str(Path(__file__).parent))
     from assemblyzero_config import _spellings, config
 
-# Cerberus secret deploy helpers (used by --cerberus-pem flag)
-try:
-    from deploy_cerberus_secrets import deploy_to_repo, verify_secrets
-except ImportError:
-    sys.path.insert(0, str(Path(__file__).parent))
-
 # Dependabot enablement (#1331) — runs at step 20, inside the same
 # classic_pat_session as steps 13-19 so it shares the in-process PAT.
 try:
@@ -56,7 +57,6 @@ try:
 except ImportError:
     sys.path.insert(0, str(Path(__file__).parent))
     from enable_dependabot import enable_dependabot_for_repo
-    from deploy_cerberus_secrets import deploy_to_repo, verify_secrets
 
 # #2182: npm manifest inspection, shared so the enabling side and any later
 # audit agree on what "has a runnable test script" means.
@@ -65,6 +65,15 @@ try:
 except ImportError:
     sys.path.insert(0, str(Path(__file__).parent))
     from _npm_manifest import dirs_missing_test_script
+
+# The App JWT the pr-sentinel installation check sends (#1822). One copy of
+# the minting code, shared with tools/store_pr_sentinel_app_key.py (#4791).
+# Called through the module, so a test patches it in one place.
+try:
+    import _github_app_jwt
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).parent))
+    import _github_app_jwt
 
 # In-process classic PAT for privileged REST calls (ADR-0216).
 # Branch protection PUT and repo settings PATCH used to shell out to
@@ -75,17 +84,21 @@ except ImportError:
 import requests  # noqa: E402
 try:
     from _pat_session import (
+        DEFAULT_PAT_PATH,
+        SECRET_CLASSIC_PAT,
+        SECRET_PR_SENTINEL_APP,
         PinentryUnavailable,
         classic_pat_session,
-        cerberus_pem_session,
         pr_sentinel_app_session,
     )
 except ImportError:
     sys.path.insert(0, str(Path(__file__).parent))
     from _pat_session import (
+        DEFAULT_PAT_PATH,
+        SECRET_CLASSIC_PAT,
+        SECRET_PR_SENTINEL_APP,
         PinentryUnavailable,
         classic_pat_session,
-        cerberus_pem_session,
         pr_sentinel_app_session,
     )
 
@@ -106,24 +119,30 @@ class SchemaValidationError(Exception):
 # Default schema location: co-located with standard 0009
 _DEFAULT_SCHEMA_PATH = Path(__file__).parent.parent / "docs" / "standards" / "0009-structure-schema.json"
 
-# Canonical location for the encrypted Cerberus App private key per
-# ADR-0216 / runbook 0927. When neither --cerberus-pem nor --cerberus-pem-gpg
-# is passed, main() falls back to this path so repeat invocations don't need
-# to retype the flag every time. Tests patch this constant to a non-existent
-# path to exercise the missing-PEM error branch (#1543).
-DEFAULT_CERBERUS_PEM_GPG = Path.home() / ".secrets" / "cerberus-pem.gpg"
+# No Cerberus PEM at all (#4724, #4728). The per-repository Cerberus secrets
+# are read by nothing since Auto Review's retirement (#3663), so the scaffolder
+# deploys none: the --cerberus-pem and --cerberus-pem-gpg flags went with the
+# retired Cerberus deploy tool, whose helpers they called, and the #1543
+# fallback to ~/.secrets/cerberus-pem.gpg went with the #1206 gate.
 
 # Canonical location for the encrypted pr-sentinel App credential bundle
 # (App ID on line 1, private-key PEM after), used by the installation
-# check (#1822). Absent file => the check reports "unverifiable" and is
-# excluded from the GitHub-side pass/fail denominator entirely — an
-# unperformable check must not produce a warning banner.
+# check (#1822). Absent file => the check fails and is counted (#4785):
+# a check that never ran is never folded into a pass.
+# tools/store_pr_sentinel_app_key.py creates the file.
 DEFAULT_PR_SENTINEL_APP_GPG = Path.home() / ".secrets" / "pr-sentinel-app.gpg"
+
+# How _pat_session words a cancelled passphrase prompt (#4785). The only
+# failure to decrypt that is the operator's own decision, and so the only
+# pr-sentinel outcome kept out of the GitHub-side count.
+PINENTRY_DECLINED = "decrypt declined by operator"
 
 # Operator-owned list of post-create hook modules (#3588, ADR-0216 section 8):
 # one absolute path per line, '#' starts a comment. Lives outside every repo,
 # so this public script never names what the hooks do or which repos they
-# serve. Absent file => no hooks.
+# serve. Empty file => no hooks, on purpose. Absent file => a GitHub run fails
+# (#4186): the list lives under each side's own home, so a run from the side
+# without one would skip every hook and still report success.
 DEFAULT_POST_CREATE_HOOKS = Path.home() / ".claude" / "new-repo-post-create-hooks.txt"
 
 
@@ -545,21 +564,41 @@ def create_project_json(project_path: Path, name: str, github_user: str) -> None
     project_json_path.write_text(json.dumps(project_json, indent=2) + "\n", encoding='utf-8')
 
 
+def windows_spelling(path: Path) -> str:
+    """How Windows names `path`, for PROJECT_ROOT_WINDOWS (#4180, #4763).
+
+    A path on a Windows drive has its `C:\\...` spelling. A path on Ubuntu's own
+    disk has none of its own: Windows reaches it through the WSL share,
+    `\\\\wsl.localhost\\<distro>\\home\\...`, for the distro this runs in. With
+    WSL_DISTRO_NAME unset there is no such share, and the POSIX path is kept.
+    """
+    spelled = _spellings(path)["windows"]
+    posix = path.as_posix()
+    distro = os.environ.get("WSL_DISTRO_NAME", "")
+    if spelled != posix or not distro or not posix.startswith("/"):
+        return spelled
+    return "\\\\wsl.localhost\\" + distro + posix.replace("/", "\\")
+
+
 def project_json_content(project_path: Path, name: str, github_user: str) -> dict:
     """What create_project_json writes, built without touching the disk."""
-    # Get path formats from config
-    projects_root_unix = config.projects_root_unix()
+    # Every path naming the repository comes from where it is (#4763), never
+    # from the Projects root: a repository on ext4 is not under that root.
+    project_unix = _spellings(project_path)["unix"]
+    # AssemblyZero's own location, wherever the new repository is (#4763). Its
+    # Windows spelling, C:\... or on ext4 the POSIX path: assemblyzero-generate
+    # reads either on both sides (#4775), as it reads every file written so far.
     assemblyzero_root_windows = config.assemblyzero_root()
 
     return {
         "variables": {
-            "PROJECT_ROOT": f"{projects_root_unix}/{name}",
+            "PROJECT_ROOT": project_unix,
             # The Windows spelling whichever side runs this: from Ubuntu,
-            # project_path is /mnt/c/... (#4180).
-            "PROJECT_ROOT_WINDOWS": _spellings(project_path)["windows"],
+            # project_path is /mnt/c/... (#4180), or on ext4 the WSL share (#4763).
+            "PROJECT_ROOT_WINDOWS": windows_spelling(project_path),
             "PROJECT_NAME": name,
             "GITHUB_REPO": f"{github_user}/{name}",
-            "TOOLS_DIR": f"{projects_root_unix}/{name}/tools",
+            "TOOLS_DIR": f"{project_unix}/tools",
             "WORKTREE_PATTERN": f"{name}-{{ID}}"
         },
         "inherit_from": assemblyzero_root_windows,
@@ -709,8 +748,20 @@ def create_claude_md(
     github_user: str,
     project_type: str = "minimal",
 ) -> None:
+    """Create the project CLAUDE.md file, holding claude_md_content()."""
+    claude_md_path = project_path / "CLAUDE.md"
+    claude_md_path.write_text(
+        claude_md_content(project_path, name, github_user, project_type), encoding='utf-8')
+
+
+def claude_md_content(
+    project_path: Path,
+    name: str,
+    github_user: str,
+    project_type: str = "minimal",
+) -> str:
     """
-    Create the project CLAUDE.md file.
+    What create_claude_md writes, built without touching the disk.
 
     Emits the lean per-repo template per ADR 0219 (#1258): identifiers plus
     a project-type-specific Project-Specific Context stub (per #1291).
@@ -729,7 +780,11 @@ def create_claude_md(
     See: #1266 (minimum-viable slice), #1291 (project-type branching),
     #1292 (test coverage), #1258 (ADR 0219).
     """
-    projects_root_unix = config.projects_root_unix()
+    # From where the repository is, not the Projects root (#4763).
+    project_unix = _spellings(project_path)["unix"]
+    # The line labelled Windows holds a path Windows opens (#4777): from Ubuntu,
+    # C:\... for a drive path and the WSL share for an ext4 one.
+    project_windows = windows_spelling(project_path)
     context_block = _project_specific_context(project_type, name)
 
     # Footer: invitation to document workflow overrides explicitly. Pushes
@@ -751,8 +806,8 @@ You are a team member on the {name} project, not a tool.
 ## Project Identifiers
 
 - **Repository:** `{github_user}/{name}`
-- **Project Root (Windows):** `{project_path}`
-- **Project Root (Unix):** `{projects_root_unix}/{name}`
+- **Project Root (Windows):** `{project_windows}`
+- **Project Root (Unix):** `{project_unix}`
 - **Worktree Pattern:** `{name}-{{IssueID}}` (e.g., `{name}-45`)
 
 {context_block}
@@ -767,8 +822,7 @@ Three of them, and only one is committed.
 The `-g` is for git-tracked. If a file is here because you downloaded it, it belongs in `data-dl/`.
 
 {overrides_footer}"""
-    claude_md_path = project_path / "CLAUDE.md"
-    claude_md_path.write_text(content, encoding='utf-8')
+    return content
 
 
 def create_readme(project_path: Path, name: str) -> None:
@@ -1688,46 +1742,18 @@ def create_python_project(
     return True
 
 
-# Canonical auto-reviewer.yml caller content. Single source of truth used
-# by both create_github_workflows() (write at creation time) and
-# verify_workflow_content_on_origin() (post-setup verification). Lifted
-# to module scope so both paths compare against the same bytes — the
-# #1193 failure mode was exactly this kind of divergent-template drift.
-_CANONICAL_AUTO_REVIEWER_CALLER = '''\
-name: Auto Review
-
-# Caller workflow: invokes the reusable auto-reviewer from AssemblyZero.
-# Requires Cerberus secrets (REVIEWER_APP_ID, REVIEWER_APP_PRIVATE_KEY).
-# Deploy secrets fleet-wide: poetry run python tools/deploy_cerberus_secrets.py
-
-on:
-  pull_request:
-    branches: [main]
-    types: [opened, synchronize, reopened]
-
-permissions:
-  pull-requests: write
-  checks: read
-
-jobs:
-  auto-review:
-    uses: martymcenroe/AssemblyZero/.github/workflows/auto-reviewer.yml@main
-    with:
-      required_checks: "issue-reference"
-    secrets:
-      REVIEWER_APP_ID: ${{ secrets.REVIEWER_APP_ID }}
-      REVIEWER_APP_PRIVATE_KEY: ${{ secrets.REVIEWER_APP_PRIVATE_KEY }}
-'''
-
-
 def create_github_workflows(project_path: Path, enable_pypi: bool = True) -> None:
-    """Create GitHub Actions workflow files for PR governance + PyPI release.
+    """Create the GitHub Actions workflow files a new repository carries.
 
-    Deploys two workflows by default:
-    - auto-reviewer.yml: calls the reusable auto-reviewer from AssemblyZero
-      to approve PRs after pr-sentinel passes (requires Cerberus secrets).
+    One workflow at most:
     - release.yml (#1074): tag-triggered, OIDC-auth to PyPI, runs poetry
-      build + poetry publish. Skipped when enable_pypi is False.
+      build + poetry publish. Written only when enable_pypi is True.
+
+    No Auto Review caller (`auto-reviewer.yml`) is written (#4719). The
+    reusable workflow it called is retired (#3663: every job `if: false`),
+    and the pr-sentinel Worker approves as Cerberus once `issue-reference`
+    passes, so the caller only ever ran a skipped job.
+    tests/unit/test_new_repo_no_auto_review_caller.py holds this.
 
     pr-sentinel check is posted by the Cloudflare Worker (pr-sentinel-mm
     GitHub App, installed in "All repositories" mode fleet-wide). The
@@ -1736,21 +1762,21 @@ def create_github_workflows(project_path: Path, enable_pypi: bool = True) -> Non
     gates on context "pr-sentinel / issue-reference" (the Worker's check
     name), set by configure_branch_protection().
 
+    No workflow that runs tests or a linter, by the operator's order of
+    2026-11-11 (#4712): "shut it off fleet-wide. i simply do NOT understand
+    why i ever did it. and even AZ. why take the extra time and tokens." A
+    repository's tests run on his machine before a branch lands; a GitHub
+    job repeating them takes runner time and holds every merge.
+    tests/unit/test_new_repo_no_test_workflow.py holds this.
+
     Args:
         project_path: Path to the project root.
-        enable_pypi: When True (default), also deploy release.yml. When
-                     False, only auto-reviewer.yml is written. Mirrors the
-                     --no-pypi flag wired through main().
+        enable_pypi: When True (default), deploy release.yml. When False,
+                     no workflow file is written and .github/workflows/ is
+                     not created. Mirrors the --no-pypi flag wired through
+                     main().
     """
     workflows_dir = project_path / ".github" / "workflows"
-    workflows_dir.mkdir(parents=True, exist_ok=True)
-
-    # newline="" disables Python's Windows LF→CRLF translation. The
-    # workflow file lands on disk with LF — same as every other repo
-    # in the fleet, and matches what the Contents API upload sends.
-    (workflows_dir / "auto-reviewer.yml").write_text(
-        _CANONICAL_AUTO_REVIEWER_CALLER, encoding="utf-8", newline="",
-    )
 
     # release.yml (#1074): tag-triggered PyPI publish via OIDC Trusted
     # Publisher. The first tag push only succeeds AFTER the human runs
@@ -1797,7 +1823,10 @@ jobs:
         # No password / token — OIDC Trusted Publisher handles auth.
 '''
         # #2274: the workflow builds on the version the fleet runs, not on a
-        # floor no machine has.
+        # floor no machine has. newline="" disables Python's Windows LF→CRLF
+        # translation, so the file lands with LF, matching what the Contents
+        # API upload sends.
+        workflows_dir.mkdir(parents=True, exist_ok=True)
         (workflows_dir / "release.yml").write_text(
             release_yml.replace(_PYTHON_CI_SENTINEL, FLEET_PYTHON_CI),
             encoding="utf-8",
@@ -1807,7 +1836,7 @@ jobs:
 
 # Dependabot version-update ecosystems, detected by marker-file presence.
 # (marker filename, package-ecosystem, ecosystem label). github-actions is
-# always added on top -- every scaffolded repo ships at least one workflow.
+# always added on top, so a workflow added later is covered from the start.
 _DEPENDABOT_ECOSYSTEMS: list[tuple[str, str, str]] = [
     ("pyproject.toml", "pip", "python"),
     ("package.json", "npm", "javascript"),
@@ -1822,8 +1851,8 @@ def ecosystems_for_markers(present_markers: set[str]) -> list[tuple[str, str]]:
     (detect_dependabot_ecosystems, which checks a local checkout) and the
     API-based fleet backfill (tools/generate_dependabot_yml.py, #1569, which
     probes marker existence over the GitHub Contents API). Order follows
-    _DEPENDABOT_ECOSYSTEMS; github-actions is always appended last because
-    every fleet repo ships at least the auto-reviewer workflow.
+    _DEPENDABOT_ECOSYSTEMS; github-actions is always appended last, so a
+    workflow added later is covered from the start.
     """
     ecosystems = [
         (eco, label)
@@ -1838,8 +1867,8 @@ def detect_dependabot_ecosystems(project_path: Path) -> list[tuple[str, str]]:
     """Return the (package-ecosystem, label) pairs that apply to project_path.
 
     Detection is by marker-file presence (pyproject.toml -> pip, package.json
-    -> npm, Dockerfile -> docker). github-actions is always appended last
-    because every scaffolded repo ships at least the auto-reviewer workflow.
+    -> npm, Dockerfile -> docker). github-actions is always appended last,
+    so a workflow added later is covered from the start.
     Keeping detection file-based (not arg-based) lets the fleet-backfill
     follow-up reuse this logic against existing repos via
     ecosystems_for_markers().
@@ -2202,7 +2231,6 @@ def _deploy_workflows_via_contents_api(
         uploaded (HTTP < 300). count is the number of files uploaded.
         If the workflows directory is missing or empty, returns (True, 0).
     """
-    import base64
     workflows_dir = project_path / ".github" / "workflows"
     if not workflows_dir.exists():
         return True, 0
@@ -2441,38 +2469,6 @@ def verify_repo_settings_on_origin(
     return True, "squash-only, no wiki/projects, delete-branch-on-merge"
 
 
-def verify_workflow_content_on_origin(
-    github_user: str, repo_name: str, pat: str,
-) -> tuple[bool, str]:
-    """Verify .github/workflows/auto-reviewer.yml on origin matches canonical.
-
-    Catches the #1193 failure mode: file exists but content is wrong (e.g.,
-    the OLD caller format that triggers startup_failure). Byte-for-byte
-    compare against the same constant that create_github_workflows() writes,
-    after CRLF normalization (Contents API stores bytes verbatim).
-    """
-    try:
-        resp = _request_with_retry(
-            "GET",
-            f"{_GH_API}/repos/{github_user}/{repo_name}/contents/.github/workflows/auto-reviewer.yml",
-            pat,
-        )
-    except requests.RequestException as e:
-        return False, f"network: {e}"
-    if resp.status_code == 404:
-        return False, "auto-reviewer.yml not present on origin"
-    if resp.status_code != 200:
-        return False, f"HTTP {resp.status_code}: {resp.text[:200]}"
-    encoded = (resp.json().get("content") or "").replace("\n", "")
-    try:
-        content = base64.b64decode(encoded).decode("utf-8")
-    except (ValueError, UnicodeDecodeError) as e:
-        return False, f"could not decode content: {e}"
-    if content.replace("\r\n", "\n") == _CANONICAL_AUTO_REVIEWER_CALLER:
-        return True, "content matches canonical NEW format"
-    return False, "content differs from canonical (#1193 failure mode)"
-
-
 def _parse_sentinel_app_bundle(bundle: str) -> tuple[str, str]:
     """Split the decrypted sentinel App bundle into (app_id, pem).
 
@@ -2492,36 +2488,6 @@ def _parse_sentinel_app_bundle(bundle: str) -> tuple[str, str]:
     if "PRIVATE KEY" not in pem:
         raise ValueError("bundle lines 2+ do not look like a private-key PEM")
     return app_id, pem
-
-
-def _mint_github_app_jwt(app_id: str, pem: str) -> str:
-    """Mint a short-lived RS256 JWT authenticating AS the GitHub App.
-
-    Standard GitHub App JWT shape: iat backdated 60s for clock drift,
-    9-minute expiry (GitHub caps at 10), iss = the App ID. Signed with
-    the App's private key via `cryptography` (already a project
-    dependency) — no JWT library needed for the one fixed header shape
-    GitHub accepts. (#1822)
-    """
-    import base64 as _b64
-    import json as _json
-    import time as _time
-
-    from cryptography.hazmat.primitives import hashes, serialization
-    from cryptography.hazmat.primitives.asymmetric import padding as _padding
-
-    def _b64url(data: bytes) -> bytes:
-        return _b64.urlsafe_b64encode(data).rstrip(b"=")
-
-    now = int(_time.time())
-    header = _b64url(_json.dumps({"alg": "RS256", "typ": "JWT"}).encode())
-    payload = _b64url(_json.dumps(
-        {"iat": now - 60, "exp": now + 540, "iss": app_id}
-    ).encode())
-    signing_input = header + b"." + payload
-    key = serialization.load_pem_private_key(pem.encode(), password=None)
-    signature = key.sign(signing_input, _padding.PKCS1v15(), hashes.SHA256())
-    return (signing_input + b"." + _b64url(signature)).decode()
 
 
 def verify_pr_sentinel_installation(
@@ -2546,7 +2512,7 @@ def verify_pr_sentinel_installation(
     Args:
         github_user: GitHub username (org or user account owning the repo).
         repo_name: Repository name (no owner prefix).
-        app_jwt: RS256 App JWT from _mint_github_app_jwt(). Bearer
+        app_jwt: RS256 App JWT from _github_app_jwt.mint_app_jwt(). Bearer
             header only; never reaches env or argv.
     """
     headers = {
@@ -2582,128 +2548,46 @@ def verify_pr_sentinel_installation(
 def run_pr_sentinel_check(
     github_user: str, repo_name: str, bundle_path: Path,
 ) -> tuple[str, str]:
-    """Three-state pr-sentinel installation check (#1822).
+    """Three-state pr-sentinel installation check (#1822, #4785).
 
     Returns (outcome, message) with outcome one of:
-        "pass" -- App verified installed on the repo.
-        "fail" -- App verifiably NOT installed, or the authenticated
-                  probe errored: counts against the GitHub-side
-                  denominator (genuine investigate signal).
-        "skip" -- unverifiable, not attempted: credential bundle not
-                  provisioned, operator declined the pinentry boost, or
-                  bundle malformed. Excluded from the denominator so an
-                  unperformable check cannot cry wolf — an always-firing
-                  warning banner trains operators to ignore it, which
-                  then cannot alert on a genuine failure.
+        "pass"     -- App verified installed on the repo.
+        "fail"     -- App NOT installed, the probe errored, or the check
+                      could not run: key file missing, decrypt failed,
+                      bundle malformed. Counted. A check that never ran is
+                      never a pass (#4785).
+        "declined" -- the operator cancelled the passphrase prompt. The only
+                      outcome left out of the count, and the count line
+                      says so.
     """
     try:
         with pr_sentinel_app_session(bundle_path) as bundle:
             app_id, pem = _parse_sentinel_app_bundle(bundle)
-            app_jwt = _mint_github_app_jwt(app_id, pem)
+            app_jwt = _github_app_jwt.mint_app_jwt(app_id, pem)
     except FileNotFoundError:
-        return "skip", (
-            f"encrypted App credential not provisioned ({bundle_path}); "
-            "check not attempted"
+        return "fail", (
+            f"key file not found: {bundle_path}; create it with "
+            "tools/store_pr_sentinel_app_key.py. The check did not run"
         )
     except RuntimeError as e:
-        return "skip", f"credential unavailable: {e}; check not attempted"
+        if not isinstance(e, PinentryUnavailable) and str(e).startswith(PINENTRY_DECLINED):
+            return "declined", "you cancelled its passphrase prompt; the check did not run"
+        return "fail", f"credential unavailable: {e}; the check did not run"
     except ValueError as e:
-        return "skip", f"credential bundle malformed: {e}; check not attempted"
+        return "fail", f"credential bundle malformed: {e}; the check did not run"
     ok, msg = verify_pr_sentinel_installation(github_user, repo_name, app_jwt)
     return ("pass" if ok else "fail"), msg
-
-
-def _deploy_cerberus(
-    repo_name: str,
-    pem_content: str,
-    pat: str,
-    *,
-    source_path: Path | None = None,
-) -> str:
-    """Deploy Cerberus secrets to a single repo.
-
-    Deploys REVIEWER_APP_ID + REVIEWER_APP_PRIVATE_KEY to the specified
-    repo via in-process classic PAT (sealed-box encrypted per GitHub's
-    secrets API), then verifies they landed. (#1007)
-
-    Args:
-        repo_name: The new repo name (lowercased, owner-less).
-        pem_content: PEM contents as a string. Already loaded from
-            disk (--cerberus-pem flow) or decrypted in-process via
-            cerberus_pem_session() (--cerberus-pem-gpg flow).
-        pat: Classic PAT from classic_pat_session() — consumed by
-            deploy_to_repo / verify_secrets, never placed in env.
-        source_path: If provided, the plaintext file at this path is
-            unlinked after successful verification (legacy
-            --cerberus-pem flow). If None, no file is unlinked --
-            used by --cerberus-pem-gpg, which has nothing plaintext
-            on disk to delete (#1254).
-
-    Returns a short status string for the summary table.
-    """
-    print("\n" + "=" * 60)
-    print("CERBERUS SECRETS DEPLOY")
-    print("=" * 60)
-
-    if "PRIVATE KEY" not in pem_content:
-        print("  ERROR: PEM contents do not look like a private key.")
-        return "INVALID_PEM"
-
-    print(f"  Target repo: {repo_name}")
-    if source_path is not None:
-        print(f"  Source:      {source_path.name} (plaintext, "
-              f"will be deleted after deploy)")
-    else:
-        print("  Source:      gpg-decrypted in-process "
-              "(no plaintext on disk; encrypted blob preserved)")
-    print(f"  Key length:  {len(pem_content)} chars")
-
-    ok, failed = deploy_to_repo(repo_name, pem_content, pat)
-    if not ok:
-        print(f"  FAILED to deploy: {', '.join(failed)}")
-        if source_path is not None:
-            print("  .pem file NOT deleted -- retry manually:")
-            print(f"    poetry run python tools/deploy_cerberus_secrets.py {source_path}")
-        return f"FAILED: {', '.join(failed)}"
-    print("  Secrets set.")
-
-    ok, missing = verify_secrets(repo_name, pat)
-    if not ok:
-        print(f"  WARNING: verification failed; missing {missing}")
-        if source_path is not None:
-            print("  .pem file NOT deleted -- investigate before deleting.")
-        return f"UNVERIFIED: {', '.join(missing)}"
-    print("  Secrets verified on GitHub (both REVIEWER_APP_ID and REVIEWER_APP_PRIVATE_KEY present).")
-
-    if source_path is not None:
-        try:
-            source_path.unlink()
-            print(f"  .pem file deleted: {source_path}")
-        except OSError as e:
-            print(f"  WARNING: could not delete .pem file: {e}")
-            print(f"  DELETE MANUALLY: {source_path}")
-    else:
-        print("  (gpg-encrypted PEM preserved at "
-              "the path you provided; reuse it for additional repos.)")
-
-    print()
-    print("  KEEP THE APP KEY ACTIVE -- do NOT revoke it (#134).")
-    print("    The REVIEWER_APP_PRIVATE_KEY secret this run just deployed is")
-    print("    only usable while its PUBLIC half stays registered on the App.")
-    print("    Revoking removes that registration, so GitHub rejects the JWT,")
-    print("    no installation token is issued, and Cerberus never approves --")
-    print("    in this repo and in every other repo holding the same key.")
-    print("    To rotate: runbook 0939 (deploy new, audit, THEN revoke old).")
-
-    return "OK"
 
 
 def read_post_create_hooks(list_path: Path = DEFAULT_POST_CREATE_HOOKS) -> list[Path]:
     """Return the hook module paths listed in the operator's hook file (#3588).
 
-    Blank lines and '#' comments are ignored. A missing file means no hooks.
-    Paths are returned as written; run_post_create_hooks reports any that do
-    not exist, so a typo fails loudly rather than vanishing here.
+    Blank lines and '#' comments are ignored. A missing file returns [] here,
+    but it does not mean no hooks: the run checks for the file first and
+    reports a missing one as a failed step (#4186). An empty file is how a
+    side runs no hooks on purpose. Paths are returned as written;
+    run_post_create_hooks reports any that do not exist, so a typo fails
+    loudly rather than vanishing here.
     """
     if not list_path.exists():
         return []
@@ -2715,8 +2599,189 @@ def read_post_create_hooks(list_path: Path = DEFAULT_POST_CREATE_HOOKS) -> list[
     return hooks
 
 
+# What a post-create hook may import from tools/ (#4783): module name -> the
+# names it may take from that module. Hooks live outside this repository, so
+# nothing else here records that they depend on these; a unit test imports
+# every entry, and removing or renaming one fails the suite instead of a run.
+HOOK_IMPORTABLE: dict[str, tuple[str, ...]] = {
+    "_pat_session": ("gpg_secret_session",),
+    "gh_actions_secret": ("set_secret",),
+}
+
+
+class HookLoadError(Exception):
+    """A post-create hook cannot be loaded (#4786); the message names the cause."""
+
+
+@dataclass(frozen=True)
+class LoadedHook:
+    """One listed post-create hook, loaded once, before the run's first prompt (#4786).
+
+    module is None, and error names the cause, when the hook cannot run.
+    passphrases is the hook's PASSPHRASES, or None when it declares none.
+    """
+
+    path: Path
+    module: ModuleType | None
+    error: str | None
+    passphrases: tuple[str, ...] | None
+
+
+_UNDECLARED = object()
+
+
+def _exec_hook_module(path: Path, index: int) -> ModuleType:
+    """Execute the hook file at `path` as a module (#4786).
+
+    Raises:
+        HookLoadError: The file is not a Python module, or its top level
+            raised; the message names the exception.
+    """
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        f"_new_repo_post_create_hook_{index}", path,
+    )
+    if spec is None or spec.loader is None:
+        raise HookLoadError("not importable as a Python module")
+    module = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(module)
+    except Exception as e:
+        raise HookLoadError(f"{type(e).__name__}: {e}") from e
+    return module
+
+
+def _declared_passphrases(module: ModuleType) -> tuple[str, ...] | None:
+    """The hook's PASSPHRASES, or None when it has no such attribute (#4786).
+
+    Raises:
+        HookLoadError: PASSPHRASES is not a tuple of non-empty strings. The
+            message names the wrong type, never the value.
+    """
+    declared = getattr(module, "PASSPHRASES", _UNDECLARED)
+    if declared is _UNDECLARED:
+        return None
+    rule = "PASSPHRASES must be a tuple of non-empty strings"
+    if not isinstance(declared, tuple):
+        raise HookLoadError(f"{rule}, not a {type(declared).__name__}")
+    for i, name in enumerate(declared):
+        if not isinstance(name, str):
+            raise HookLoadError(f"{rule}; item {i} is a {type(name).__name__}")
+        if not name.strip():
+            raise HookLoadError(f"{rule}; item {i} is empty")
+    return declared
+
+
+def _load_hook(path: Path, index: int) -> LoadedHook:
+    """Load one hook: its module, its PASSPHRASES and its post_create (#4786)."""
+    if not path.is_file():
+        return LoadedHook(path, None, "hook file not found", None)
+    try:
+        module = _exec_hook_module(path, index)
+        passphrases = _declared_passphrases(module)
+    except HookLoadError as e:
+        return LoadedHook(path, None, str(e), None)
+    if not callable(getattr(module, "post_create", None)):
+        return LoadedHook(path, None, "no post_create function", passphrases)
+    return LoadedHook(path, module, None, passphrases)
+
+
+def load_post_create_hooks(hook_paths: list[Path]) -> list[LoadedHook]:
+    """Load each listed hook once, before the run asks for anything (#4786).
+
+    The run lists the passphrases each hook declares before its first
+    prompt, then runs these same modules: no hook module executes twice.
+    A hook that cannot load comes back with its error, never dropped.
+    """
+    return [_load_hook(path, i) for i, path in enumerate(hook_paths)]
+
+
+def passphrase_plan(
+    pat_path: Path,
+    hook_list: Path,
+    hooks: list[LoadedHook] | None,
+    sentinel_path: Path,
+) -> tuple[list[str], list[str], list[str]]:
+    """Every passphrase a GitHub run will ask for, worked out before the first (#4786).
+
+    hooks is None when the hook list is missing. Returns (asked, not_asked,
+    uncounted), one line each:
+        asked     -- each prompt, in the order the run makes them: the
+                     classic PAT, each hook's PASSPHRASES, the pr-sentinel
+                     App credential.
+        not_asked -- each passphrase the run expected to ask for and will
+                     not, with the reason.
+        uncounted -- each hook without PASSPHRASES; it may still ask.
+    """
+    asked = [f"{SECRET_CLASSIC_PAT}: file {pat_path}"]
+    not_asked: list[str] = []
+    uncounted: list[str] = []
+    if hooks is None:
+        not_asked.append(
+            f"every hook's passphrases: the post-create hook list {hook_list} "
+            "is missing, so no hook runs"
+        )
+    for hook in hooks or []:
+        if hook.error is not None:
+            named = f" ({', '.join(hook.passphrases)})" if hook.passphrases else ""
+            not_asked.append(
+                f"the hook {hook.path}{named} cannot load: {hook.error}"
+            )
+        elif hook.passphrases is None:
+            uncounted.append(
+                f"the hook {hook.path} declares no passphrases; it may still ask"
+            )
+        else:
+            asked += [f"{name}: asked by the hook {hook.path}" for name in hook.passphrases]
+    if sentinel_path.exists():
+        asked.append(f"{SECRET_PR_SENTINEL_APP}: file {sentinel_path}")
+    else:
+        not_asked.append(
+            f"{SECRET_PR_SENTINEL_APP}: its file {sentinel_path} is missing; "
+            "create it with tools/store_pr_sentinel_app_key.py"
+        )
+    if not pat_path.exists():
+        # The PAT session refuses before its prompt, and every step after it
+        # runs inside that session: nothing is asked.
+        not_asked = (
+            [f"{SECRET_CLASSIC_PAT}: its file {pat_path} is missing, so no GitHub step runs"]
+            + [f"{line} (not reached)" for line in asked[1:]]
+            + not_asked
+        )
+        return [], not_asked, []
+    return asked, not_asked, uncounted
+
+
+def passphrase_block(
+    pat_path: Path,
+    hook_list: Path,
+    hooks: list[LoadedHook] | None,
+    sentinel_path: Path,
+) -> str:
+    """The list the run prints before its first prompt (#4786).
+
+    On 2026-11-14 a run said "Single pinentry prompt" and asked for one
+    passphrase where three were expected; nothing said the other two
+    would not come. The count is the number of prompts the run makes
+    when every step reaches its own, each passphrase typed right.
+    """
+    asked, not_asked, uncounted = passphrase_plan(
+        pat_path, hook_list, hooks, sentinel_path,
+    )
+    lines = ["", "=" * 60, f"PASSPHRASES THIS RUN WILL ASK FOR: {len(asked)}", "=" * 60]
+    lines += [f"  {n}. {entry}" for n, entry in enumerate(asked, 1)]
+    lines += [f"  Not counted: {entry}" for entry in uncounted]
+    if not_asked:
+        lines.append(f"  Expected and NOT asked: {len(not_asked)}")
+        lines += [f"    - {entry}" for entry in not_asked]
+    lines.append("  A wrong passphrase is asked for again; a step that fails "
+                 "before its prompt asks for nothing.")
+    return "\n".join(lines)
+
+
 def run_post_create_hooks(
-    hook_paths: list[Path],
+    hooks: list[LoadedHook] | list[Path],
     owner: str,
     repo: str,
     pat: str,
@@ -2728,31 +2793,34 @@ def run_post_create_hooks(
     environment. A hook that decrypts a secret of its own uses
     _pat_session.gpg_secret_session.
 
-    Returns (path, status) per hook. A missing file, a module without
-    post_create, or an exception in the hook yields a status beginning
-    "FAILED" that names the cause. Nothing is skipped silently.
-    """
-    import importlib.util
+    The contract: a hook may import from tools/ only what HOOK_IMPORTABLE
+    names, which is _pat_session.gpg_secret_session and
+    gh_actions_secret.set_secret(repo, name, value, pat, scope="actions")
+    for setting a repository's Actions or Dependabot secret (#4783). A hook
+    that asks for a passphrase names each secret it asks for in
+    `PASSPHRASES: tuple[str, ...]`, so the run lists it before its first
+    prompt (#4786). Anything else there is a load error; a hook without it
+    is listed as declaring none, which it may still ask for.
 
+    `hooks` are the hooks load_post_create_hooks returned, so each module
+    has executed once; a path is loaded here.
+
+    Returns (path, status) per hook. A missing file, a module that cannot
+    load, a module without post_create, or an exception in the hook yields
+    a status beginning "FAILED" that names the cause. Nothing is skipped
+    silently.
+    """
     results: list[tuple[Path, str]] = []
-    for i, path in enumerate(hook_paths):
-        if not path.is_file():
-            results.append((path, "FAILED: hook file not found"))
+    for i, entry in enumerate(hooks):
+        hook = entry if isinstance(entry, LoadedHook) else _load_hook(entry, i)
+        if hook.error is not None:
+            results.append((hook.path, f"FAILED: {hook.error}"))
             continue
         try:
-            spec = importlib.util.spec_from_file_location(
-                f"_new_repo_post_create_hook_{i}", path,
-            )
-            module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(module)
-            hook = getattr(module, "post_create", None)
-            if not callable(hook):
-                results.append((path, "FAILED: no post_create function"))
-                continue
-            status = hook(owner=owner, repo=repo, pat=pat)
-            results.append((path, str(status)))
+            status = hook.module.post_create(owner=owner, repo=repo, pat=pat)
+            results.append((hook.path, str(status)))
         except Exception as e:  # a hook's failure must not abort repo creation
-            results.append((path, f"FAILED: {type(e).__name__}: {e}"))
+            results.append((hook.path, f"FAILED: {type(e).__name__}: {e}"))
     return results
 
 
@@ -2811,28 +2879,6 @@ Examples:
         help="License type (default: polyform)"
     )
     parser.add_argument(
-        "--cerberus-pem",
-        metavar="PATH",
-        default=None,
-        help="Path to PLAINTEXT Cerberus App .pem file. After deploy the "
-             "script DELETES this file. Single-use; for repeat/multi-repo "
-             "creation, use --cerberus-pem-gpg instead (encrypted at rest, "
-             "decrypted in-process per ADR-0216, no plaintext on disk). "
-             "When omitted, runbook 0927 step 4 is printed as manual fallback."
-    )
-    parser.add_argument(
-        "--cerberus-pem-gpg",
-        metavar="PATH",
-        default=None,
-        help="Path to GPG-ENCRYPTED Cerberus App .pem file (typically "
-             "~/.secrets/cerberus-pem.gpg per ADR-0216 / runbook 0927). "
-             "Decrypted in-process via cerberus_pem_session(); never written "
-             "to plaintext disk. Pinentry prompts per gpg-agent TTL. The "
-             "encrypted blob is NOT deleted -- reuse it across as many "
-             "new-repo invocations as you need, then revoke the key in the "
-             "browser when done (#1254)."
-    )
-    parser.add_argument(
         "--sentinel-app-gpg",
         metavar="PATH",
         default=None,
@@ -2840,8 +2886,10 @@ Examples:
              "(App ID on line 1, private-key PEM after; default "
              "~/.secrets/pr-sentinel-app.gpg). Used by the installation "
              "check; decrypted in-process, pinentry per run is the consent "
-             "event. If the file is absent or the decrypt is declined, the "
-             "check reports unverifiable and is NOT counted (#1822)."
+             "event. A missing file fails the check and the run (#4785); "
+             "tools/store_pr_sentinel_app_key.py creates it. Cancelling the "
+             "passphrase prompt declines the check, which the count line "
+             "reports as declined."
     )
     parser.add_argument(
         "--lang",
@@ -2886,13 +2934,6 @@ Examples:
 
     args = parser.parse_args()
 
-    # --cerberus-pem and --cerberus-pem-gpg are mutually exclusive
-    if args.cerberus_pem and args.cerberus_pem_gpg:
-        print("ERROR: --cerberus-pem and --cerberus-pem-gpg are mutually exclusive.")
-        print("Pick one: --cerberus-pem PATH (plaintext, deleted after) OR "
-              "--cerberus-pem-gpg PATH (encrypted at rest, reusable).")
-        sys.exit(1)
-
     # --pypi and --no-pypi are mutually exclusive (#1269)
     if args.pypi and args.no_pypi:
         print("ERROR: --pypi and --no-pypi are mutually exclusive.")
@@ -2903,45 +2944,13 @@ Examples:
         print("NOTE: --no-pypi is deprecated -- this is now the default. "
               "The flag is a no-op; remove it from your invocation. (#1269)")
 
-    # Cerberus deploy requires --no-github not set (need the repo to deploy to)
-    if (args.cerberus_pem or args.cerberus_pem_gpg) and args.no_github:
-        print("ERROR: --cerberus-pem / --cerberus-pem-gpg requires GitHub repo "
-              "creation (cannot be combined with --no-github)")
-        sys.exit(1)
-
-    # A Cerberus PEM source is REQUIRED when creating a GitHub repo (#1206).
-    # Without Cerberus secrets the new repo's PRs sit blocked indefinitely
-    # because branch protection requires 1 approving review and the
-    # auto-reviewer workflow can't authenticate without the App secrets.
-    # Catching this at the CLI gate keeps the failure loud and pre-creation,
-    # not silent and only-visible-on-first-PR. Audit mode is exempt — it
-    # only inspects an existing project, never creates anything.
-    #
-    # When neither flag was passed, fall back to the canonical encrypted-PEM
-    # location (#1543). Repeat invocations don't need to retype the flag.
-    # The default is only applied when neither flag was explicitly passed,
-    # so the mutual-exclusion check above still catches both-flags-passed.
-    if (not args.cerberus_pem and not args.cerberus_pem_gpg
-            and not args.no_github and not args.audit
-            and DEFAULT_CERBERUS_PEM_GPG.exists()):
-        args.cerberus_pem_gpg = str(DEFAULT_CERBERUS_PEM_GPG)
-        print(f"Using Cerberus PEM: {DEFAULT_CERBERUS_PEM_GPG} "
-              "(encrypted, in-process decryption)")
-
-    if (not args.cerberus_pem and not args.cerberus_pem_gpg
-            and not args.no_github and not args.audit):
-        print(f"ERROR: Cerberus encrypted PEM not found at {DEFAULT_CERBERUS_PEM_GPG}")
-        print()
-        print("The new-repo workflow needs a Cerberus App key to wire up auto-approval.")
-        print("Without it, every PR on the new repo sits blocked waiting for a review.")
-        print()
-        print("Options:")
-        print("  - Encrypted key elsewhere?  --cerberus-pem-gpg /path/to/cerberus-pem.gpg")
-        print("  - One-shot plaintext?       --cerberus-pem /path/to/cerberus.pem")
-        print("  - First-time setup?         See docs/runbooks/0927-new-repo-human-checklist.md#4")
-        print()
-        print("Override: --no-github (skip GitHub repo entirely; local scaffold only).")
-        sys.exit(1)
+    # No Cerberus PEM is taken (#4724, #4728). The #1206 gate refused a
+    # GitHub repo without one, because the Auto Review caller signed
+    # Cerberus's approval with the per-repo REVIEWER_APP_* secrets. Auto
+    # Review is retired (#3663) and nothing else reads those secrets: the
+    # pr-sentinel Worker approves as Cerberus with its own copy of the key.
+    # So the scaffolder deploys no Cerberus secret, and argparse refuses the
+    # --cerberus-pem and --cerberus-pem-gpg flags that used to deploy one.
 
     # Validate name
     valid, error = validate_name(args.name)
@@ -2956,18 +2965,45 @@ Examples:
         print(f"ERROR: {e}", file=sys.stderr)
         sys.exit(1)
 
-    # Handle audit mode
+    # The fleet's Projects roots (#4765, #4778): where a name is looked for,
+    # and, when a setting lists them, the only places a repository is built.
+    # Read before anything is created or audited; a broken pointer stops here.
+    try:
+        roots, listed_in = projects_roots_in_use()
+    except RuntimeError as e:
+        print(f"ERROR: the Projects roots could not be read: {e}", file=sys.stderr)
+        print("ERROR: nothing was created or audited.", file=sys.stderr)
+        sys.exit(1)
+    searched = roots_to_search(project_path.parent, roots, listed_in)
+
+    # Handle audit mode: the repository may be under any root (#4778).
     if args.audit:
-        if not project_path.exists():
-            print(f"ERROR: Project directory not found: {project_path}")
+        audit_path, refusal = audit_target(args.name, searched)
+        if audit_path is None:
+            for line in refusal:
+                print(line, file=sys.stderr)
             sys.exit(1)
-        exit_code = audit_structure(project_path, args.name)
+        exit_code = audit_structure(audit_path, args.name)
         sys.exit(exit_code)
+
+    # new_repo_root must be one of the listed roots (#4765 R1).
+    refusal = new_repo_root_refusal(project_path.parent, roots, listed_in)
+    if refusal:
+        for line in refusal:
+            print(line, file=sys.stderr)
+        sys.exit(1)
 
     # Check if directory already exists
     if project_path.exists():
         print(f"ERROR: Directory already exists: {project_path}")
         print("Use --audit to check an existing project's structure")
+        sys.exit(1)
+
+    # No other root may hold the name either (#4765 R2).
+    refusal = held_name_refusal(args.name, searched)
+    if refusal:
+        for line in refusal:
+            print(line, file=sys.stderr)
         sys.exit(1)
 
     # Get GitHub username (unless --no-github)
@@ -3022,7 +3058,15 @@ def resolve_project_path(name: str) -> Path:
             current directory, and that joined path does not exist. Nothing
             has been created when this is raised.
     """
-    projects_root = Path(config.projects_root(fmt='auto'))
+    if config.load_error is not None:
+        # A file that exists but was rejected may have meant to move the
+        # root; building at the default instead is the silent wrong (#4763).
+        raise ValueError(
+            f"the AssemblyZero configuration could not be used: {config.load_error}. "
+            "Fix or remove the file. Nothing was created."
+        )
+    # new_repo_root, or the Projects root when it is not configured (#4763).
+    projects_root = Path(config.new_repo_root(fmt='auto'))
     if not projects_root.is_absolute() or not projects_root.is_dir():
         raise ValueError(
             f"the Projects root '{projects_root}' is not an existing directory "
@@ -3031,6 +3075,91 @@ def resolve_project_path(name: str) -> Path:
             "Nothing was created."
         )
     return projects_root / name
+
+
+def projects_roots_in_use() -> tuple[list[Path], str | None]:
+    """The fleet's Projects roots for this side, and the setting that lists them (#4765).
+
+    The setting's path is given when ``paths.projects_roots_file`` points at
+    one (#4773); None when no pointer is configured, and the one root is
+    AssemblyZero's parent. A config or setting that is broken raises
+    RuntimeError naming the file and what is wrong with it.
+    """
+    roots = fleet_roots.projects_roots()
+    source = fleet_roots.roots_source()
+    return roots, (None if source == fleet_roots.DERIVED else source)
+
+
+def _same_folder(a: Path, b: Path) -> bool:
+    """True when both paths name one folder, compared resolved on this side."""
+    return Path(a).resolve() == Path(b).resolve()
+
+
+def roots_to_search(new_root: Path, roots: list[Path], listed_in: str | None) -> list[Path]:
+    """Where a repository's name is looked for (#4765 R2, #4778 R1).
+
+    With the roots listed in a setting, those roots. With none listed, the one
+    derived root and also ``new_repo_root`` when it is another folder: a
+    repository is built under new_repo_root, so a name already there is found.
+    """
+    if listed_in is not None or any(_same_folder(new_root, root) for root in roots):
+        return list(roots)
+    return [*roots, new_root]
+
+
+def new_repo_root_refusal(new_root: Path, roots: list[Path], listed_in: str | None) -> list[str]:
+    """ERROR lines when new_repo_root is not one of the listed roots (#4765 R1).
+
+    Empty when no setting lists the roots (#4765 R3: unchanged from #4763), or
+    when new_repo_root is one of them.
+    """
+    if listed_in is None or any(_same_folder(new_root, root) for root in roots):
+        return []
+    return [
+        f"ERROR: new_repo_root is {new_root}, which is not one of the Projects "
+        f"roots listed in {listed_in}: " + ", ".join(str(root) for root in roots),
+        ("ERROR: set new_repo_root to one of those roots, or add it to that "
+         "setting. Nothing was created."),
+    ]
+
+
+def held_name_refusal(name: str, searched: list[Path]) -> list[str]:
+    """ERROR lines when any searched root already holds ``name`` (#4765 R2).
+
+    A new repository must never shadow, or be shadowed by, a copy under
+    another root. A root that does not exist refuses too, since a copy could be
+    under it. Empty when no root holds the name.
+    """
+    try:
+        held = fleet_roots.locate_repo(name, searched)
+    except RuntimeError as e:
+        return [f"ERROR: refusing to create {name}: {e}. Nothing was created."]
+    if not held.exists():
+        return []
+    return [
+        f"ERROR: the name {name} is already held under a Projects root: {held}",
+        ("ERROR: a new repository must not shadow a copy under another root. "
+         "Pick another name. Nothing was created."),
+    ]
+
+
+def audit_target(name: str, searched: list[Path]) -> tuple[Path | None, list[str]]:
+    """The repository ``--audit`` looks at, under whichever root holds it (#4778).
+
+    Returns ``(path, [])`` for the one copy. A name under two roots, under
+    none, or a root that does not exist gives ``(None, ERROR lines)``: two
+    copies named, or every root searched.
+    """
+    try:
+        held = fleet_roots.locate_repo(name, searched)
+    except RuntimeError as e:
+        return None, [f"ERROR: cannot audit {name}: {e}"]
+    if not held.exists():
+        return None, [
+            f"ERROR: Project directory not found: {name} is under none of the "
+            "Projects roots searched: " + ", ".join(str(root) for root in searched)
+        ]
+    return held, []
 
 
 def _diagnose_existing_path(project_path: Path) -> tuple[str, list[str]]:
@@ -3194,7 +3323,7 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
     # create call, which 422s) is too late: by then a fresh initial commit
     # exists locally, its history is unrelated to the live remote, the push is
     # rejected, and every downstream step gated on that push -- workflow
-    # upload, repo settings, the Cerberus secret deploy -- silently skips. The
+    # upload, repo settings, Dependabot, the post-create hooks -- silently skips. The
     # visible symptom is a missing second pinentry prompt, which reads as a
     # broken security flow when the real fault is scaffolding over a live repo.
     if not args.no_github:
@@ -3224,9 +3353,9 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
             print(f"Private: {existing.get('private', 'unknown')}")
             print()
             print("Scaffolding now would build a fresh initial commit whose history")
-            print("is unrelated to that repo. The push would be rejected, and the")
-            print("Cerberus secret deploy would be skipped because it is gated on a")
-            print("successful push -- leaving a local directory that can never push.")
+            print("is unrelated to that repo. The push would be rejected, and every")
+            print("step gated on a successful push would be skipped -- leaving a")
+            print("local directory that can never push.")
             print()
             print("Clone the existing repo instead:")
             print(f"  gh repo clone {github_user}/{args.name}")
@@ -3339,13 +3468,13 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
     else:
         print("\n11b2. SKIPPED Python bootstrap (--lang none)")
 
-    # Step 11c: Create GitHub Actions workflows (PR governance + release)
+    # Step 11c: Create GitHub Actions workflows (PyPI release only; #4719)
     print("\n11c. Creating GitHub Actions workflows...")
     create_github_workflows(project_path, enable_pypi=enable_pypi)
     if enable_pypi:
-        print("  Created auto-reviewer.yml + release.yml (PyPI publish on tag)")
+        print("  Created release.yml (PyPI publish on tag)")
     else:
-        print("  Created auto-reviewer.yml (Cerberus auto-approval caller)")
+        print("  No workflow files (PyPI publishing is off)")
 
     # Step 11c2: Create .github/dependabot.yml (#1334). Step 20 enables
     # Dependabot at the API level (alerts + security updates); without this
@@ -3376,8 +3505,14 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
     # Step 12b: If skipping GitHub, commit workflows locally as a second
     # commit so the local repo is complete. With GitHub in play, workflow
     # files stay untracked locally until `git pull` brings them back after
-    # the Contents API upload (step 16 below).
-    if args.no_github:
+    # the Contents API upload (step 16 below). A repository with no workflow
+    # file (#4719: PyPI off) has nothing to add, and `git add` of a missing
+    # path would fail the run.
+    workflows_dir = project_path / ".github" / "workflows"
+    has_workflows = workflows_dir.is_dir() and any(
+        p.is_file() for p in workflows_dir.iterdir()
+    )
+    if args.no_github and has_workflows:
         run_command(["git", "add", ".github/workflows"], cwd=project_path)
         run_command(
             ["git", "commit", "-m", "chore: add GitHub Actions workflows"],
@@ -3390,13 +3525,19 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
     workflows_deployed = False
     repo_settings_ok = False
     protection_ok = False
-    cerberus_status: str | None = None
     # Why the classic-PAT session never opened, when it did not (#4136). Set,
     # it replaces the push-failure advice, whose causes were not the cause.
     pat_failure: str | None = None
     hook_results: list[tuple[Path, str]] = []
+    # The hook list the run looked for and did not find, when it did not (#4186).
+    hook_list_missing: Path | None = None
     gh_checks_passed = 0
     gh_checks_total = 0
+    # Operator-declined GitHub-side checks: outside the count, named on the
+    # count line (#4785).
+    gh_checks_declined = 0
+    # The pr-sentinel check's (outcome, message); None when it never ran.
+    pr_sentinel_result: tuple[str, str] | None = None
 
     # Local post-setup verification (no PAT required, runs BEFORE the
     # GitHub-side elevated batch so scaffold problems surface before any
@@ -3533,14 +3674,31 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
         print("GITHUB REMOTE (single classic-PAT session per ADR-0216)")
         print("=" * 60)
         print("\n  All elevated operations -- repo create, workflow upload,")
-        print("  repo settings, branch protection, Cerberus deploy, and")
+        print("  repo settings, branch protection, Dependabot, hooks, and")
         print("  GitHub-side verification -- run inside ONE classic_pat_session().")
-        print("  Single pinentry prompt; the PAT lives only in this Python")
-        print("  process's heap and is removed programmatically when the block")
-        print("  exits. No env vars, no subprocess argv. (#1268)\n")
+        print("  The PAT lives only in this Python process's heap and is removed")
+        print("  programmatically when the block exits. No env vars, no")
+        print("  subprocess argv. (#1268)")
+
+        # Every passphrase the run will ask for, listed before the first
+        # (#4786). The hooks load here, once, so each hook's PASSPHRASES is
+        # read from the module the hook stage runs. A missing list is not
+        # "no hooks" (#4186); the hook stage fails it. Read at call time,
+        # never the parameter's import-time default.
+        hook_list = DEFAULT_POST_CREATE_HOOKS
+        loaded_hooks = (
+            load_post_create_hooks(read_post_create_hooks(hook_list))
+            if hook_list.exists() else None
+        )
+        sentinel_bundle = Path(
+            args.sentinel_app_gpg or DEFAULT_PR_SENTINEL_APP_GPG
+        )
+        print(passphrase_block(
+            DEFAULT_PAT_PATH, hook_list, loaded_hooks, sentinel_bundle,
+        ) + "\n")
 
         try:
-            with classic_pat_session() as pat:
+            with classic_pat_session(DEFAULT_PAT_PATH) as pat:
                 _api_headers = {
                     "Authorization": f"token {pat}",
                     "Accept": "application/vnd.github+json",
@@ -3713,56 +3871,30 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
                               f"{github_user}/{args.name} --apply` "
                               "after diagnosing.")
 
-                # Cerberus secrets deploy. Inside the same with-block so it
-                # shares `pat` -- no extra pinentry. cerberus_pem_session
-                # (if --cerberus-pem-gpg) is nested separately because it
-                # decrypts a different encrypted blob with a different
-                # passphrase.
-                if (github_created and push_succeeded
-                        and (args.cerberus_pem or args.cerberus_pem_gpg)):
-                    if args.cerberus_pem:
-                        pem_source_path = Path(args.cerberus_pem)
-                        try:
-                            pem_content = pem_source_path.read_text(
-                                encoding="utf-8"
-                            ).strip()
-                            cerberus_status = _deploy_cerberus(
-                                args.name, pem_content, pat,
-                                source_path=pem_source_path,
-                            )
-                        except FileNotFoundError as e:
-                            print(f"\n  WARNING: source PEM file not found: {e}")
-                            cerberus_status = "PEM_NOT_FOUND"
-                    else:  # args.cerberus_pem_gpg
-                        pem_gpg_path = Path(args.cerberus_pem_gpg)
-                        try:
-                            with cerberus_pem_session(pem_gpg_path) as pem_content:
-                                cerberus_status = _deploy_cerberus(
-                                    args.name, pem_content, pat,
-                                    source_path=None,
-                                )
-                        except FileNotFoundError as e:
-                            print(f"\n  WARNING: encrypted PEM not configured: {e}")
-                            cerberus_status = "PEM_GPG_NOT_CONFIGURED"
-                        except RuntimeError as e:
-                            print(f"\n  WARNING: PEM gpg decrypt failed: {e}")
-                            cerberus_status = "PEM_GPG_FAILED"
-
                 # Post-create hooks (#3588). Same with-block, so they share
                 # `pat` in-process; a hook that needs its own secret decrypts
-                # it with its own pinentry prompt, like the Cerberus PEM.
+                # it with its own pinentry prompt.
                 if github_created and push_succeeded:
-                    hook_paths = read_post_create_hooks()
                     print("\n" + "=" * 60)
                     print("POST-CREATE HOOKS")
                     print("=" * 60)
-                    if not hook_paths:
-                        print(f"  None listed in {DEFAULT_POST_CREATE_HOOKS}.")
-                    hook_results = run_post_create_hooks(
-                        hook_paths, github_user, args.name, pat,
-                    )
-                    for hook_path, hook_status in hook_results:
-                        print(f"  {hook_path}: {hook_status}")
+                    # A missing list is not "no hooks" (#4186): it lives under
+                    # each side's own home, and a run from the side without
+                    # one skipped every hook while printing [SUCCESS]. The
+                    # hooks were loaded before the first prompt (#4786).
+                    if loaded_hooks is None:
+                        hook_list_missing = hook_list
+                        print(f"  FAILED: no post-create hook list at {hook_list}. "
+                              "Create it; an empty file runs no hooks on "
+                              "purpose (#4186).")
+                    else:
+                        if not loaded_hooks:
+                            print(f"  None listed in {hook_list}.")
+                        hook_results = run_post_create_hooks(
+                            loaded_hooks, github_user, args.name, pat,
+                        )
+                        for hook_path, hook_status in hook_results:
+                            print(f"  {hook_path}: {hook_status}")
 
                 # GitHub-side verification. Also inside the with-block --
                 # shares `pat`, no extra pinentry. (#1200, #1202)
@@ -3791,60 +3923,34 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
                     else:
                         print(f"  [FAIL] Repo settings: {msg}")
 
-                    gh_checks_total += 1
-                    ok, msg = verify_workflow_content_on_origin(
-                        github_user, args.name, pat,
-                    )
-                    if ok:
-                        print(f"  [PASS] auto-reviewer.yml: {msg}")
-                        gh_checks_passed += 1
-                    else:
-                        print(f"  [FAIL] auto-reviewer.yml: {msg}")
-
-                    if args.cerberus_pem or args.cerberus_pem_gpg:
-                        gh_checks_total += 1
-                        secrets_ok, missing = verify_secrets(
-                            args.name, pat,
-                        )
-                        if secrets_ok:
-                            print("  [PASS] Cerberus secrets present "
-                                  "(REVIEWER_APP_ID, REVIEWER_APP_PRIVATE_KEY)")
-                            gh_checks_passed += 1
-                        else:
-                            print(f"  [FAIL] Cerberus secrets missing: {missing}")
-
                     # pr-sentinel installation check -- requires the App's
                     # OWN credential (JWT); GitHub refuses /user/installations
                     # to personal access tokens of any shape, so no PAT can
-                    # perform this check. Three-state per #1822: "skip" means
-                    # unverifiable/not attempted and is EXCLUDED from the
-                    # denominator -- no false warning banner. The decrypt
-                    # pinentry (TTL 0) is the operator's per-run consent to
-                    # this extra permission boost; cancelling it declines.
-                    sentinel_bundle = Path(
-                        args.sentinel_app_gpg or DEFAULT_PR_SENTINEL_APP_GPG
-                    )
+                    # perform this check. A check that could not run, a
+                    # missing key file among them, is a counted failure
+                    # (#4785). The decrypt pinentry (TTL 0) is the operator's
+                    # per-run consent to this extra permission boost;
+                    # cancelling it declines the check, which stays outside
+                    # the count and is named on the count line. The bundle
+                    # path is the one the passphrase list named (#4786).
                     if sentinel_bundle.exists():
                         print("  pr-sentinel check: pinentry will prompt to "
-                              "decrypt the App credential (cancel to skip "
+                              "decrypt the App credential (cancel to decline "
                               "this check).")
-                    outcome, msg = run_pr_sentinel_check(
+                    pr_sentinel_result = run_pr_sentinel_check(
                         github_user, args.name, sentinel_bundle,
                     )
+                    outcome, msg = pr_sentinel_result
                     if outcome == "pass":
                         gh_checks_total += 1
                         gh_checks_passed += 1
                         print(f"  [PASS] pr-sentinel-mm Worker: {msg}")
-                    elif outcome == "fail":
+                    elif outcome == "declined":
+                        gh_checks_declined += 1
+                        print(f"  [DECLINED] pr-sentinel-mm Worker: {msg}")
+                    else:
                         gh_checks_total += 1
                         print(f"  [FAIL] pr-sentinel-mm Worker: {msg}")
-                        print("         If pr-sentinel checks don't appear on the first PR,")
-                        print("         the App's installation scope likely drifted from "
-                              "'All repositories'.")
-                    else:
-                        print(f"  [SKIP] pr-sentinel-mm Worker: {msg}")
-                        print("         (not counted; the first PR doubles as the live "
-                              "sentinel verification)")
 
         except FileNotFoundError as e:
             pat_failure = f"classic PAT not configured: {e}"
@@ -3863,7 +3969,13 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
             print("  Re-enter passphrase carefully and re-run.")
 
         if github_created:
-            print(f"\nGitHub-side verification: {gh_checks_passed}/{gh_checks_total} checks passed")
+            count_line = (
+                f"\nGitHub-side verification: "
+                f"{gh_checks_passed}/{gh_checks_total} checks passed"
+            )
+            if gh_checks_declined:
+                count_line += f", {gh_checks_declined} declined"
+            print(count_line)
 
             if gh_checks_passed < gh_checks_total:
                 print("\nWARNING: GitHub-side checks failed. Investigate before opening PRs!")
@@ -3881,10 +3993,10 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
         print(f"  Push:               {'OK' if push_succeeded else 'FAILED'}")
         print(f"  Repo settings:      {'OK' if repo_settings_ok else 'FAILED — configure manually'}")
         print(f"  Branch protection:  {'OK' if protection_ok else 'FAILED — configure manually or re-run with classic PAT'}")
-        if cerberus_status is not None:
-            print(f"  Cerberus secrets:   {cerberus_status}")
         for hook_path, hook_status in hook_results:
             print(f"  Hook {hook_path.stem}: {hook_status}")
+        print(f"  pr-sentinel check:  "
+              f"{pr_sentinel_summary(pr_sentinel_result, github_created)}")
         if any(s.startswith("FAILED") for _, s in hook_results):
             print("\nWARNING: a post-create hook failed. Its secret or setting is "
                   "NOT in place; fix the cause and run the hook's own tool.")
@@ -3896,9 +4008,10 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
         push_succeeded=push_succeeded,
         repo_settings_ok=repo_settings_ok,
         protection_ok=protection_ok,
-        cerberus_status=cerberus_status,
         hook_results=hook_results,
         gh_checks=(gh_checks_passed, gh_checks_total),
+        hook_list_missing=hook_list_missing,
+        pr_sentinel=pr_sentinel_result,
     )
     print("\n" + "=" * 60)
     if failed:
@@ -3936,45 +4049,9 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
             print("  # those violate ADR-0216 (PAT in env block / globally-")
             print("  # visible gh storage). The fine-grained PAT is sufficient")
             print("  # for this push; if it isn't, the problem is elsewhere.")
-    if (args.cerberus_pem is None and args.cerberus_pem_gpg is None
-            and not args.no_github):
-        print()
-        print("  # Cerberus secrets (manual):")
-        print("  #   Without secrets, PRs pass pr-sentinel but are never auto-approved.")
-        print("  #   1. https://github.com/settings/apps/cerberus-az > Private keys > Generate")
-        print("  #   2. poetry run python tools/deploy_cerberus_secrets.py /path/to/downloaded.pem")
-        print("  #   3. Delete the .pem. Do NOT revoke the key -- the deployed")
-        print("  #      secret depends on it staying active (#134).")
-        print("  #   See runbook 0927 step 4 for full procedure.")
-        print("  #   OR re-run this script with --cerberus-pem PATH (single-shot)")
-        print("  #   or --cerberus-pem-gpg PATH (reusable, encrypted at rest).")
-    elif cerberus_status == "OK":
-        # #134 supersedes the #1536 split. That split branched on "did a
-        # plaintext .pem survive this run", and told the --cerberus-pem flow to
-        # revoke because none did. Revocation does not retire an on-disk copy.
-        # It removes the PUBLIC half registered on the App, so GitHub can no
-        # longer validate a JWT signed by that key -- and the
-        # REVIEWER_APP_PRIVATE_KEY secret this run just deployed becomes dead
-        # bytes. No installation token, no approving review, mergeable_state
-        # stuck at blocked, in this repo and every other one holding the key.
-        #
-        # The question is not "is a plaintext file left on disk". It is "is
-        # this key deployed anywhere", and after either flow the answer is yes,
-        # because deploying it is the point of the run. So the advice no longer
-        # branches: keep the key active either way. Runbook 0927 reached the
-        # same conclusion (per unleashed#658) and this brings the script into
-        # line with it -- the two had been contradicting each other.
-        print()
-        print("  # Cerberus secrets deployed and verified.")
-        if args.cerberus_pem is not None:
-            print("  # The plaintext .pem was deleted by the script.")
-        else:  # args.cerberus_pem_gpg is not None
-            print(f"  # Encrypted PEM preserved at {args.cerberus_pem_gpg} for reuse.")
-        print("  # KEEP THE APP KEY ACTIVE -- do NOT revoke it. The secret just")
-        print("  # deployed works only while the key's public half stays")
-        print("  # registered on the App page; revoking breaks Cerberus here and")
-        print("  # in every other repo holding it.")
-        print("  # To rotate: runbook 0939 -- deploy new, audit, THEN revoke old.")
+    # No Cerberus secret is deployed, so none is reported (#4724, #4728):
+    # nothing reads those secrets, and the pr-sentinel Worker approves the new
+    # repo's PRs as Cerberus with no per-repo setup.
 
     # The internal function uses `no_pypi` (legacy parameter name); compute
     # it as "did the operator OPT IN via --pypi?" -- false = no_pypi=True =
@@ -4012,14 +4089,20 @@ def failed_steps(
     push_succeeded: bool,
     repo_settings_ok: bool,
     protection_ok: bool,
-    cerberus_status: str | None,
     hook_results: list[tuple[Path, str]],
     gh_checks: tuple[int, int],
+    hook_list_missing: Path | None = None,
+    pr_sentinel: tuple[str, str] | None = None,
 ) -> list[str]:
     """Every step of a run that did not succeed, in run order (#4136).
 
     Empty means the run may print [SUCCESS] and exit 0. Anything else is an
     incomplete repository: the run names these steps and exits 1.
+    hook_list_missing is the post-create hook list the run looked for and
+    did not find (#4186); None means it was found, or the stage never ran.
+    pr_sentinel is run_pr_sentinel_check's (outcome, message), None when the
+    check never ran. A "fail" outcome, a missing key file among them, is a
+    failed step and names its cause (#4785); "declined" is not.
     """
     failed = []
     passed, total = local_checks
@@ -4035,15 +4118,37 @@ def failed_steps(
         failed.append("repo settings")
     if not protection_ok:
         failed.append("branch protection")
-    if cerberus_status is not None and cerberus_status != "OK":
-        failed.append(f"Cerberus secrets ({cerberus_status})")
+    if hook_list_missing is not None:
+        failed.append(f"post-create hook list (missing: {hook_list_missing})")
     for hook_path, hook_status in hook_results:
         if hook_status.startswith("FAILED"):
             failed.append(f"hook {hook_path.stem}")
     gh_passed, gh_total = gh_checks
     if github_created and gh_passed < gh_total:
         failed.append(f"GitHub-side verification ({gh_passed}/{gh_total})")
+    if github_created and pr_sentinel is not None and pr_sentinel[0] == "fail":
+        failed.append(f"pr-sentinel check ({pr_sentinel[1]})")
     return failed
+
+
+def pr_sentinel_summary(
+    result: tuple[str, str] | None, github_created: bool,
+) -> str:
+    """The SUMMARY block's word for the pr-sentinel check, on every run (#4785).
+
+    result is run_pr_sentinel_check's (outcome, message), None when the
+    check never ran.
+    """
+    if result is None:
+        if not github_created:
+            return "not run (no GitHub repo)"
+        return "not run (the run stopped before it)"
+    outcome, msg = result
+    if outcome == "pass":
+        return "passed"
+    if outcome == "declined":
+        return "declined"
+    return f"FAILED: {msg}"
 
 
 def _maybe_print_pypi_reminder(

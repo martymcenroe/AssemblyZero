@@ -58,32 +58,55 @@ def pytest_configure(config):
 
 
 def pytest_sessionstart(session):
-    """Remember the operator's home state (#3531) and the telemetry logs of the
-    checkout and the start directory (#4161, #4202) before any test runs."""
+    """Remember the operator's home state (#3531), the telemetry logs of the
+    checkout and the start directory (#4161, #4202), and the placeholder
+    folders off the drive root (#4705) before any test runs, and arm the
+    refusal of every write into a fake absolute root (#4706)."""
+    from tests import drive_root_guard, fake_root_guard
     from tests.checkout_telemetry_guard import GUARDED_FILES
     from tests.home_state_guard import snapshot
 
     session.config._home_state_before = snapshot()
     session.config._checkout_telemetry_before = snapshot(GUARDED_FILES)
+    session.config._drive_root_before = drive_root_guard.snapshot()
+    fake_root_guard.install()
+
+
+def pytest_runtest_logstart(nodeid, location):
+    """Name the running test in the fake-root guard's record (#4706)."""
+    from tests import fake_root_guard
+
+    fake_root_guard.enter(nodeid)
+
+
+def pytest_runtest_logfinish(nodeid, location):
+    from tests import fake_root_guard
+
+    fake_root_guard.leave()
 
 
 def pytest_sessionfinish(session, exitstatus):
     """Fail the session if any test wrote into the operator's home state
-    (#3531) or the checkout's telemetry logs (#4161).
+    (#3531), the checkout's telemetry logs (#4161), a placeholder folder off
+    the drive root (#4705), or a fake absolute root (#4706).
 
     The autouse fixtures below redirect every writer this repository knows
     about. This is the check on that knowledge: a new writer, or a test that
     reaches the real paths some other way, fails the run it first appears in,
     with the paths named, rather than filling the operator's resume directory,
-    audit log and telemetry until someone opens them.
+    audit log and telemetry until someone opens them. The drive-root folders
+    are where a placeholder such as "/fake/repo" lands on Windows, which
+    Linux CI never sees.
     """
+    from tests import drive_root_guard
     from tests.checkout_telemetry_guard import GUARDED_FILES
     from tests.home_state_guard import changes, snapshot
 
     guards = (
         (
             "_home_state_before",
-            (),
+            snapshot,
+            changes,
             (
                 "FAIL: the suite wrote into the operator's home state (#3531). "
                 "Redirect the writer through tests/home_state_guard.redirect:"
@@ -91,20 +114,30 @@ def pytest_sessionfinish(session, exitstatus):
         ),
         (
             "_checkout_telemetry_before",
-            (GUARDED_FILES,),
+            lambda: snapshot(GUARDED_FILES),
+            changes,
             (
                 "FAIL: the suite wrote into the telemetry logs of the checkout or "
                 "of the directory it started in (#4161, #4202). "
                 "Redirect the writer through tests/checkout_telemetry_guard.redirect:"
             ),
         ),
+        (
+            "_drive_root_before",
+            drive_root_guard.snapshot,
+            drive_root_guard.changes,
+            (
+                "FAIL: the suite wrote into a placeholder folder off the drive "
+                "root (#4705). Give the test a path under tmp_path:"
+            ),
+        ),
     )
     reporter = session.config.pluginmanager.get_plugin("terminalreporter")
-    for attribute, paths, headline in guards:
+    for attribute, take_snapshot, compare, headline in guards:
         before = getattr(session.config, attribute, None)
         if before is None:
             continue
-        lines = changes(before, snapshot(*paths))
+        lines = compare(before, take_snapshot())
         if not lines:
             continue
         if reporter is not None:
@@ -113,6 +146,10 @@ def pytest_sessionfinish(session, exitstatus):
             for line in lines:
                 reporter.write_line("  " + line)
         session.exitstatus = 1
+
+    from tests import fake_root_guard
+
+    fake_root_guard.fail_session_on_leaks(session)
 
 
 _MODULE_SNAPSHOT_KEYS = [
@@ -189,11 +226,31 @@ def no_live_model_calls(request, monkeypatch):
     yield
 
 
+@pytest.fixture
+def no_network_commands(request, monkeypatch):
+    """A test that starts `gh`, or git against a network remote, fails (#4743).
+
+    Every test file that loads `tools/dependabot_review.py` opts in with
+    `pytestmark = pytest.mark.usefixtures("no_network_commands")`, and
+    `tests/unit/test_dependabot_network_guard.py` fails if one does not. The
+    command is refused before it starts; one the code under test swallowed
+    still fails the test here, at teardown. See `tests/network_command_guard.py`.
+    """
+    from tests.network_command_guard import fail_if_caught, install
+
+    caught = install(monkeypatch, request.node.nodeid)
+    yield caught
+    fail_if_caught(caught, request.node.nodeid)
+
+
 @pytest.fixture(autouse=True)
 def home_state_stays_out_of_home(tmp_path, monkeypatch):
     """Every test's halt snapshots, resume contracts and audit lines land
     under its own tmp_path, never under ~/.assemblyzero/workflow_state or
-    ~/.claude/assemblyzero/workflow-audit.jsonl (#3531).
+    ~/.claude/assemblyzero/workflow-audit.jsonl (#3531), and so do its
+    buffered telemetry events and its DEATH age meter and history, never
+    under ~/.assemblyzero/telemetry-buffer or ~/.claude/assemblyzero/hourglass
+    (#4708).
 
     Autouse and unconditional, for the reason `no_live_model_calls` gives:
     the tests that polluted the operator's home were written by people who

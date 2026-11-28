@@ -39,7 +39,7 @@ The remaining attack surface is essentially: an attacker with `ptrace` privilege
 
 Concretely, the rule:
 
-- The PAT is decrypted by `subprocess.run(["gpg", "--quiet", "--decrypt", str(pat_path)], ...)` inside the calling Python process. `gpg-agent` prompts for the passphrase on **every** call — caching is a hard precondition to have DISABLED (`default-cache-ttl 0`, `max-cache-ttl 0`; see section 5 and the module docstring). While a passphrase is cached, any same-user sibling process can silently decrypt the file, which dissolves this ADR's central guarantee. An earlier revision of this line read "then caches per its TTL", which contradicted that requirement and is corrected here (#1853).
+- The PAT is decrypted by `gpg --batch --quiet --pinentry-mode loopback --no-symkey-cache --passphrase-fd <pipe> --decrypt <pat_path>` inside the calling Python process, after the module has asked `gpg-agent` for the passphrase itself (`GET_PASSPHRASE`, next rule, #4701). The passphrase reaches gpg only on a pipe of its own: never argv, the environment or a file. The passphrase is asked for on **every** call — caching is a hard precondition to have DISABLED (`default-cache-ttl 0`, `max-cache-ttl 0`; see section 5 and the module docstring). While a passphrase is cached, any same-user sibling process can silently decrypt the file, which dissolves this ADR's central guarantee. An earlier revision of this line read "then caches per its TTL", which contradicted that requirement and is corrected here (#1853).
 - **Every decrypt announces its purpose on the console before pinentry appears** (#1853). The operator holds several distinct passphrases, and gpg's pinentry dialog names neither the secret nor the operation — so an unannounced prompt is ambiguous, and a wrong guess burns a retry. `_announce_decrypt()` prints the secret's human name, its path, the caller's stated reason, and the attempt counter to stderr immediately before each `gpg` invocation. Callers SHOULD pass `reason=` describing what the elevated scope is for on that run:
 
   ```python
@@ -48,7 +48,7 @@ Concretely, the rule:
 
   Build the reason from run-time arguments rather than hardcoding a target repository name. This repo is public and some targets are private, so a hardcoded name in a tool, docstring, or commit message is a membrane leak (universal CLAUDE.md, "Private-Repo Names Stay Off Public Surfaces"). `tools/land_staged_workflow.py` is the reference: every target detail arrives via argv.
 
-  The console is the load-bearing surface here, not the dialog: gpg symmetric decryption offers no dependable lever on pinentry's own text. The banner carries the secret's NAME only and must never carry secret material — `tests/tools/test_pat_session.py` asserts this.
+  Since #4701 the passphrase box itself names the secret and its file. gpg's own box for a passphrase-only file says only "Please enter the passphrase for decryption.", so the module asks `gpg-agent` with `GET_PASSPHRASE` and its own box text (`_box_text()`), for the classic PAT `GitHub classic PAT (admin scope)` and then `The passphrase for the file <path>.`, and hands the answer to gpg on the pipe above. The banner adds the reason and the attempt above the box. Neither carries anything but the secret's NAME, its path and the reason, never secret material — `tests/unit/tools/test_pat_session.py` and `tests/unit/test_pat_session_named_prompt.py` assert this.
 - The decrypted PAT is yielded as a local variable inside a context-manager scope (`with ... as pat:`).
 - The caller passes `pat` into `requests`/`pygithub` calls directly. **Never set `os.environ["GH_TOKEN"] = pat`. Never pass the PAT via subprocess argv. Never log it.**
 - When the `with` block exits, the local binding is `del`'d. (Python strings are immutable, so this is symbolic — the bytes may persist in the heap until garbage collection. The primary protection is process scope: the OS reclaims the address space when the script exits.)
@@ -236,7 +236,10 @@ repositories this public repo must not name. So it runs **post-create hooks**
 
 - The operator lists hook modules, one absolute path per line, in
   `~/.claude/new-repo-post-create-hooks.txt`. The file lives outside every
-  repository; no file means no hooks.
+  repository, under the home of the side that runs `new_repo.py`. An empty
+  file means no hooks. No file fails the run: the hook stage reports the
+  missing list and the run exits 1 without `[SUCCESS]` (#4186), because a
+  side without the list would otherwise skip every hook unnoticed.
 - `new_repo.py` imports each module and calls
   `post_create(owner=, repo=, pat=)` **in-process, inside the existing
   `classic_pat_session()`**, after the repository is created and pushed. The

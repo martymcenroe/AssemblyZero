@@ -1,9 +1,8 @@
-"""Guidance the new-repo path prints, and the caller template it deploys.
+"""Guidance the new-repo path prints.
 
-Two defects that shipped for months without failing anything, because neither
-is about behaviour. One was operator-facing prose. The other was a duplicated
-constant. Nothing executes prose and nothing compares duplicates, so nothing
-caught either.
+A defect that shipped for months without failing anything, because it is not
+about behaviour: operator-facing prose. Nothing executes prose, so nothing
+caught it.
 
 DEPLOY-THEN-REVOKE (#134)
 -------------------------
@@ -17,27 +16,23 @@ repo holding the same key.
 Runbook 0927 was corrected and the script was not, so the two contradicted each
 other, and the script is the copy the operator actually reads at 10pm.
 
-CALLER-TEMPLATE DRIFT (#1193)
------------------------------
-deploy_auto_reviewer_workflow.py carried its own copy of the auto-reviewer
-caller YAML. It went stale: pre-`workflow_call` format, no `with:` inputs,
-`secrets: inherit` instead of the named secrets the reusable workflow declares
-as required. Every repo it touched got a workflow that died at startup.
+Since #4728 the script deploys no Cerberus key at all (nothing reads the
+per-repo secrets), so it prints no post-deploy advice. The keep-active rule
+still binds, because the pr-sentinel Worker signs with the App key, and its
+home is the rotation runbook 0939, where the operator meets the Revoke button.
 
-The copy is now gone -- it imports the constant from new_repo.py -- and this
-asserts they cannot diverge again.
+The caller-template drift (#1193) this file also guarded went with the caller
+itself: the scaffolder writes no Auto Review caller, and the tool that deployed
+one is removed (#4719).
 """
 import re
 import sys
 from pathlib import Path
 
-import pytest
-
 TOOLS = Path(__file__).resolve().parents[2] / "tools"
 sys.path.insert(0, str(TOOLS))
 
 NEW_REPO_SRC = (TOOLS / "new_repo.py").read_text(encoding="utf-8")
-DEPLOY_SRC = (TOOLS / "deploy_auto_reviewer_workflow.py").read_text(encoding="utf-8")
 
 
 class TestNoDeployThenRevoke:
@@ -57,12 +52,19 @@ class TestNoDeployThenRevoke:
         hits = self.IMPERATIVE.findall(NEW_REPO_SRC)
         assert not hits, f"deploy-then-revoke instruction present: {hits}"
 
-    def test_the_keep_active_warning_is_actually_printed(self):
-        # The inverse assertion. Deleting the bad advice without replacing it
-        # would pass the test above and leave the operator with no guidance at
-        # the exact moment they are looking at a Revoke button.
-        assert "do NOT revoke" in NEW_REPO_SRC or "Do NOT revoke" in NEW_REPO_SRC
-        assert "0939" in NEW_REPO_SRC, "must point at the rotation runbook"
+    def test_the_keep_active_rule_survives_in_the_rotation_runbook(self):
+        # The inverse assertion. Deleting the bad advice without keeping the
+        # rule would pass the test above and leave the operator with no
+        # guidance at the exact moment they are looking at a Revoke button.
+        # Since #4728 that moment is a rotation, never a new repo.
+        runbook = (TOOLS.parent / "docs" / "runbooks"
+                   / "0939-cerberus-key-rotation.md").read_text(encoding="utf-8")
+        assert "deploy → observe → revoke" in runbook
+        assert "Do NOT revoke K1 yet." in runbook
+
+    def test_the_scaffolder_deploys_no_key_so_gives_no_deploy_advice(self):
+        assert "Cerberus secrets deployed and verified" not in NEW_REPO_SRC
+        assert "cerberus_status" not in NEW_REPO_SRC
 
     def test_advice_does_not_branch_on_which_pem_flow_ran(self):
         # The superseded #1536 split told the plaintext flow to revoke because
@@ -70,35 +72,3 @@ class TestNoDeployThenRevoke:
         # either way, which is what makes revoking destructive.
         assert "belt-and-" not in NEW_REPO_SRC
         assert "no on-disk credential to retire" not in NEW_REPO_SRC
-
-
-class TestCallerTemplateHasOneDefinition:
-    def test_deploy_tool_imports_rather_than_redefines(self):
-        assert "_CANONICAL_AUTO_REVIEWER_CALLER" in DEPLOY_SRC
-        assert not re.search(r"^CALLER_WORKFLOW\s*=\s*[\"']", DEPLOY_SRC, re.MULTILINE), \
-            "deploy tool redefines the caller instead of importing it (#1193)"
-
-    def test_the_two_modules_agree_by_identity(self):
-        new_repo = pytest.importorskip("new_repo")
-        deploy = pytest.importorskip("deploy_auto_reviewer_workflow")
-        assert deploy.CALLER_WORKFLOW is new_repo._CANONICAL_AUTO_REVIEWER_CALLER
-
-    def test_the_canonical_caller_matches_the_reusable_workflow_contract(self):
-        new_repo = pytest.importorskip("new_repo")
-        caller = new_repo._CANONICAL_AUTO_REVIEWER_CALLER
-        # The reusable workflow declares workflow_call with a required_checks
-        # input and two REQUIRED secrets. `secrets: inherit` does not satisfy
-        # a declared-secrets contract -- that mismatch is what produced
-        # startup_failure in 0s on every PR.
-        assert "workflows/auto-reviewer.yml@main" in caller
-        assert "required_checks" in caller
-        assert "REVIEWER_APP_ID" in caller
-        assert "REVIEWER_APP_PRIVATE_KEY" in caller
-        assert "secrets: inherit" not in caller
-
-    def test_docstring_does_not_carry_a_third_copy(self):
-        # The module docstring used to quote the YAML, and the quote went stale
-        # alongside the code copy. A transcribed example is a copy nothing
-        # tests and everyone trusts.
-        head = DEPLOY_SRC.split('"""')[1] if '"""' in DEPLOY_SRC else ""
-        assert "secrets: inherit" not in head

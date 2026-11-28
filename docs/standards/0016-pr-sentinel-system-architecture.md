@@ -157,10 +157,10 @@ Two things follow that matter more than the answer:
 | Property | Value |
 |----------|-------|
 | Location | `martymcenroe/AssemblyZero/.github/workflows/auto-reviewer.yml` |
-| Caller | `.github/workflows/auto-reviewer.yml` in each repo (deployed by `deploy_auto_reviewer_workflow.py`) |
+| Caller | `.github/workflows/auto-reviewer.yml` in each repo. Retired: the reusable workflow is `if: false` (#3663), `new_repo.py` writes no caller and its deploy and upgrade tools are removed (#4719), and the fleet removes the callers with `tools/land_workflow_plan.py`'s delete action (#4721) |
 | Default required checks input | `"issue-reference"` |
 | Match strategy | **Substring:** `select(.name \| contains("issue-reference"))` |
-| Approval identity | Cerberus-AZ GitHub App (via `REVIEWER_APP_ID` + `REVIEWER_APP_PRIVATE_KEY` secrets) |
+| Approval identity | Cerberus-AZ GitHub App (via `REVIEWER_APP_ID` + `REVIEWER_APP_PRIVATE_KEY` secrets). Nothing reads those per-repo secrets now (#4724); `tools/fleet_remove_cerberus_secrets.py` removes them and nothing deploys them (#4728) |
 | Timeout | 10 minutes (30 attempts x 20s) |
 
 **Why substring matching:** Issue #742 discovered that the Cloudflare Worker posts check runs named `pr-sentinel / issue-reference`. Exact matching on `pr-sentinel` failed because the actual name contains a `/`. The fix was to match on the substring `issue-reference`, which matches both the Worker's check run name and the GitHub Actions job name.
@@ -249,7 +249,7 @@ Used for fleet-wide operations that require elevated access. Always scripted, al
 
 | Script | Purpose | Required Scopes |
 |--------|---------|----------------|
-| `deploy_auto_reviewer_workflow.py` | Deploy the caller workflow to repos missing it | `repo` + `workflow` |
+| `land_workflow_plan.py` | Land a plan of workflow replacements and removals across many repos under one unlock; its delete action removes the retired Auto Review callers (#4721) | `repo` + `workflow` |
 | `fix_branch_protections.py` | Set protection on unprotected repos | `repo` + `admin:repo_hook` + `read:org` |
 | `merge_sentinel_permissions_prs.py` | Merge workflow permission fix PRs | `repo` |
 | `github_protection_audit.py` | Audit branch protection fleet-wide | `repo` + `admin:repo_hook` + `read:org` (audit mode) |
@@ -290,7 +290,7 @@ Full audit data: `data/branch-protection-audit.csv` (machine-local since #2170 �
 | Naked `#N` format | Worker check fails, Actions check fails | `Closes` keyword missing | Add `Closes` prefix |
 | Dependabot PR stuck | Check suite queued forever | Worker skips without creating check run | Fixed in #749 — Worker now creates passing check for dependabot |
 | Auto-reviewer timeout | PR not approved after 10 min | Required check not found by substring match | Verify check run name contains `issue-reference` |
-| Missing Cerberus secrets | Auto-reviewer workflow fails | `REVIEWER_APP_ID` or `REVIEWER_APP_PRIVATE_KEY` not set | Run `deploy_cerberus_secrets.py` |
+| Missing Cerberus secrets | None since Auto Review's retirement (#3663) | `REVIEWER_APP_ID` or `REVIEWER_APP_PRIVATE_KEY` not set; nothing reads them (#4724) | Nothing to fix. A PR the Worker does not approve points at the Worker's own `CERBERUS_*` secrets: runbook 0939 |
 | Wrong context in branch protection | Check passes but protection not satisfied | Context name doesn't match any posted check | Fix via classic PAT (see scripts in section 4) |
 | `new_repo.py` sets wrong context | New repos have mismatched protection | Script sets `pr-sentinel` instead of `pr-sentinel / issue-reference` | Known bug, tracked in #748/#883 |
 | Squash merge drops PR body | Issue not auto-closed after merge | Commit message lacks `Closes #N` | Tracked in #851 — commit messages must also contain the reference |

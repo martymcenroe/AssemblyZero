@@ -589,59 +589,21 @@ def test_worker_health() -> TestResult:
                       actual, passed, duration_s=time.time() - t0)
 
 
-def test_cerberus_secrets(repo: str) -> TestResult:
-    """T08: Cerberus secrets should exist on the repo."""
-    t0 = time.time()
-    rc, output = run_gh("secret", "list", "--repo", repo)
-    if rc != 0:
-        return TestResult("T08", "Cerberus secrets present",
-                          "REVIEWER_APP_ID + REVIEWER_APP_PRIVATE_KEY",
-                          f"Cannot list secrets: {output[:100]}", False,
-                          duration_s=time.time() - t0)
-
-    has_app_id = "REVIEWER_APP_ID" in output
-    has_key = "REVIEWER_APP_PRIVATE_KEY" in output
-    passed = has_app_id and has_key
-    missing = []
-    if not has_app_id:
-        missing.append("REVIEWER_APP_ID")
-    if not has_key:
-        missing.append("REVIEWER_APP_PRIVATE_KEY")
-
-    actual = "Both present" if passed else f"Missing: {', '.join(missing)}"
-    return TestResult("T08", "Cerberus secrets present",
-                      "REVIEWER_APP_ID + REVIEWER_APP_PRIVATE_KEY",
-                      actual, passed, duration_s=time.time() - t0)
+# T08 (Cerberus secrets present) is retired (#4724). It required the
+# per-repository Actions secrets REVIEWER_APP_ID and REVIEWER_APP_PRIVATE_KEY,
+# and nothing reads them any more: their only readers were the Auto Review
+# caller and the reusable workflow it calls, whose only job is `if: false`
+# (#3663). The pr-sentinel Worker approves as Cerberus with its own copy of the
+# key (CERBERUS_PRIVATE_KEY_B64, put there by tools/cerberus_worker_key.py),
+# which no per-repository check can see. The readers were searched on #4724.
 
 
-def test_workflow_files(repo: str) -> TestResult:
-    """T09: Required workflow files should exist with correct permissions."""
-    t0 = time.time()
-    issues = []
-
-    for wf_name in ["pr-sentinel.yml", "auto-reviewer.yml"]:
-        rc, output = run_gh(
-            "api", f"repos/{repo}/contents/.github/workflows/{wf_name}",
-            "--jq", ".content",
-        )
-        if rc != 0:
-            issues.append(f"{wf_name}: missing")
-            continue
-
-        # Decode and check for permissions block
-        import base64
-        try:
-            content = base64.b64decode(output.strip().strip('"')).decode()
-            if "permissions:" not in content:
-                issues.append(f"{wf_name}: missing permissions block")
-        except Exception:
-            issues.append(f"{wf_name}: cannot decode")
-
-    passed = len(issues) == 0
-    actual = "All present with permissions" if passed else "; ".join(issues)
-    return TestResult("T09", "Workflow files present",
-                      "pr-sentinel.yml + auto-reviewer.yml with permissions",
-                      actual, passed, duration_s=time.time() - t0)
+# T09 (workflow files present) is retired (#4719). It required two per-repo
+# workflows and both are gone: pr-sentinel.yml, whose check the pr-sentinel
+# Worker posts (tools/fleet_delete_pr_sentinel.py removes the legacy file),
+# and the Auto Review caller auto-reviewer.yml, whose reusable workflow is
+# `if: false` (#3663) and which the fleet is removing. A repository is meant
+# to carry neither, so no infrastructure test asks for a workflow file.
 
 
 def run_local_tests(repo: str, dry_run: bool = False) -> list[TestResult]:
@@ -658,14 +620,6 @@ def run_local_tests(repo: str, dry_run: bool = False) -> list[TestResult]:
 
     print("  T07: Worker health check...")
     results.append(test_worker_health())
-    print(f"    {'PASS' if results[-1].passed else 'FAIL'}: {results[-1].actual}")
-
-    print(f"  T08: Cerberus secrets on {repo}...")
-    results.append(test_cerberus_secrets(repo))
-    print(f"    {'PASS' if results[-1].passed else 'FAIL'}: {results[-1].actual}")
-
-    print(f"  T09: Workflow files on {repo}...")
-    results.append(test_workflow_files(repo))
     print(f"    {'PASS' if results[-1].passed else 'FAIL'}: {results[-1].actual}")
 
     if dry_run:

@@ -34,7 +34,8 @@ dependencies = [
     "numpy (>=2.5.3,<3.0.0)",
     "pillow (>=13.0.0)",
     "tree-sitter (>=0.25)",
-    "tree-sitter-typescript (>=0.23)"
+    "tree-sitter-typescript (>=0.23)",
+    "pynacl (>=1.6,<2)"
 ]
 
 [tool.pytest.ini_options]
@@ -97,7 +98,7 @@ extend-exclude = ["docs/lineage", "tests/fixtures/issue7_run*"]
 "tools/run_requirements_workflow.py" = ["E402"]
 "tools/run_scout_workflow.py" = ["E402"]
 "tools/test-gate.py" = ["E402"]
-"tests/tools/test_claude_usage_scraper.py" = ["E402"]
+"tests/unit/tools/test_claude_usage_scraper.py" = ["E402"]
 
 [tool.poetry]
 packages = [{include = "assemblyzero"}]

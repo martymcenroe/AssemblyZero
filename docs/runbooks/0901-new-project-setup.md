@@ -1,8 +1,8 @@
 # 0901 - New Project Setup
 
 **Category:** Runbook / Operational Procedure
-**Version:** 2.9
-**Last Updated:** 2026-10-21
+**Version:** 2.11
+**Last Updated:** 2026-11-11
 
 ---
 
@@ -33,18 +33,18 @@ Initialize a new project with the canonical AssemblyZero structure, enabling:
 
 ## Quick Start (Automated)
 
-> **`--cerberus-pem` is required** for any invocation that creates a GitHub repo (#1206). Download the .pem first from https://github.com/settings/apps/cerberus-az > Private keys > Generate, then pass its path to the script. The only override is `--no-github` (local scaffold only). Full procedure in [0927](0927-new-repo-human-checklist.md#4-deploy-cerberus-secrets-if-needed).
+> **No Cerberus PEM is needed (#4724).** The pr-sentinel Worker approves every new repo's PRs as Cerberus with its own copy of the key, and the per-repo Cerberus secrets are read by nothing since Auto Review's retirement (#3663). `--cerberus-pem` was required from #1206 until #4724 and optional until #4728, which removed it and `--cerberus-pem-gpg` with the per-repo deploy tool they called. See [0927 §4](0927-new-repo-human-checklist.md#4-cerberus-no-per-repo-step-since-4724).
 
 ### Create a New Private Repository
 
 ```bash
-poetry run --directory /c/Users/mcwiz/Projects/AssemblyZero python /c/Users/mcwiz/Projects/AssemblyZero/tools/new_repo.py MyNewProject --cerberus-pem /c/Users/mcwiz/Downloads/cerberus-az.NNN.private-key.pem
+poetry run --directory /c/Users/mcwiz/Projects/AssemblyZero python /c/Users/mcwiz/Projects/AssemblyZero/tools/new_repo.py MyNewProject
 ```
 
 ### Create a Public Repository
 
 ```bash
-poetry run --directory /c/Users/mcwiz/Projects/AssemblyZero python /c/Users/mcwiz/Projects/AssemblyZero/tools/new_repo.py MyNewProject --public --cerberus-pem /c/Users/mcwiz/Downloads/cerberus-az.NNN.private-key.pem
+poetry run --directory /c/Users/mcwiz/Projects/AssemblyZero python /c/Users/mcwiz/Projects/AssemblyZero/tools/new_repo.py MyNewProject --public
 ```
 
 ### Create Local Only (No GitHub)
@@ -73,7 +73,7 @@ MyNewProject/
 │   └── gemini-prompts/
 ├── .github/
 │   ├── dependabot.yml          # version-update config (ecosystems by detection + github-actions)
-│   └── workflows/              # auto-reviewer.yml + release.yml (if --lang python and not --no-pypi)
+│   └── workflows/              # release.yml, only with --pypi (no Auto Review caller, #4719)
 ├── data/                       # Ephemeral data (git-ignored fleet-wide)
 ├── data-g/                     # Git-tracked source-of-truth data (see data-g/README.md)
 ├── docs/
@@ -119,7 +119,6 @@ MyNewProject/
 | `LICENSE` | PolyForm Noncommercial 1.0.0 (default; pass `--license mit` for MIT) |
 | `.gitignore` | Standard ignore patterns |
 | `.unleashed.json` | Unleashed wrapper configuration (model, effort, onboard settings) |
-| `.github/workflows/auto-reviewer.yml` | Cerberus auto-approval caller workflow |
 | `.github/workflows/release.yml` | Tag-triggered PyPI publish via OIDC Trusted Publisher (created when `--lang python` and not `--no-pypi`; needs runbook 0934 pending-publisher registration before first tag push) |
 | `.github/dependabot.yml` | Dependabot version-update config; ecosystems detected from project markers (`pyproject.toml`→pip, `package.json`→npm, `Dockerfile`→docker) plus `github-actions` always (#1334) |
 | `data-g/README.md` | Git-tracked source-of-truth data directory; counterpart to the fleet-ignored `data/` (#1563) |
@@ -142,7 +141,7 @@ MyNewProject/
 
 ```
 usage: new_repo.py [-h] [--public] [--audit] [--no-github]
-                         [--license {polyform,mit}] --cerberus-pem PATH
+                         [--license {polyform,mit}]
                          [--lang {python,none}] [--no-pypi]
                          name
 
@@ -152,11 +151,8 @@ positional arguments:
 options:
   --public         Create public repository (default: private)
   --audit          Audit existing structure, don't create
-  --no-github      Skip GitHub repository creation (local only). Implies no --cerberus-pem requirement.
+  --no-github      Skip GitHub repository creation (local only)
   --license {polyform,mit}  License type (default: polyform)
-  --cerberus-pem PATH       REQUIRED for GitHub-creating invocations (#1206). Cerberus App
-                            .pem path; deploys per-repo Actions secrets. Script exits 1
-                            with .pem-acquisition guide if missing.
   --lang {python,none}      Language bootstrap (default: python — Poetry init + pytest +
                             PyPI scaffold via #1074)
   --no-pypi                 Opt-out of PyPI publishing scaffold. Suppresses release.yml
@@ -168,11 +164,13 @@ options:
 
 ## Post-Setup Steps
 
-### 1. Cerberus Secrets (Automated via `--cerberus-pem`)
+### 1. Cerberus (Nothing To Do)
 
-Cerberus secrets are deployed automatically by the script when you pass the required `--cerberus-pem PATH` flag (per #1206). The flag is mandatory for GitHub-creating invocations — the script exits 1 with a .pem-acquisition guide if you forget it. The only human steps are the browser-only ones: downloading the .pem before the script run, and revoking the key in the App UI after. See [0927 §4](0927-new-repo-human-checklist.md#4-deploy-cerberus-secrets-if-needed) for the full procedure.
+A new repo needs no Cerberus secret (#4724). The pr-sentinel Worker approves its PRs as Cerberus with its own copy of the App key, and the per-repo `REVIEWER_APP_*` secrets are read by nothing since Auto Review's retirement (#3663). The script deploys none (#4728), and `tools/fleet_remove_cerberus_secrets.py` removes the copies older repos still hold. Never revoke the Cerberus key on the App page except in a rotation: the Worker signs with it. See [0927 §4](0927-new-repo-human-checklist.md#4-cerberus-no-per-repo-step-since-4724) and runbook 0939.
 
-The script also deploys `auto-reviewer.yml`, configures branch protection, and verifies all of the above end-to-end against origin (per #1200 + #1202). The `pr-sentinel/issue-reference` check is provided fleet-wide by the Cloudflare Worker (per #938 / #939), not by a per-repo workflow file.
+The script also configures branch protection and verifies all of the above end-to-end against origin (per #1200 + #1202). The `pr-sentinel/issue-reference` check is provided fleet-wide by the Cloudflare Worker (per #938 / #939), not by a per-repo workflow file, and the Worker approves as Cerberus once that check passes. The script writes no Auto Review caller (`auto-reviewer.yml`): the reusable workflow it called is retired (#3663), and the caller only ever ran a skipped job (#4719).
+
+A new repository gets no workflow that runs its tests or a linter on GitHub, and none is added after (#4712). The operator's order of 2026-11-11: "shut it off fleet-wide. i simply do NOT understand why i ever did it. and even AZ. why take the extra time and tokens." The tests run on his machine before a branch lands; a GitHub job repeating them takes runner time and holds every merge. `tests/unit/test_new_repo_no_test_workflow.py` fails if the script starts writing one.
 
 ### 1a. PyPI Pending-Publisher Registration (If `release.yml` Shipped)
 
@@ -302,3 +300,6 @@ The script automates all of this in one command.
 | 2.7 | 2026-06-10 | #1334 + #1563 — script now generates `.github/dependabot.yml` at creation time (step 11c2; ecosystems detected by marker-file presence plus `github-actions` always; rides the initial commit) so #1331's enablement actually emits version-update PRs, and creates `data-g/` (git-tracked source-of-truth data) alongside the fleet-ignored `data/`. Added file-table rows and directory-tree entries for both. |
 | 2.8 | 2026-10-07 | #4137: a new repo gets no hook of its own; `.claude/settings.json` is `{}` and the `secret-file-guard.sh` row is gone, because the guard is registered centrally (#3684). #4135: Git Bash is the place to run the script; on Ubuntu the decrypt cannot prompt, by #1806's design, and the script now stops at once. |
 | 2.9 | 2026-10-21 | #4179: the operator runs the script from WSL. It records the terminal in `GPG_TTY` before detaching stdin, so `pinentry-curses` prompts in that terminal. Supersedes 2.8's Git Bash instruction. |
+| 2.10 | 2026-11-11 | #4712: a new repository gets no GitHub test or lint workflow, by the operator's order of that day; a unit test holds the scaffolder to it. |
+| 2.11 | 2026-11-11 | #4724: no Cerberus PEM is needed. Nothing reads the per-repo `REVIEWER_APP_*` secrets since Auto Review's retirement, so `new_repo.py` no longer requires `--cerberus-pem` (#1206) or falls back to `~/.secrets/cerberus-pem.gpg` (#1543). Quick Start examples drop the flag. |
+| 2.12 | 2026-11-12 | #4728: `--cerberus-pem` and `--cerberus-pem-gpg` are removed with the per-repo Cerberus deploy tool they called; the Command Reference drops the flag. `tools/fleet_remove_cerberus_secrets.py` removes the secrets older repos still hold. |
