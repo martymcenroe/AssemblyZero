@@ -81,7 +81,7 @@ Follow standard post-merge cleanup from WORKFLOW.md.
 For issues that fit the no-LLD criteria, the TDD workflow supports an `--issue-only` flag that fetches the issue body and uses it directly as the implementation spec:
 
 ```bash
-cd /home/mcwiz/Projects/AssemblyZero
+cd /c/Users/mcwiz/Projects/AssemblyZero
 CLAUDECODE= PYTHONUNBUFFERED=1 poetry run python tools/run_implement_from_lld.py \
     --issue NUMBER --repo /c/Users/mcwiz/Projects/TARGET_REPO \
     --issue-only

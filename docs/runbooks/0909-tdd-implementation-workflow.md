@@ -240,8 +240,8 @@ poetry run python tools/run_implement_from_lld.py --issue 104
 ### 3. Cross-Repo Implementation
 
 ```bash
-poetry run --directory /home/mcwiz/Projects/AssemblyZero python \
-  /home/mcwiz/Projects/AssemblyZero/tools/run_implement_from_lld.py \
+poetry run --directory /c/Users/mcwiz/Projects/AssemblyZero python \
+  /c/Users/mcwiz/Projects/AssemblyZero/tools/run_implement_from_lld.py \
   --issue 42 --repo /c/Users/mcwiz/Projects/OtherProject
 ```
 
