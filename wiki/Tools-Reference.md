@@ -176,7 +176,7 @@ poetry run python tools/assemblyzero-harvest.py --format json
 Always run tools through Poetry to ensure correct dependencies:
 
 ```bash
-poetry run --directory /c/Users/mcwiz/Projects/AssemblyZero python /c/Users/mcwiz/Projects/AssemblyZero/tools/TOOL_NAME.py [args]
+poetry run --directory /home/mcwiz/Projects/AssemblyZero python /home/mcwiz/Projects/AssemblyZero/tools/TOOL_NAME.py [args]
 ```
 
 ### Path Formats

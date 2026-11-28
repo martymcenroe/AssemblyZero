@@ -13,7 +13,7 @@ Babysit protocol: read `docs/babysit-protocol.md` before running.
 ### LLD Workflow (write an LLD for an issue)
 
 ```bash
-cd /c/Users/mcwiz/Projects/AssemblyZero
+cd /home/mcwiz/Projects/AssemblyZero
 PYTHONUNBUFFERED=1 poetry run python tools/run_requirements_workflow.py \
     --type lld --issue NUMBER --repo /c/Users/mcwiz/Projects/TARGET_REPO --yes
 ```
@@ -21,7 +21,7 @@ PYTHONUNBUFFERED=1 poetry run python tools/run_requirements_workflow.py \
 ### Implementation Workflow (implement code from an LLD)
 
 ```bash
-cd /c/Users/mcwiz/Projects/AssemblyZero
+cd /home/mcwiz/Projects/AssemblyZero
 PYTHONUNBUFFERED=1 poetry run python tools/run_implement_from_lld.py \
     --issue NUMBER --repo /c/Users/mcwiz/Projects/TARGET_REPO 
 ```

@@ -161,7 +161,7 @@ Labels: enhancement, security
 Pick from ideas already in `ideas/active/`:
 
 ```bash
-poetry run --directory /c/Users/mcwiz/Projects/AssemblyZero python /c/Users/mcwiz/Projects/AssemblyZero/tools/run_issue_workflow.py --select
+poetry run --directory /home/mcwiz/Projects/AssemblyZero python /home/mcwiz/Projects/AssemblyZero/tools/run_issue_workflow.py --select
 ```
 
 You'll see a numbered list of available ideas:
@@ -186,8 +186,8 @@ After the issue is filed, the idea file is automatically moved to `ideas/done/{i
 Run the workflow from AssemblyZero against a different repository:
 
 ```bash
-poetry run --directory /c/Users/mcwiz/Projects/AssemblyZero python \
-  /c/Users/mcwiz/Projects/AssemblyZero/tools/run_issue_workflow.py \
+poetry run --directory /home/mcwiz/Projects/AssemblyZero python \
+  /home/mcwiz/Projects/AssemblyZero/tools/run_issue_workflow.py \
   --repo /c/Users/mcwiz/Projects/YourProject --select
 ```
 
@@ -198,7 +198,7 @@ The `--repo` flag specifies the target repository. This is required when running
 Specify any brief file directly:
 
 ```bash
-poetry run --directory /c/Users/mcwiz/Projects/AssemblyZero python /c/Users/mcwiz/Projects/AssemblyZero/tools/run_issue_workflow.py --brief /path/to/your-brief.md
+poetry run --directory /home/mcwiz/Projects/AssemblyZero python /home/mcwiz/Projects/AssemblyZero/tools/run_issue_workflow.py --brief /path/to/your-brief.md
 ```
 
 The workflow creates an audit directory at `docs/audit/active/{slug}/` where all artifacts are saved.
@@ -328,7 +328,7 @@ Your choice:
 If VS Code crashes, terminal closes, or you need to continue later:
 
 ```bash
-poetry run --directory /c/Users/mcwiz/Projects/AssemblyZero python /c/Users/mcwiz/Projects/AssemblyZero/tools/run_issue_workflow.py --resume /path/to/your-brief.md
+poetry run --directory /home/mcwiz/Projects/AssemblyZero python /home/mcwiz/Projects/AssemblyZero/tools/run_issue_workflow.py --resume /path/to/your-brief.md
 ```
 
 Or just run with the same `--brief` and choose **[R]esume** when prompted about the existing slug.

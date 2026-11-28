@@ -49,10 +49,10 @@ Operational runbook for Implementation Spec: Feature: Inventory-as-Code Node (Is
 
 ## Implementation Files
 
-- `C:\Users\mcwiz\Projects\AssemblyZero-599\assemblyzero\utils\markdown_inventory.py`
-- `C:\Users\mcwiz\Projects\AssemblyZero-599\assemblyzero\nodes\inventory.py`
-- `C:\Users\mcwiz\Projects\AssemblyZero-599\tests\fixtures\mock_repo\docs\0003-file-inventory.md`
-- `C:\Users\mcwiz\Projects\AssemblyZero-599\tests\unit\test_inventory_node.py`
+- `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\AssemblyZero-599\assemblyzero\utils\markdown_inventory.py`
+- `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\AssemblyZero-599\assemblyzero\nodes\inventory.py`
+- `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\AssemblyZero-599\tests\fixtures\mock_repo\docs\0003-file-inventory.md`
+- `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\AssemblyZero-599\tests\unit\test_inventory_node.py`
 
 ---
 

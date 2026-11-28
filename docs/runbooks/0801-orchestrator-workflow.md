@@ -187,7 +187,7 @@ The review runs inside the requirements workflow, which drafts the LLD and sends
 
 ```bash
 PYTHONUNBUFFERED=1 poetry run python tools/run_requirements_workflow.py \
-    --type lld --issue 98 --repo /c/Users/mcwiz/Projects/Talos --yes
+    --type lld --issue 98 --repo /home/mcwiz/Projects/Talos --yes
 ```
 
 ### 5. Handle Response

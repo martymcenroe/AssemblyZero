@@ -22,7 +22,7 @@ Initialize a new project with the canonical AssemblyZero structure, enabling:
 |-------------|-------|
 | Git installed | `git --version` |
 | Poetry installed | `poetry --version` |
-| AssemblyZero cloned | `ls /c/Users/mcwiz/Projects/AssemblyZero` |
+| AssemblyZero cloned | `ls //wsl.localhost/Ubuntu/home/mcwiz/Projects/AssemblyZero` |
 | GitHub CLI | `gh auth status` |
 
 > **Classic PAT required (in-process, no `gh auth` swap).** The setup script's privileged steps (workflow upload via Contents API, repo settings PATCH, branch protection PUT) use the in-process classic-PAT pattern from [ADR-0216](../adrs/0216-in-process-classic-pat-decryption.md). Prerequisites: `~/.secrets/classic-pat.gpg` must exist (one-time setup procedure in `tools/_pat_session.py`'s docstring) and `~/.gnupg/gpg-agent.conf` must have `default-cache-ttl 0` + `max-cache-ttl 0` (post-2026-04-30 hardening — see [standard 0017](../standards/0017-classic-pat-fleet-tooling-reference-architecture.md)). Pinentry will prompt for the gpg passphrase once when the script reaches the privileged section. The user must run the script personally; agents must NOT invoke it via their tool surfaces.

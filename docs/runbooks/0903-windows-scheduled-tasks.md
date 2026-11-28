@@ -57,10 +57,10 @@ The audit rotates through these projects (one per night):
 
 | Index | Project | Path |
 |-------|---------|------|
-| 0 | Aletheia | `C:\Users\mcwiz\Projects\Aletheia` |
-| 1 | AssemblyZero | `C:\Users\mcwiz\Projects\AssemblyZero` |
-| 2 | Talos | `C:\Users\mcwiz\Projects\Talos` |
-| 3 | maintenance | `C:\Users\mcwiz\Projects\maintenance` |
+| 0 | Aletheia | `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\Aletheia` |
+| 1 | AssemblyZero | `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\AssemblyZero` |
+| 2 | Talos | `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\Talos` |
+| 3 | maintenance | `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\maintenance` |
 
 ### Quota Gate
 
@@ -342,8 +342,8 @@ $quotaThreshold = 75  # Change this value
 Edit the `$repos` array in `claude-daily-audit.ps1`:
 ```powershell
 $repos = @(
-    @{ Name = "Aletheia"; Path = "C:\Users\mcwiz\Projects\Aletheia" },
-    @{ Name = "AssemblyZero"; Path = "C:\Users\mcwiz\Projects\AssemblyZero" },
+    @{ Name = "Aletheia"; Path = "\\wsl.localhost\Ubuntu\home\mcwiz\Projects\Aletheia" },
+    @{ Name = "AssemblyZero"; Path = "\\wsl.localhost\Ubuntu\home\mcwiz\Projects\AssemblyZero" },
     # Add or remove entries here
 )
 ```

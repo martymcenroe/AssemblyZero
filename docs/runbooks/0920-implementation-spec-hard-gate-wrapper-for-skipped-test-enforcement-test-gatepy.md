@@ -49,16 +49,16 @@ Operational runbook for Implementation Spec: Hard Gate Wrapper for Skipped Test 
 
 ## Implementation Files
 
-- `C:\Users\mcwiz\Projects\AssemblyZero\tools\test_gate\__init__.py`
-- `C:\Users\mcwiz\Projects\AssemblyZero\tools\test_gate\models.py`
-- `C:\Users\mcwiz\Projects\AssemblyZero\tools\test_gate\parser.py`
-- `C:\Users\mcwiz\Projects\AssemblyZero\tools\test_gate\auditor.py`
-- `C:\Users\mcwiz\Projects\AssemblyZero\tools\test-gate.py`
-- `C:\Users\mcwiz\Projects\AssemblyZero\tests\unit\test_gate\__init__.py`
-- `C:\Users\mcwiz\Projects\AssemblyZero\tests\unit\test_gate\test_parser.py`
-- `C:\Users\mcwiz\Projects\AssemblyZero\tests\unit\test_gate\test_auditor.py`
-- `C:\Users\mcwiz\Projects\AssemblyZero\tests\unit\test_gate\test_integration.py`
-- `C:\Users\mcwiz\Projects\AssemblyZero\.github\workflows\ci.yml`
+- `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\AssemblyZero\tools\test_gate\__init__.py`
+- `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\AssemblyZero\tools\test_gate\models.py`
+- `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\AssemblyZero\tools\test_gate\parser.py`
+- `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\AssemblyZero\tools\test_gate\auditor.py`
+- `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\AssemblyZero\tools\test-gate.py`
+- `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\AssemblyZero\tests\unit\test_gate\__init__.py`
+- `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\AssemblyZero\tests\unit\test_gate\test_parser.py`
+- `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\AssemblyZero\tests\unit\test_gate\test_auditor.py`
+- `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\AssemblyZero\tests\unit\test_gate\test_integration.py`
+- `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\AssemblyZero\.github\workflows\ci.yml`
 
 ---
 

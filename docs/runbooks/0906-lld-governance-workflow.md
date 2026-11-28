@@ -106,8 +106,8 @@ poetry run python tools/run_requirements_workflow.py --type lld --issue 42
 Run the workflow from AssemblyZero against a different repository:
 
 ```bash
-poetry run --directory /c/Users/mcwiz/Projects/AssemblyZero python \
-  /c/Users/mcwiz/Projects/AssemblyZero/tools/run_requirements_workflow.py --type lld \
+poetry run --directory /home/mcwiz/Projects/AssemblyZero python \
+  /home/mcwiz/Projects/AssemblyZero/tools/run_requirements_workflow.py --type lld \
   --repo /c/Users/mcwiz/Projects/YourProject --select
 ```
 
@@ -218,8 +218,8 @@ poetry run python tools/run_requirements_workflow.py --type lld --audit
 For cross-repo audit:
 
 ```bash
-poetry run --directory /c/Users/mcwiz/Projects/AssemblyZero python \
-  /c/Users/mcwiz/Projects/AssemblyZero/tools/run_requirements_workflow.py --type lld \
+poetry run --directory /home/mcwiz/Projects/AssemblyZero python \
+  /home/mcwiz/Projects/AssemblyZero/tools/run_requirements_workflow.py --type lld \
   --repo /c/Users/mcwiz/Projects/YourProject --audit
 ```
 

@@ -74,7 +74,7 @@ flowchart TD
 
 ## Implementation Files
 
-- `C:\Users\mcwiz\Projects\AssemblyZero\assemblyzero\workflows\testing\nodes\finalize.py`
+- `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\AssemblyZero\assemblyzero\workflows\testing\nodes\finalize.py`
 
 ---
 

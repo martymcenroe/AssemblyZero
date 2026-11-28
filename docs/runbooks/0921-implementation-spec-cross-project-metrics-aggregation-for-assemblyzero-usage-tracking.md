@@ -49,21 +49,21 @@ Operational runbook for Implementation Spec: Cross-Project Metrics Aggregation f
 
 ## Implementation Files
 
-- `C:\Users\mcwiz\Projects\AssemblyZero\docs\metrics\.gitkeep`
-- `C:\Users\mcwiz\Projects\AssemblyZero\tests\fixtures\metrics\tracked_repos.json`
-- `C:\Users\mcwiz\Projects\AssemblyZero\tests\fixtures\metrics\mock_issues_assemblyzero.json`
-- `C:\Users\mcwiz\Projects\AssemblyZero\tests\fixtures\metrics\mock_issues_rca_pdf.json`
-- `C:\Users\mcwiz\Projects\AssemblyZero\tests\fixtures\metrics\expected_aggregated_output.json`
-- `C:\Users\mcwiz\Projects\AssemblyZero\assemblyzero\utils\metrics_models.py`
-- `C:\Users\mcwiz\Projects\AssemblyZero\assemblyzero\utils\metrics_config.py`
-- `C:\Users\mcwiz\Projects\AssemblyZero\assemblyzero\utils\github_metrics_client.py`
-- `C:\Users\mcwiz\Projects\AssemblyZero\assemblyzero\utils\metrics_aggregator.py`
-- `C:\Users\mcwiz\Projects\AssemblyZero\tools\collect_cross_project_metrics.py`
-- `C:\Users\mcwiz\Projects\AssemblyZero\tests\unit\test_metrics_config.py`
-- `C:\Users\mcwiz\Projects\AssemblyZero\tests\unit\test_github_metrics_client.py`
-- `C:\Users\mcwiz\Projects\AssemblyZero\tests\unit\test_metrics_aggregator.py`
-- `C:\Users\mcwiz\Projects\AssemblyZero\tests\unit\test_collect_cross_project_metrics.py`
-- `C:\Users\mcwiz\Projects\AssemblyZero\tests\integration\test_github_metrics_integration.py`
+- `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\AssemblyZero\docs\metrics\.gitkeep`
+- `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\AssemblyZero\tests\fixtures\metrics\tracked_repos.json`
+- `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\AssemblyZero\tests\fixtures\metrics\mock_issues_assemblyzero.json`
+- `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\AssemblyZero\tests\fixtures\metrics\mock_issues_rca_pdf.json`
+- `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\AssemblyZero\tests\fixtures\metrics\expected_aggregated_output.json`
+- `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\AssemblyZero\assemblyzero\utils\metrics_models.py`
+- `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\AssemblyZero\assemblyzero\utils\metrics_config.py`
+- `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\AssemblyZero\assemblyzero\utils\github_metrics_client.py`
+- `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\AssemblyZero\assemblyzero\utils\metrics_aggregator.py`
+- `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\AssemblyZero\tools\collect_cross_project_metrics.py`
+- `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\AssemblyZero\tests\unit\test_metrics_config.py`
+- `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\AssemblyZero\tests\unit\test_github_metrics_client.py`
+- `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\AssemblyZero\tests\unit\test_metrics_aggregator.py`
+- `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\AssemblyZero\tests\unit\test_collect_cross_project_metrics.py`
+- `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\AssemblyZero\tests\integration\test_github_metrics_integration.py`
 
 ---
 
