@@ -59,8 +59,14 @@ src/
 
 ```bash
 npm test           # vitest
-npm run deploy     # wrangler deploy — manual; prefer CI, see below
+npm run deploy     # preflight, then wrangler deploy — manual; prefer CI, see below
 ```
+
+### The manual deploy gate
+
+This Worker holds the Cerberus App key, so the code deployed decides what Cerberus approves. `npm run deploy` therefore runs `scripts/deploy-preflight.mjs` before `wrangler deploy`, and refuses unless the checkout is on `main`, `HEAD` is the commit `main` points to on `origin` (read with `git ls-remote`, so an unfetched or rewritten `origin/main` does not count), and `sentinel/` has no staged, unstaged or untracked change (#4698). A refusal names the branch, the two commits or the changed files, and `wrangler deploy` never runs. To deploy by hand, pull `main` first.
+
+The preflight is part of the `deploy` script, not a `predeploy` hook, so `npm run deploy` cannot skip it. Workers Builds is unaffected: it runs `npx wrangler deploy` on its own checkout and never calls the npm script. Keep its deploy command that way: the preflight was written for a hand checkout and has not been run against a build's checkout. The tests are `tests/unit/test_sentinel_deploy_preflight.py`, which CI runs on every pull request.
 
 ## CI deploy
 

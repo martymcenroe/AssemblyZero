@@ -6,7 +6,7 @@
   "scripts": {
     "test": "vitest run",
     "test:watch": "vitest",
-    "deploy": "wrangler deploy"
+    "deploy": "node scripts/deploy-preflight.mjs && wrangler deploy"
   },
   "devDependencies": {
     "vitest": "^5.0.5",
