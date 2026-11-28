@@ -66,7 +66,7 @@ The `--budget` CLI flag sets a hard dollar limit per workflow run:
 
 ```bash
 poetry run python tools/run_implement_from_lld.py \
-    --issue 477 --repo /c/Users/mcwiz/Projects/Aletheia \
+    --issue 477 --repo /home/mcwiz/Projects/Aletheia \
     --budget 5.00   # Default: $5.00 USD, 0=unlimited
 ```
 

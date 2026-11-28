@@ -93,7 +93,7 @@ None. Implementation matches LLD exactly.
 ### Test 010: Import Test
 
 ```bash
-poetry run --directory /c/Users/mcwiz/Projects/AssemblyZero-48 python -c "from assemblyzero.core.state import AgentState; print('OK')"
+poetry run --directory //wsl.localhost/Ubuntu/home/mcwiz/Projects/AssemblyZero-48 python -c "from assemblyzero.core.state import AgentState; print('OK')"
 ```
 
 **Output:**
@@ -108,7 +108,7 @@ C:\Users\mcwiz\AppData\Local\pypoetry\Cache\virtualenvs\unleashed-Zukdy2xA-py3.1
 ### Test 020: mypy Type Check
 
 ```bash
-poetry run --directory /c/Users/mcwiz/Projects/AssemblyZero-48 mypy /c/Users/mcwiz/Projects/AssemblyZero-48/assemblyzero
+poetry run --directory //wsl.localhost/Ubuntu/home/mcwiz/Projects/AssemblyZero-48 mypy //wsl.localhost/Ubuntu/home/mcwiz/Projects/AssemblyZero-48/assemblyzero
 ```
 
 **Output:**
@@ -121,8 +121,8 @@ Success: no issues found in 5 source files
 ### Test 030: Poetry Install
 
 ```bash
-poetry lock --directory /c/Users/mcwiz/Projects/AssemblyZero-48
-poetry install --directory /c/Users/mcwiz/Projects/AssemblyZero-48
+poetry lock --directory //wsl.localhost/Ubuntu/home/mcwiz/Projects/AssemblyZero-48
+poetry install --directory //wsl.localhost/Ubuntu/home/mcwiz/Projects/AssemblyZero-48
 ```
 
 **Output:**

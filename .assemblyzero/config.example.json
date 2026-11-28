@@ -2,8 +2,8 @@
   "version": "1.0",
   "paths": {
     "assemblyzero_root": {
-      "windows": "C:\\Users\\mcwiz\\Projects\\AssemblyZero",
-      "unix": "/c/Users/mcwiz/Projects/AssemblyZero"
+      "windows": "\\\\wsl.localhost\\Ubuntu\\home\\mcwiz\\Projects\\AssemblyZero",
+      "unix": "/home/mcwiz/Projects/AssemblyZero"
     },
     "projects_root": {
       "windows": "C:\\Users\\mcwiz\\Projects",

@@ -49,16 +49,16 @@ Operational runbook for Implementation Spec: N9 Cleanup Node - Worktree Removal,
 
 ## Implementation Files
 
-- `C:\Users\mcwiz\Projects\AssemblyZero\assemblyzero\workflows\testing\state.py`
-- `C:\Users\mcwiz\Projects\AssemblyZero\assemblyzero\workflows\testing\nodes\cleanup_helpers.py`
-- `C:\Users\mcwiz\Projects\AssemblyZero\assemblyzero\workflows\testing\nodes\cleanup.py`
-- `C:\Users\mcwiz\Projects\AssemblyZero\assemblyzero\workflows\testing\nodes\__init__.py`
-- `C:\Users\mcwiz\Projects\AssemblyZero\assemblyzero\workflows\testing\graph.py`
-- `C:\Users\mcwiz\Projects\AssemblyZero\tests\fixtures\mock_lineage\001-lld.md`
-- `C:\Users\mcwiz\Projects\AssemblyZero\tests\fixtures\mock_lineage\005-test-scaffold.py`
-- `C:\Users\mcwiz\Projects\AssemblyZero\tests\fixtures\mock_lineage\052-green-phase.txt`
-- `C:\Users\mcwiz\Projects\AssemblyZero\tests\unit\test_cleanup_helpers.py`
-- `C:\Users\mcwiz\Projects\AssemblyZero\tests\unit\test_cleanup.py`
+- `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\AssemblyZero\assemblyzero\workflows\testing\state.py`
+- `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\AssemblyZero\assemblyzero\workflows\testing\nodes\cleanup_helpers.py`
+- `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\AssemblyZero\assemblyzero\workflows\testing\nodes\cleanup.py`
+- `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\AssemblyZero\assemblyzero\workflows\testing\nodes\__init__.py`
+- `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\AssemblyZero\assemblyzero\workflows\testing\graph.py`
+- `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\AssemblyZero\tests\fixtures\mock_lineage\001-lld.md`
+- `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\AssemblyZero\tests\fixtures\mock_lineage\005-test-scaffold.py`
+- `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\AssemblyZero\tests\fixtures\mock_lineage\052-green-phase.txt`
+- `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\AssemblyZero\tests\unit\test_cleanup_helpers.py`
+- `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\AssemblyZero\tests\unit\test_cleanup.py`
 
 ---
 

@@ -128,7 +128,7 @@ Every workflow execution writes to two audit systems:
   "timestamp": "2026-02-26T15:30:00Z",
   "workflow_type": "testing",
   "issue_number": 477,
-  "target_repo": "/c/Users/mcwiz/Projects/Aletheia",
+  "target_repo": "//wsl.localhost/Ubuntu/home/mcwiz/Projects/Aletheia",
   "event": "complete",
   "details": {"passed": 25, "failed": 0, "coverage": 95.2, "iterations": 3}
 }
@@ -219,7 +219,7 @@ Every implementation run produces `.implement-status-{issue}.json` — a discove
   "issue": 100,
   "status": "SUCCESS",
   "timestamp": "2026-02-26T15:30:00Z",
-  "repo": "/c/Users/mcwiz/Projects/Aletheia",
+  "repo": "//wsl.localhost/Ubuntu/home/mcwiz/Projects/Aletheia",
   "iterations": 3,
   "max_iterations": 5,
   "coverage_achieved": 95.2,

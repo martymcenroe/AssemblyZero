@@ -34,7 +34,7 @@ Diagnose and recover when a PR stays at `mergeable_state=blocked` long after cre
 This runbook exists because the same traps recur. Before any diagnostic action:
 
 ```bash
-grep -nE "sentinel|blocked|action_required|stuck.*PR" /c/Users/mcwiz/Projects/AssemblyZero/docs/lessons-learned.md
+grep -nE "sentinel|blocked|action_required|stuck.*PR" /home/mcwiz/Projects/AssemblyZero/docs/lessons-learned.md
 ```
 
 If a known trap matches your symptoms, follow that lesson's prescription instead of running this runbook from the top.

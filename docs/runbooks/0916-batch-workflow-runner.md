@@ -194,7 +194,7 @@ For large batches, consider:
 The script is at `tools/batch-workflow.sh`. The alias is in `~/.bash_profile`:
 
 ```bash
-alias batch-workflow='/c/Users/mcwiz/Projects/AssemblyZero/tools/batch-workflow.sh'
+alias batch-workflow='/home/mcwiz/Projects/AssemblyZero/tools/batch-workflow.sh'
 ```
 
 After editing `.bash_profile`, reload:

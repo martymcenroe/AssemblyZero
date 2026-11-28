@@ -239,7 +239,7 @@ Check that your governance workflow is generating verdicts correctly.
 Provide the full path to the template file:
 ```bash
 poetry run python tools/verdict-analyzer.py recommend \
-  C:\Users\mcwiz\Projects\AssemblyZero\docs\templates\lld-template.md
+  /home/mcwiz/Projects/AssemblyZero/docs/templates/lld-template.md
 ```
 
 ### Stale patterns

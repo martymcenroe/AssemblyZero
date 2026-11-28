@@ -21,13 +21,13 @@ Use issues the answer-key audit covers where you can (`docs/audits/0907-answer-k
 Because the reset is destructive, `--fresh` alone only prints what it would close, delete and remove, then the phrase that authorizes it, and stops: no write, no roll (#4221). Read that plan first.
 
 ```
-poetry run python tools/speedrun_roll.py --repo /c/Users/mcwiz/Projects/boostgauge --issue 2 --issue 4 --models gemini --fresh
+poetry run python tools/speedrun_roll.py --repo //wsl.localhost/Ubuntu/home/mcwiz/Projects/boostgauge --issue 2 --issue 4 --models gemini --fresh
 ```
 
 To carry it out, add `--execute`, and type the phrase it prints, naming the repository and every `--issue`, on the console you launched from. It is asked before any `--detach`, because the detached roll has no console to answer; a detached roll that was not confirmed refuses instead of waiting. Anything else typed, or no console, changes nothing and exits 91.
 
 ```
-poetry run python tools/speedrun_roll.py --repo /c/Users/mcwiz/Projects/boostgauge --issue 2 --issue 4 --models gemini --fresh --execute
+poetry run python tools/speedrun_roll.py --repo //wsl.localhost/Ubuntu/home/mcwiz/Projects/boostgauge --issue 2 --issue 4 --models gemini --fresh --execute
 ```
 
 Without `--fresh`, a relaunch resumes, and a resume keeps the profile the issue was first rolled under. Every run's events log opens with `START ... profile=gemini`, and every convergence row and every recorded call names the profile.
@@ -37,7 +37,7 @@ Without `--fresh`, a relaunch resumes, and a resume keeps the profile the issue 
 This roll starts nested Claude sessions, so only the operator runs it. While his Claude spend lock is on, it is refused at launch with exit 91, before any reset or spend.
 
 ```
-poetry run python tools/speedrun_roll.py --repo /c/Users/mcwiz/Projects/boostgauge --issue 2 --issue 4 --models claude --fresh --execute
+poetry run python tools/speedrun_roll.py --repo //wsl.localhost/Ubuntu/home/mcwiz/Projects/boostgauge --issue 2 --issue 4 --models claude --fresh --execute
 ```
 
 Run it without `--execute` first to read the plan, as in step 2. Leaving out `--fresh` here is refused rather than mixed. When step 2 left resumable state, the roll prints `REFUSED #2: its resumable state was rolled under model profile 'gemini', and this launch asks for 'claude'` and stops with exit 93. When step 2 succeeded, the launch stops earlier, at `ALREADY ROLLED TO SUCCESS ON THIS ARC`, and asks for a typed redraw phrase or `--redraw-completed`. Neither refusal is free for every issue. For boostgauge issues 331 and 332, which carry a visual gate, the launch spends one model call first, under the launcher's default profile. And the launch's sweep, janitor and binding-doc sync can push before either refusal.
@@ -45,7 +45,7 @@ Run it without `--execute` first to read the plan, as in step 2. Leaving out `--
 ### 4. Compare
 
 ```
-poetry run python tools/compare_profiles.py --repo /c/Users/mcwiz/Projects/boostgauge --profiles gemini,claude
+poetry run python tools/compare_profiles.py --repo //wsl.localhost/Ubuntu/home/mcwiz/Projects/boostgauge --profiles gemini,claude
 ```
 
 It prints one row per profile and writes the same table to `boostgauge/data/speedrun/comparisons/<timestamp>.md`. Each row counts every run ever recorded under that profile, archived runs included, not only the issues of steps 2 and 3 (#4220).
@@ -67,7 +67,7 @@ It prints one row per profile and writes the same table to `boostgauge/data/spee
 One profile file and one roll. Copy `assemblyzero/profiles/gemini.toml` to `boostgauge/.assemblyzero/new-model.toml` and pass it by path, as below. Never name the copy `boostgauge/.assemblyzero/models.toml`: that file becomes boostgauge's profile for every later roll that passes no `--models`.
 
 ```
-poetry run python tools/speedrun_roll.py --repo /c/Users/mcwiz/Projects/boostgauge --issue 2 --issue 4 --models /c/Users/mcwiz/Projects/boostgauge/.assemblyzero/new-model.toml --fresh --execute
+poetry run python tools/speedrun_roll.py --repo //wsl.localhost/Ubuntu/home/mcwiz/Projects/boostgauge --issue 2 --issue 4 --models //wsl.localhost/Ubuntu/home/mcwiz/Projects/boostgauge/.assemblyzero/new-model.toml --fresh --execute
 ```
 
 Then compare it against the profile it would replace. A mixture is the same: a profile whose `[defaults]` names one vendor and whose `[seats."<name>"]` tables name another for the seats that differ. The seat names are the keys of `SEATS` in `assemblyzero/core/seats.py`.

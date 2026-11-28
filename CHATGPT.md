@@ -15,8 +15,8 @@
 
 **Project:** AssemblyZero
 **Repository:** martymcenroe/AssemblyZero
-**Project Root (Windows):** `C:\Users\mcwiz\Projects\AssemblyZero`
-**Project Root (Unix):** `/c/Users/mcwiz/Projects/AssemblyZero`
+**Project Root (Windows):** `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\AssemblyZero`
+**Project Root (Unix):** `/home/mcwiz/Projects/AssemblyZero`
 
 This is the **framework repository**. Standards defined here apply to all projects.
 
