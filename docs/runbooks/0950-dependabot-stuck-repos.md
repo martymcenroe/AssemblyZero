@@ -119,7 +119,7 @@ Option (a) is almost always the right answer for this specific case. Option (d) 
 
 ### How to verify the fix worked
 
-After applying any of (a) through (c), from `C:\Users\mcwiz\Projects\AssemblyZero`:
+After applying any of (a) through (c), from `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\AssemblyZero`:
 
 ```
 poetry run python tools/dependabot_review.py --repo martymcenroe/patent-general
@@ -252,7 +252,7 @@ Option (a) is the right fix in almost every case. Option (b) is reasonable when 
 
 ### How to verify the fix worked
 
-From `C:\Users\mcwiz\Projects\AssemblyZero`:
+From `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\AssemblyZero`:
 
 ```
 poetry run python tools/dependabot_review.py --repo martymcenroe/Talos
@@ -352,7 +352,7 @@ Option (a) is the right answer if you do not want fiction tests run as part of t
 
 ### How to verify the fix worked
 
-From `C:\Users\mcwiz\Projects\AssemblyZero`:
+From `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\AssemblyZero`:
 
 ```
 poetry run python tools/dependabot_review.py --repo martymcenroe/dispatch
@@ -394,7 +394,7 @@ For every fix you apply to a repository, follow the universal merge process in `
 
 6. Cleanup: fast-forward your local main with `git pull --ff-only origin main`, remove the feature worktree with `git worktree remove ../<repo>-<num>` (no `--force`), and delete the local feature branch with `git branch -d <branch-name>` (lowercase `-d`, never uppercase `-D`).
 
-7. After the cleanup, re-run the dependabot drain from `C:\Users\mcwiz\Projects\AssemblyZero`:
+7. After the cleanup, re-run the dependabot drain from `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\AssemblyZero`:
 
    ```
    poetry run python tools/dependabot_review.py --fleet

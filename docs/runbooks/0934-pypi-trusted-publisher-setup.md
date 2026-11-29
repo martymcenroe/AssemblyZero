@@ -63,7 +63,7 @@ If you did NOT pass `--pypi` when creating the repo, this runbook does not apply
 The publisher is currently "pending." It promotes to "trusted" the first time a tag-push from the matching workflow successfully completes the OIDC handshake.
 
 ```bash
-cd /c/Users/mcwiz/Projects/<repo>
+cd /home/mcwiz/Projects/<repo>
 git tag v0.1.0
 git push origin v0.1.0
 ```

@@ -24,9 +24,9 @@ is named in § Launch, with its reason.
 **Operator.** From the AssemblyZero checkout:
 
 ```bash
-cd /c/Users/mcwiz/Projects/AssemblyZero
+cd /home/mcwiz/Projects/AssemblyZero
 poetry run python tools/speedrun_roll.py \
-    --repo /c/Users/mcwiz/Projects/boostgauge \
+    --repo /home/mcwiz/Projects/boostgauge \
     --issue 1 --issue 4 --issue 7 \
     --detach
 ```
@@ -151,9 +151,9 @@ neighbours is what produces the next contradiction.
 **2. Pre-check before you close anything.**
 
 ```bash
-cd /c/Users/mcwiz/Projects/AssemblyZero
+cd /home/mcwiz/Projects/AssemblyZero
 poetry run python tools/check_requirements.py \
-    --repo /c/Users/mcwiz/Projects/boostgauge --issue 7
+    --repo /home/mcwiz/Projects/boostgauge --issue 7
 ```
 
 This runs the roll's own gate against your edited text — the same function,
@@ -213,7 +213,7 @@ stop commands as it exits. **Closed the console entirely?** Nothing was lost —
 the roll is parented by the scheduler. Re-attach from AssemblyZero:
 
 ```bash
-poetry run python tools/speedrun_roll.py --repo /c/Users/mcwiz/Projects/boostgauge --follow
+poetry run python tools/speedrun_roll.py --repo /home/mcwiz/Projects/boostgauge --follow
 ```
 
 ### Recovery — reading the record by hand
@@ -222,8 +222,8 @@ The narration and heartbeats are durable files whether or not anything is
 watching. If no follower is available (remote shell, agent doing § Inspect):
 
 ```bash
-tail -f /c/Users/mcwiz/Projects/boostgauge/data/speedrun/runs/detached-launcher.log
-tail -3 /c/Users/mcwiz/Projects/boostgauge/data/speedrun/runs/run-issue1-051632-heartbeat.log
+tail -f /home/mcwiz/Projects/boostgauge/data/speedrun/runs/detached-launcher.log
+tail -3 /home/mcwiz/Projects/boostgauge/data/speedrun/runs/run-issue1-051632-heartbeat.log
 ```
 
 **Liveness lives in the heartbeat, not the launcher log.** The last beat is the
@@ -259,10 +259,10 @@ Three independent signals. Use more than one.
 
 ```bash
 # 1. Did the launcher finish? Look for a terminal line per issue.
-tail -20 /c/Users/mcwiz/Projects/boostgauge/data/speedrun/runs/detached-launcher.log
+tail -20 /home/mcwiz/Projects/boostgauge/data/speedrun/runs/detached-launcher.log
 
 # 2. Is anything still beating? A fresh timestamp means alive.
-ls -t /c/Users/mcwiz/Projects/boostgauge/data/speedrun/runs/*-heartbeat.log | head -1 | xargs tail -2
+ls -t /home/mcwiz/Projects/boostgauge/data/speedrun/runs/*-heartbeat.log | head -1 | xargs tail -2
 
 # 3. What does Windows think? Ready == not running.
 MSYS_NO_PATHCONV=1 schtasks /Query /TN AZ-SpeedrunRoll
@@ -289,9 +289,9 @@ AZ-SpeedrunRoll                          N/A                    Ready
 ### The emergency stop (#2422)
 
 ```bash
-cd /c/Users/mcwiz/Projects/AssemblyZero
+cd /home/mcwiz/Projects/AssemblyZero
 poetry run python tools/speedrun_roll.py \
-    --repo /c/Users/mcwiz/Projects/boostgauge --kill --issue 1
+    --repo /home/mcwiz/Projects/boostgauge --kill --issue 1
 ```
 
 This is the one to reach for. It kills the tree, stamps `KILLED BY OPERATOR`
@@ -304,7 +304,7 @@ so a stale or dirty tree cannot refuse it.
 stop file from any other window, or any file manager:
 
 ```bash
-touch /c/Users/mcwiz/Projects/boostgauge/data/speedrun/KILL
+touch /home/mcwiz/Projects/boostgauge/data/speedrun/KILL
 ```
 
 The launcher watches for that file **while a model call is in flight**, not
@@ -320,15 +320,15 @@ interrupted rather than redrawing what was already paid for.
 ### The older detach-only stop
 
 ```bash
-cd /c/Users/mcwiz/Projects/AssemblyZero
+cd /home/mcwiz/Projects/AssemblyZero
 poetry run python tools/speedrun_roll.py \
-    --repo /c/Users/mcwiz/Projects/boostgauge --detach-stop
+    --repo /home/mcwiz/Projects/boostgauge --detach-stop
 ```
 
 With nothing running it says so and exits 0:
 
 ```
-No recorded pid at C:\Users\mcwiz\Projects\boostgauge\data\speedrun\runs\detached-roll.pid.
+No recorded pid at /home/mcwiz/Projects/boostgauge/data/speedrun/runs/detached-roll.pid.
 ```
 
 **What it does:** kills the detached launcher and every process it spawned.
@@ -352,7 +352,7 @@ bottom; each step names its own file or tool.
 only file that shows the sequence of attempts, self-heals, redraws and backoffs.
 
 ```bash
-cat /c/Users/mcwiz/Projects/<repo>/data/speedrun/runs/detached-launcher.log
+cat /home/mcwiz/Projects/<repo>/data/speedrun/runs/detached-launcher.log
 ```
 
 **2. Per-roll outcome.** Each roll has a triplet — `<tag>-events.log` (START /
@@ -362,28 +362,28 @@ success; the stage table in the stdout log says which stage failed and whether a
 retry was `RESUMED` or `REGENERATED`.
 
 ```bash
-ls /c/Users/mcwiz/Projects/<repo>/data/speedrun/runs/*-events.log | tail -5
+ls /home/mcwiz/Projects/<repo>/data/speedrun/runs/*-events.log | tail -5
 ```
 
 **3. Validation-failure telemetry.** One record per drafter validation failure,
 fingerprinted.
 
 ```bash
-cd /c/Users/mcwiz/Projects/AssemblyZero
-poetry run python tools/prompt_failure_report.py --repo /c/Users/mcwiz/Projects/<repo>
+cd /home/mcwiz/Projects/AssemblyZero
+poetry run python tools/prompt_failure_report.py --repo /home/mcwiz/Projects/<repo>
 ```
 
 An empty file is a real answer, not a broken tool:
 
 ```
-No telemetry file at C:\Users\mcwiz\Projects\boostgauge\data\speedrun\telemetry\prompt-failures.jsonl
+No telemetry file at /home/mcwiz/Projects/boostgauge/data/speedrun/telemetry/prompt-failures.jsonl
 ```
 
 If it has content, rank it by cost and follow
 `docs/standards/0025-prompt-revision-from-telemetry.md`:
 
 ```bash
-poetry run python tools/prompt_revision_rank.py --repo /c/Users/mcwiz/Projects/<repo>
+poetry run python tools/prompt_revision_rank.py --repo /home/mcwiz/Projects/<repo>
 ```
 
 **3b. The healing ledger.** What the machinery fixed about itself (#2164) —
@@ -393,7 +393,7 @@ defect wearing a bandage, and the report emits a ready-to-file issue stub.
 Filing is the operator's call, never automatic.
 
 ```bash
-poetry run python tools/heal_report.py --repo /c/Users/mcwiz/Projects/<repo>
+poetry run python tools/heal_report.py --repo /home/mcwiz/Projects/<repo>
 ```
 
 An empty ledger is a real answer, same cold-start rule as the telemetry.
@@ -401,7 +401,7 @@ An empty ledger is a real answer, same cold-start rule as the telemetry.
 **4. Regenerate the timing dashboard.** Where the wall-clock went.
 
 ```bash
-poetry run python tools/campaign_timing_dashboard.py --repo /c/Users/mcwiz/Projects/<repo>
+poetry run python tools/campaign_timing_dashboard.py --repo /home/mcwiz/Projects/<repo>
 ```
 
 Writes `data/speedrun/analysis/runs.csv` and `campaign-timing.png` under the
@@ -423,7 +423,7 @@ result (#2353), so on that path this step is a read, not a run. The launcher
 prints the verdict under `ROLL SUCCEEDED`:
 
 ```
-  Archive: C:\Users\mcwiz\Projects\<repo>\data\speedrun\archives\<run>
+  Archive: /home/mcwiz/Projects/<repo>/data/speedrun/archives/<run>
     rolls 6 | branches 1 integration + 64 graveyard | files 542
     complete yes
     manifest OK
@@ -438,15 +438,15 @@ interrupted roll, an archive that reported a problem, or a re-archive after
 adding branches.
 
 ```bash
-cd /c/Users/mcwiz/Projects/AssemblyZero
+cd /home/mcwiz/Projects/AssemblyZero
 poetry run python tools/speedrun_archive.py \
-    --repo /c/Users/mcwiz/Projects/<repo> --run <integration-branch> --dry-run
+    --repo /home/mcwiz/Projects/<repo> --run <integration-branch> --dry-run
 ```
 
 ```bash
-cd /c/Users/mcwiz/Projects/AssemblyZero
+cd /home/mcwiz/Projects/AssemblyZero
 poetry run python tools/speedrun_archive.py \
-    --repo /c/Users/mcwiz/Projects/<repo> --run <integration-branch>
+    --repo /home/mcwiz/Projects/<repo> --run <integration-branch>
 ```
 
 Then assert the archive is sound. `--verify` checks both dimensions in one
@@ -454,9 +454,9 @@ exit code: that the archive records itself complete, naming any missing
 component, and that every captured file still matches its recorded sha256.
 
 ```bash
-cd /c/Users/mcwiz/Projects/AssemblyZero
+cd /home/mcwiz/Projects/AssemblyZero
 poetry run python tools/speedrun_archive.py \
-    --verify /c/Users/mcwiz/Projects/<repo>/data/speedrun/archives/<run>
+    --verify /home/mcwiz/Projects/<repo>/data/speedrun/archives/<run>
 ```
 
 A partial archive never authorizes deleting anything. Archiving is the only

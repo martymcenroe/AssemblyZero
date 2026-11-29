@@ -153,7 +153,7 @@ Git's credential helper on Ubuntu is `gh auth git-credential`, so the same load 
 3. Copy the value, then in the Ubuntu terminal run:
 
 ```
-bash /mnt/c/Users/mcwiz/Projects/AssemblyZero/tools/gh_load_fine_grained_pat.sh
+bash /home/mcwiz/Projects/AssemblyZero/tools/gh_load_fine_grained_pat.sh
 ```
 
 It asks for the token with echo off and reports only its length and its `github_pat_` prefix. It refuses anything that is not a fine-grained token, loads it into `gh` on a pipe (never argv, the environment, a file or a here-string), confirms GitHub answers `martymcenroe`, then clears the Ubuntu clipboard (`xclip`) and the Windows clipboard (Windows PowerShell). It names any clipboard it could not clear. Clipboard history (Win+V) still needs the manual step in §3d.
@@ -183,7 +183,7 @@ Smoke tests (run against any repo `llm-restricting` is pinned to — per the scr
 ```bash
 gh issue list --repo martymcenroe/Aletheia --limit 1
 gh repo view martymcenroe/Aletheia --json name
-git -C /c/Users/mcwiz/Projects/Aletheia fetch origin --dry-run
+git -C /home/mcwiz/Projects/Aletheia fetch origin --dry-run
 ```
 
 All three should succeed silently. If `gh issue list` returns `HTTP 401`/`403`, `llm-restricting`'s permissions don't cover the call — go back to GitHub, edit the token's permissions, and re-run §3c.

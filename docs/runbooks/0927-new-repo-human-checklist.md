@@ -189,7 +189,7 @@ All privileged paths now route through in-process classic PAT (#964 + #1000 + #1
 ```bash
 gh auth login -h github.com -p https   # paste classic PAT
 
-cd /c/Users/mcwiz/Projects/AssemblyZero
+cd /home/mcwiz/Projects/AssemblyZero
 poetry run python tools/new_repo.py {name} [--public]
 
 gh auth login -h github.com -p https   # paste fine-grained PAT back — do this immediately
@@ -253,8 +253,8 @@ gh repo create martymcenroe/{name}-wiki --public --description "{Name} public wi
 
 Then initialize it with a Home page:
 ```bash
-gh repo clone martymcenroe/{name}-wiki /c/Users/mcwiz/Projects/{name}-wiki
-cd /c/Users/mcwiz/Projects/{name}-wiki
+gh repo clone martymcenroe/{name}-wiki /home/mcwiz/Projects/{name}-wiki
+cd /home/mcwiz/Projects/{name}-wiki
 echo "# {Name} Wiki" > Home.md
 git add . && git commit -m "docs: initialize wiki"
 git push

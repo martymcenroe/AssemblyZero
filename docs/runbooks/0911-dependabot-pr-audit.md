@@ -44,7 +44,7 @@ Safely review, approve, and merge Dependabot PRs with regression verification. D
 The manual procedure in v1.0 has been replaced by a deterministic Python tool at `tools/dependabot_review.py` invokable via the `/dependabot` skill.
 
 ```bash
-cd /c/Users/mcwiz/Projects/AssemblyZero
+cd /home/mcwiz/Projects/AssemblyZero
 
 # Single-repo (default — AssemblyZero only)
 poetry run python tools/dependabot_review.py [--dry-run]

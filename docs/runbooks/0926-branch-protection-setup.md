@@ -110,7 +110,7 @@ Expected output:
 Optional (only if you want to confirm the rule blocks pushes):
 
 ```bash
-cd /c/Users/mcwiz/Projects/REPO
+cd /home/mcwiz/Projects/REPO
 echo "test" >> README.md
 git add README.md && git commit -m "test direct push"
 git push origin main

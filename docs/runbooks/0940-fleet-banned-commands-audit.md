@@ -68,7 +68,7 @@ Skip archived. Forks usually skip too (they're upstream code we don't write); fl
 
 ### Step 3: Choose search method per repo
 
-**Per repo, check whether a local clone exists** at `C:\Users\mcwiz\Projects\<repo-short-name>\`.
+**Per repo, check whether a local clone exists** at `/home/mcwiz/Projects/<repo-short-name>/`.
 
 - **Has clone**: prefer local `git grep`. Full context, fast, ignores `.gitignore`d content automatically.
 - **No clone**: use `gh search code 'pattern' --owner martymcenroe --limit 100` (note: gh search is token-based, not regex — narrow with `repo:<owner>/<name>` for noisy patterns).
