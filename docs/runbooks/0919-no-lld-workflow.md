@@ -44,7 +44,7 @@ Read the GitHub issue body. It should contain:
 ### Step 2: Create Worktree
 
 ```bash
-cd /c/Users/mcwiz/Projects/{REPO}
+cd /home/mcwiz/Projects/{REPO}
 git worktree add ../{REPO}-{ISSUE_NUMBER} -b {ISSUE_NUMBER}-short-description
 cd ../{REPO}-{ISSUE_NUMBER}
 ```
@@ -81,9 +81,9 @@ Follow standard post-merge cleanup from WORKFLOW.md.
 For issues that fit the no-LLD criteria, the TDD workflow supports an `--issue-only` flag that fetches the issue body and uses it directly as the implementation spec:
 
 ```bash
-cd /c/Users/mcwiz/Projects/AssemblyZero
+cd /home/mcwiz/Projects/AssemblyZero
 CLAUDECODE= PYTHONUNBUFFERED=1 poetry run python tools/run_implement_from_lld.py \
-    --issue NUMBER --repo /c/Users/mcwiz/Projects/TARGET_REPO \
+    --issue NUMBER --repo /home/mcwiz/Projects/TARGET_REPO \
     --issue-only
 ```
 

@@ -94,9 +94,9 @@ The workflow auto-detects the target repository using `git rev-parse --show-topl
 If you're already in the target repo's directory, just point poetry at AssemblyZero:
 
 ```bash
-# From /c/Users/mcwiz/Projects/OtherProject
-poetry run --directory /c/Users/mcwiz/Projects/AssemblyZero python \
-  /c/Users/mcwiz/Projects/AssemblyZero/tools/run_requirements_workflow.py \
+# From /home/mcwiz/Projects/OtherProject
+poetry run --directory /home/mcwiz/Projects/AssemblyZero python \
+  /home/mcwiz/Projects/AssemblyZero/tools/run_requirements_workflow.py \
   --type lld --select
 ```
 
@@ -107,9 +107,9 @@ The workflow auto-detects `OtherProject` as the target because that's your curre
 If you're in the AssemblyZero directory but want to work on a different repo, use `--repo`:
 
 ```bash
-# From /c/Users/mcwiz/Projects/AssemblyZero
+# From /home/mcwiz/Projects/AssemblyZero
 poetry run python tools/run_requirements_workflow.py \
-  --type lld --repo /c/Users/mcwiz/Projects/OtherProject --issue 42
+  --type lld --repo /home/mcwiz/Projects/OtherProject --issue 42
 ```
 
 Without `--repo`, it would target AssemblyZero itself.

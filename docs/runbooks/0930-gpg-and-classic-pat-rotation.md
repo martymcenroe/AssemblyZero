@@ -96,7 +96,7 @@ mv ~/.secrets/classic-pat.gpg.new ~/.secrets/classic-pat.gpg
 End-to-end verification with the v3 tool:
 
 ```
-cd /c/Users/mcwiz/Projects/AssemblyZero
+cd /home/mcwiz/Projects/AssemblyZero
 poetry run python -c "from tools._pat_session import classic_pat_session
 with classic_pat_session() as p:
     print(f'OK len={len(p)} prefix={p[:4]}')"

@@ -22,7 +22,7 @@ Initialize a new project with the canonical AssemblyZero structure, enabling:
 |-------------|-------|
 | Git installed | `git --version` |
 | Poetry installed | `poetry --version` |
-| AssemblyZero cloned | `ls /c/Users/mcwiz/Projects/AssemblyZero` |
+| AssemblyZero cloned | `ls //wsl.localhost/Ubuntu/home/mcwiz/Projects/AssemblyZero` |
 | GitHub CLI | `gh auth status` |
 
 > **Classic PAT required (in-process, no `gh auth` swap).** The setup script's privileged steps (workflow upload via Contents API, repo settings PATCH, branch protection PUT) use the in-process classic-PAT pattern from [ADR-0216](../adrs/0216-in-process-classic-pat-decryption.md). Prerequisites: `~/.secrets/classic-pat.gpg` must exist (one-time setup procedure in `tools/_pat_session.py`'s docstring) and `~/.gnupg/gpg-agent.conf` must have `default-cache-ttl 0` + `max-cache-ttl 0` (post-2026-04-30 hardening — see [standard 0017](../standards/0017-classic-pat-fleet-tooling-reference-architecture.md)). Pinentry will prompt for the gpg passphrase once when the script reaches the privileged section. The user must run the script personally; agents must NOT invoke it via their tool surfaces.
@@ -38,25 +38,25 @@ Initialize a new project with the canonical AssemblyZero structure, enabling:
 ### Create a New Private Repository
 
 ```bash
-poetry run --directory /c/Users/mcwiz/Projects/AssemblyZero python /c/Users/mcwiz/Projects/AssemblyZero/tools/new_repo.py MyNewProject
+poetry run --directory /home/mcwiz/Projects/AssemblyZero python /home/mcwiz/Projects/AssemblyZero/tools/new_repo.py MyNewProject
 ```
 
 ### Create a Public Repository
 
 ```bash
-poetry run --directory /c/Users/mcwiz/Projects/AssemblyZero python /c/Users/mcwiz/Projects/AssemblyZero/tools/new_repo.py MyNewProject --public
+poetry run --directory /home/mcwiz/Projects/AssemblyZero python /home/mcwiz/Projects/AssemblyZero/tools/new_repo.py MyNewProject --public
 ```
 
 ### Create Local Only (No GitHub)
 
 ```bash
-poetry run --directory /c/Users/mcwiz/Projects/AssemblyZero python /c/Users/mcwiz/Projects/AssemblyZero/tools/new_repo.py MyNewProject --no-github
+poetry run --directory /home/mcwiz/Projects/AssemblyZero python /home/mcwiz/Projects/AssemblyZero/tools/new_repo.py MyNewProject --no-github
 ```
 
 ### Audit Existing Project
 
 ```bash
-poetry run --directory /c/Users/mcwiz/Projects/AssemblyZero python /c/Users/mcwiz/Projects/AssemblyZero/tools/new_repo.py ExistingProject --audit
+poetry run --directory /home/mcwiz/Projects/AssemblyZero python /home/mcwiz/Projects/AssemblyZero/tools/new_repo.py ExistingProject --audit
 ```
 
 ---
@@ -181,13 +181,13 @@ When `--lang python` (default) and not `--no-pypi`, the script ships `.github/wo
 The script creates a minimal `settings.json` without hooks. For worktree protection and security linting:
 
 ```bash
-poetry run --directory /c/Users/mcwiz/Projects/AssemblyZero python /c/Users/mcwiz/Projects/AssemblyZero/tools/assemblyzero-generate.py --project MyNewProject
+poetry run --directory /home/mcwiz/Projects/AssemblyZero python /home/mcwiz/Projects/AssemblyZero/tools/assemblyzero-generate.py --project MyNewProject
 ```
 
 ### 3. Set Up Encrypted Ideas Folder (Optional)
 
 ```bash
-poetry run --directory /c/Users/mcwiz/Projects/AssemblyZero python /c/Users/mcwiz/Projects/AssemblyZero/tools/assemblyzero-generate.py --project MyNewProject --ideas
+poetry run --directory /home/mcwiz/Projects/AssemblyZero python /home/mcwiz/Projects/AssemblyZero/tools/assemblyzero-generate.py --project MyNewProject --ideas
 ```
 
 ### 4. Customize CLAUDE.md
@@ -211,12 +211,12 @@ gh issue create --repo your-username/MyNewProject --title "Initial setup" --body
 ### Check Structure
 
 ```bash
-poetry run --directory /c/Users/mcwiz/Projects/AssemblyZero python /c/Users/mcwiz/Projects/AssemblyZero/tools/new_repo.py MyNewProject --audit
+poetry run --directory /home/mcwiz/Projects/AssemblyZero python /home/mcwiz/Projects/AssemblyZero/tools/new_repo.py MyNewProject --audit
 ```
 
 Expected output:
 ```
-Auditing structure for: C:\Users\mcwiz\Projects\MyNewProject
+Auditing structure for: /home/mcwiz/Projects/MyNewProject
 ============================================================
 
 [PASS] All required directories and files present
@@ -237,7 +237,7 @@ gh repo view your-username/MyNewProject
 The script won't overwrite existing projects. Use `--audit` to check an existing project:
 
 ```bash
-poetry run --directory /c/Users/mcwiz/Projects/AssemblyZero python /c/Users/mcwiz/Projects/AssemblyZero/tools/new_repo.py ExistingProject --audit
+poetry run --directory /home/mcwiz/Projects/AssemblyZero python /home/mcwiz/Projects/AssemblyZero/tools/new_repo.py ExistingProject --audit
 ```
 
 ### "Could not get GitHub username"
@@ -253,8 +253,8 @@ gh auth login
 Create missing directories with `.gitkeep`:
 
 ```bash
-mkdir -p /c/Users/mcwiz/Projects/MyProject/docs/legal
-touch /c/Users/mcwiz/Projects/MyProject/docs/legal/.gitkeep
+mkdir -p /home/mcwiz/Projects/MyProject/docs/legal
+touch /home/mcwiz/Projects/MyProject/docs/legal/.gitkeep
 ```
 
 Or check if the item is allowed to be missing in `docs/standards/0011-audit-decisions.md`.

@@ -57,8 +57,8 @@ The audit rotates through these projects (one per night):
 
 | Index | Project | Path |
 |-------|---------|------|
-| 0 | Aletheia | `C:\Users\mcwiz\Projects\Aletheia` |
-| 1 | AssemblyZero | `C:\Users\mcwiz\Projects\AssemblyZero` |
+| 0 | Aletheia | `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\Aletheia` |
+| 1 | AssemblyZero | `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\AssemblyZero` |
 | 2 | Talos | `C:\Users\mcwiz\Projects\Talos` |
 | 3 | maintenance | `C:\Users\mcwiz\Projects\maintenance` |
 
@@ -271,7 +271,7 @@ Start-ScheduledTask -TaskName 'Claude-Heartbeat'
 
 Edit the script temporarily or run Claude directly:
 ```bash
-cd /c/Users/mcwiz/Projects/Aletheia
+cd /home/mcwiz/Projects/Aletheia
 claude -p "Run /audit for this project. Save results to docs/audit-results/$(date +%Y-%m-%d).md"
 ```
 
@@ -292,7 +292,7 @@ claude -p "Run /audit for this project. Save results to docs/audit-results/$(dat
 **Solution:**
 1. Test the scraper manually:
    ```bash
-   poetry run --directory /c/Users/mcwiz/Projects/AssemblyZero python /c/Users/mcwiz/Projects/AssemblyZero/tools/claude-usage-scraper.py
+   poetry run --directory /home/mcwiz/Projects/AssemblyZero python /home/mcwiz/Projects/AssemblyZero/tools/claude-usage-scraper.py
    ```
 2. Check if Claude desktop app is running (scraper reads from app data)
 
@@ -342,8 +342,8 @@ $quotaThreshold = 75  # Change this value
 Edit the `$repos` array in `claude-daily-audit.ps1`:
 ```powershell
 $repos = @(
-    @{ Name = "Aletheia"; Path = "C:\Users\mcwiz\Projects\Aletheia" },
-    @{ Name = "AssemblyZero"; Path = "C:\Users\mcwiz\Projects\AssemblyZero" },
+    @{ Name = "Aletheia"; Path = "\\wsl.localhost\Ubuntu\home\mcwiz\Projects\Aletheia" },
+    @{ Name = "AssemblyZero"; Path = "\\wsl.localhost\Ubuntu\home\mcwiz\Projects\AssemblyZero" },
     # Add or remove entries here
 )
 ```

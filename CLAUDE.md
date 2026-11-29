@@ -15,7 +15,7 @@ Babysit protocol: read `docs/babysit-protocol.md` before running.
 ```bash
 cd /home/mcwiz/Projects/AssemblyZero
 PYTHONUNBUFFERED=1 poetry run python tools/run_requirements_workflow.py \
-    --type lld --issue NUMBER --repo /c/Users/mcwiz/Projects/TARGET_REPO --yes
+    --type lld --issue NUMBER --repo /home/mcwiz/Projects/TARGET_REPO --yes
 ```
 
 ### Implementation Workflow (implement code from an LLD)
@@ -23,7 +23,7 @@ PYTHONUNBUFFERED=1 poetry run python tools/run_requirements_workflow.py \
 ```bash
 cd /home/mcwiz/Projects/AssemblyZero
 PYTHONUNBUFFERED=1 poetry run python tools/run_implement_from_lld.py \
-    --issue NUMBER --repo /c/Users/mcwiz/Projects/TARGET_REPO 
+    --issue NUMBER --repo /home/mcwiz/Projects/TARGET_REPO 
 ```
 
 ### Common Gotchas
