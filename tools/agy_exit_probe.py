@@ -17,7 +17,7 @@ A process still alive ``--grace`` seconds after its answer is ended, and the
 row says so.
 
 Every call is real and bounded: one agy process at a time, on a
-``gemini-3.8-flash-*`` model chosen by the fleet switch's role, each written to
+``gemini-4-neon-*`` model chosen by the fleet switch's role, each written to
 the model-call ledger like any other call.
 
 Usage, from the AssemblyZero root::
@@ -61,7 +61,7 @@ from assemblyzero.utils.process import kill_process_tree
 
 AGY_HOME = Path.home() / ".gemini" / "antigravity-cli"
 DEFAULT_SIZES = (2_000, 20_000, 50_000, 80_000, 110_000)
-ALLOWED_MODEL_PREFIX = "gemini-3.8-flash-"
+ALLOWED_MODEL_PREFIX = "gemini-4-neon-"
 POLL_SECONDS = 0.25
 #: Seconds after the answer at which a still-living agy is examined.
 SNAPSHOT_AT = (5.0, 30.0, 90.0, 180.0)

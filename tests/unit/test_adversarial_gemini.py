@@ -519,7 +519,7 @@ class TestTheRequestedModelIsChosenNotSpelled:
         from assemblyzero.workflows.testing import adversarial_gemini as ag
 
         model_id = ag.resolve_adversarial_model()
-        assert model_id == "gemini-3.8-flash-high"
+        assert model_id == "gemini-4-neon-high"
         assert model_id in AGY_GEMINI_MODELS
         assert "preview" not in model_id, (
             "a path that fails open should not run on a dated preview"

@@ -104,7 +104,7 @@ Every Gemini review creates an auditable record:
   "review_type": "implementation_review",
   "issue_id": "47",
   "timestamp": "2026-01-21T14:32:00Z",
-  "model": "gemini-3.8-flash-high",
+  "model": "gemini-4-neon-high",
   "verdict": "APPROVE",
   "files_reviewed": ["src/export.py", "tests/test_export.py"],
   "findings": [
@@ -205,8 +205,8 @@ poetry run python tools/run_requirements_workflow.py --type lld --issue 42
 
 | Model | Purpose | Status |
 |-------|---------|--------|
-| `gemini-3.8-flash-high` | Reviews, and every seat of a workflow run | Approved |
-| `gemini-3.8-flash-low` | Preflight, and sorting a large input before a judge reads it | Approved |
+| `gemini-4-neon-high` | Reviews, and every seat of a workflow run | Approved |
+| `gemini-4-hydrogen-low` | Preflight, and sorting a large input before a judge reads it | Approved |
 
 ### Forbidden Models
 
@@ -222,6 +222,7 @@ The `[policy]` table in `config/fleet-models.toml` lists these. An entry refuses
 | `gemini-3-pro-preview` |
 | `gemini-3-pro` |
 | `gemini-4-argon` |
+| `gemini-pro-orchestrator-argon` |
 
 Argon's budget is weekly, and one run once spent a whole week of it.
 

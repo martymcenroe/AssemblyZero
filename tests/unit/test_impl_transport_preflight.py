@@ -101,7 +101,7 @@ class TestT2AWorkingTransportIsCheckedOnceAndTheRunGoesOn:
         rc, out = _run_main(target_repo, tmp_path, _FakeWorkflow(COMPLETED))
 
         assert rc == 0, out
-        assert calls == ["gemini-3.8-flash-high"]
+        assert calls == ["gemini-4-neon-high"]
         assert len(land.calls) == 1
         assert operator_alerts == []
 
