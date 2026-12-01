@@ -1325,9 +1325,9 @@ class GeminiProvider(LLMProvider):
         "3.1-pro": model_for("workflow").id,  # dead at the CLI (#4178)
         "3.1-pro-high": model_for("workflow").id,  # dead at the CLI (#4178)
         "3.1-pro-low": model_for("screen").id,  # dead at the CLI (#4178)
-        "3.8-flash-high": "gemini-3.8-flash-high",
-        "3.8-flash-medium": "gemini-3.8-flash-medium",
-        "3.8-flash-low": "gemini-3.8-flash-low",
+        "3.8-flash-high": model_for("workflow").id,  # retired id; 3.8 is gone from agy (#4824)
+        "3.8-flash-medium": model_for("workflow").id,  # retired id (#4824)
+        "3.8-flash-low": model_for("screen").id,  # retired id (#4824)
     }
 
     def __init__(self, model: str = "3.1-pro"):

@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from assemblyzero import fleet_models
 from assemblyzero.core.config import AGY_GEMINI_MODELS, FORBIDDEN_MODELS, REVIEWER_MODEL
 from assemblyzero.core.gemini_client import GeminiClient
 from assemblyzero.core.llm_provider import GeminiProvider
@@ -37,7 +38,7 @@ def catalog_ids() -> set[str]:
     return ids
 
 
-ARGON_IDS = sorted(i for i in catalog_ids() if "argon" in i)
+ARGON_IDS = sorted({i for i in catalog_ids() if "argon" in i} | {"gemini-4-argon-high", "gemini-4-argon-low", "gemini-4-argon-medium"})
 
 
 def forbidden(model_id: str) -> bool:
@@ -48,12 +49,13 @@ def forbidden(model_id: str) -> bool:
 
 def test_the_catalog_lists_argon():
     """The refusals below are only meaningful while agy offers Argon."""
-    assert ARGON_IDS == ["gemini-4-argon-high", "gemini-4-argon-low", "gemini-4-argon-medium"]
+    assert "gemini-pro-orchestrator-argon" in ARGON_IDS
 
 
 def test_every_allowed_id_is_in_the_catalog():
     """AC1: an allowed id missing from agy's catalog fails here."""
-    assert sorted(AGY_GEMINI_MODELS - catalog_ids()) == []
+    live = {m["id"] for m in fleet_models.load()["models"].values() if m["provider"] == "agy" and m["status"] == "live"}
+    assert sorted(live - catalog_ids()) == []
 
 
 def test_every_map_value_is_in_the_catalog_and_allowed():
@@ -95,7 +97,7 @@ def test_the_defaults_are_allowed_ids():
 
 @pytest.mark.parametrize("tier", ["low", "medium", "high"])
 def test_flash_resolves_by_name(tier):
-    """AC2: a caller that asks for 3.8 Flash by name gets it."""
+    """AC2: a caller that asks for a retired 3.8 Flash name gets the fleet switch's living id (#4824)."""
     provider = GeminiProvider(f"3.8-flash-{tier}")
-    assert provider._model_id == f"gemini-3.8-flash-{tier}"
+    assert provider._model_id == {"low": "gemini-4-hydrogen-low", "medium": "gemini-4-neon-high", "high": "gemini-4-neon-high"}[tier]
     assert not forbidden(provider._model_id)

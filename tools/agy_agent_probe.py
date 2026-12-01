@@ -47,7 +47,7 @@ from assemblyzero import fleet_models
 from assemblyzero.core.gemini_client import AGY_CALL_TIMEOUT_SECONDS, GeminiClient
 
 AGY_BRAIN = Path.home() / ".gemini" / "antigravity-cli" / "brain"
-ALLOWED_MODEL_PREFIX = "gemini-3.8-flash-"
+ALLOWED_MODEL_PREFIX = "gemini-4-neon-"
 CHECKS = ("empty", "sized", "whoami")
 #: T2 of #4531: a 2,141-character prompt is billed under this many input tokens.
 SIZED_LIMIT = 5_000

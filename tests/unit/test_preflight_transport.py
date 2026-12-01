@@ -114,7 +114,7 @@ class TestTheProbeUsesAGeminiModel:
             result = preflight.preflight_for_specs("claude:sonnet", "gemini:3.1-pro")
 
         assert result.passed
-        assert built == ["gemini-3.8-flash-high"]
+        assert built == ["gemini-4-neon-high"]
 
     def test_a_spec_without_a_known_name_raises(self):
         """#3786: it used to get the default model, so the probe passed on a

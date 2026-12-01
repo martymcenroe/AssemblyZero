@@ -15,21 +15,21 @@
 
 [roles]
 # Reviews work: the review seat, and what a run's preflight probes.
-reviewer = "gemini-high"
+reviewer = "gemini-neon-high"
 # Every seat of a workflow run in the default profile.
-workflow = "gemini-high"
+workflow = "gemini-neon-high"
 # Judges text against a rule.
-judge = "gemini-high"
+judge = "gemini-neon-high"
 # A second, independent reader beside the judge.
 second-eye = "codex-sol"
 # Describes and compares pictures.
-vision = "gemini-high"
+vision = "gemini-neon-high"
 # Hears recordings and transcribes them.
-listener = "gemini-high"
+listener = "gemini-neon-high"
 # The cheapest call that proves the transport answers.
 preflight = "gemini-hydrogen-low"
 # Sorts a large input down before a judge reads it.
-screen = "gemini-low"
+screen = "gemini-hydrogen-low"
 # Makes pictures. Only Codex can: agy cannot draw.
 picture-maker = "codex-sol"
 # Searches the live web for an answer. Only Codex has done this.
@@ -51,16 +51,21 @@ writer-light = "claude-haiku"
 [models.gemini-high]
 provider = "agy"
 id = "gemini-3.8-flash-high"
-status = "live"
+status = "retired"
 
 [models.gemini-medium]
 provider = "agy"
 id = "gemini-3.8-flash-medium"
-status = "live"
+status = "retired"
 
 [models.gemini-low]
 provider = "agy"
 id = "gemini-3.8-flash-low"
+status = "retired"
+
+[models.gemini-neon-high]
+provider = "agy"
+id = "gemini-4-neon-high"
 status = "live"
 
 [models.gemini-hydrogen-low]
@@ -121,4 +126,6 @@ forbidden = [
     # Never Argon: the operator's order, 2026-10-16 and again 2026-10-21 ("DO NOT USE ARGON", #4178).
     # Argon's budget is weekly, and a previous agent spent a whole week of it in one run.
     "gemini-4-argon",
+    # The catalog of agy 1.5.20 offers Argon only as an orchestrator id.
+    "gemini-pro-orchestrator-argon",
 ]

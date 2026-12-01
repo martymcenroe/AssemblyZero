@@ -25,9 +25,8 @@ MODEL_PRICING: dict[str, dict[str, float]] = {
     # Gemini models: only the ids the pipeline sends, never one on
     # config.FORBIDDEN_MODELS (#3700). agy runs them on the subscription,
     # so a token costs nothing per call.
-    "gemini-3.8-flash-high": {"input": 0.0, "output": 0.0},
-    "gemini-3.8-flash-medium": {"input": 0.0, "output": 0.0},
-    "gemini-3.8-flash-low": {"input": 0.0, "output": 0.0},
+    "gemini-4-neon-high": {"input": 0.0, "output": 0.0},
+    "gemini-4-hydrogen-low": {"input": 0.0, "output": 0.0},
     # Claude models: notional list prices. The CLI runs on the subscription
     # and bills nothing per call; there is no paid API path (#2864).
     "claude:opus": {"input": 15.00, "output": 75.00},
