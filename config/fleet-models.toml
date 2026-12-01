@@ -27,7 +27,7 @@ vision = "gemini-high"
 # Hears recordings and transcribes them.
 listener = "gemini-high"
 # The cheapest call that proves the transport answers.
-preflight = "gemini-low"
+preflight = "gemini-hydrogen-low"
 # Sorts a large input down before a judge reads it.
 screen = "gemini-low"
 # Makes pictures. Only Codex can: agy cannot draw.
@@ -61,6 +61,11 @@ status = "live"
 [models.gemini-low]
 provider = "agy"
 id = "gemini-3.8-flash-low"
+status = "live"
+
+[models.gemini-hydrogen-low]
+provider = "agy"
+id = "gemini-4-hydrogen-low"
 status = "live"
 
 [models.codex-sol]
