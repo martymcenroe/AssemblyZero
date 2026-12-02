@@ -99,13 +99,14 @@ def build_argv(
     base: str | None = None,
     python: str | None = None,
 ) -> list[str]:
-    """The driver's command line. One of `issue` and `no_issue` is required:
+    """The driver's command line, started under `-I` (isolated mode: no script or
+    working directory on sys.path, no PYTHON* variables). One of `issue` and `no_issue` is required:
     the driver checks the title and body for the closing directive, or for the
     `No-Issue:` exemption line."""
     if (issue is None) == (not no_issue):
         raise ValueError("give exactly one of issue=N and no_issue=True")
     argv = [
-        python or sys.executable, str(driver),
+        python or sys.executable, "-I", str(driver),
         "--repo", str(Path(worktree).resolve()),
         "--branch", branch,
         "--title", title,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -54,7 +55,7 @@ class TestArgv:
             no_issue=True, base="main", python="/usr/bin/python3",
         )
         assert argv == [
-            "/usr/bin/python3", str(tmp_path / "d.py"),
+            "/usr/bin/python3", "-I", str(tmp_path / "d.py"),
             "--repo", str((tmp_path / "wt").resolve()),
             "--branch", "42-lld",
             "--title", "docs: add LLD-42 (Ref #42)",
@@ -68,8 +69,16 @@ class TestArgv:
             tmp_path / "d.py", worktree=tmp_path, branch="b", title="t (Closes #9)",
             body_file=tmp_path / "b.md", issue=9, python="py",
         )
+        assert argv[:3] == ["py", "-I", str(tmp_path / "d.py")]
         assert argv[-2:] == ["--issue", "9"]
         assert "--base" not in argv
+
+    def test_default_interpreter_runs_isolated(self, tmp_path):
+        argv = md.build_argv(
+            tmp_path / "d.py", worktree=tmp_path, branch="b", title="t (Closes #9)",
+            body_file=tmp_path / "b.md", issue=9,
+        )
+        assert argv[:3] == [sys.executable, "-I", str(tmp_path / "d.py")]
 
     def test_exactly_one_of_issue_and_no_issue(self, tmp_path):
         with pytest.raises(ValueError):
@@ -109,7 +118,8 @@ class TestLand:
         assert landing.pr_number == 77
         assert landing.pr_url == "#77"
         assert landing.squash_sha == "0123abcd"
-        assert seen["argv"][1].endswith("tracked_pr_land.py")
+        assert seen["argv"][2].endswith("tracked_pr_land.py")
+        assert seen["argv"][1] == "-I"
         assert "--no-issue" in seen["argv"]
         assert not any(a == "gh" for a in seen["argv"]), "nothing here calls gh"
 
