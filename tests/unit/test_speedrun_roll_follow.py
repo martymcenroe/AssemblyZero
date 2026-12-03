@@ -34,14 +34,15 @@ def _healthy_box(*_args, **_kwargs):
 
     return BoxHealth(True, [], "")
 
-import speedrun_roll as sr  # noqa: E402
+import speedrun_roll as sr
 
 
 @pytest.fixture
-def repo(tmp_path):
+def repo(tmp_path, monkeypatch):
     """Enough of a repo for main() -- the git-touching checks are patched."""
     r = tmp_path / "boostgauge"
     (r / ".git").mkdir(parents=True)
+    monkeypatch.setattr(sr.attempt, "current_branch", lambda _r: "main")
     return r
 
 

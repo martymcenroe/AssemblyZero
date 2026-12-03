@@ -19,7 +19,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 
-import readonly_attribute_audit as audit  # noqa: E402
+import readonly_attribute_audit as audit
 
 windows_only = pytest.mark.skipif(
     sys.platform != "win32", reason="Windows file attributes only exist on Windows"
@@ -59,10 +59,11 @@ class TestItReadsTheRealAttribute:
         clear_readonly(d)
         assert audit.is_readonly(d) is False
 
-    def test_a_missing_path_is_none_not_false(self, tmp_path):
-        """None means unknown. Reporting a path that does not exist as
-        'unmarked' would quietly deflate the ratio."""
-        assert audit.is_readonly(tmp_path / "nope") is None
+    def test_a_missing_path_raises_not_false(self, tmp_path):
+        """A path that cannot be stat'd must raise loudly rather than
+        returning False/None and deflating the ratio."""
+        with pytest.raises(OSError):
+            audit.is_readonly(tmp_path / "nope")
 
 
 @windows_only

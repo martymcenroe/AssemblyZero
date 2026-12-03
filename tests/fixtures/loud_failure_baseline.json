@@ -1,5 +1,5 @@
 {
-  "count": 89,
+  "count": 85,
   "entries": {
     "assemblyzero/metrics/collector.py::count_gemini_verdicts::swallowed_handler::1": {
       "detail": "except Exception neither raises nor calls alert_operator",
@@ -372,30 +372,6 @@
       "issue": 3581,
       "kind": "swallowed_handler",
       "line": 534
-    },
-    "tools/claude-usage-scraper.py::PtyReader._reader_thread::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 177
-    },
-    "tools/claude-usage-scraper.py::scrape_usage::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 325
-    },
-    "tools/claude-usage-scraper.py::scrape_usage::swallowed_handler::2": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 345
-    },
-    "tools/claude-usage-scraper.py::scrape_usage::swallowed_handler::3": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 348
     },
     "tools/dependabot_review.py::main::swallowed_handler::1": {
       "detail": "except BaseException neither raises nor calls alert_operator",

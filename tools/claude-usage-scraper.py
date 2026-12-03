@@ -16,15 +16,21 @@ References:
   - GitHub Issue #8412: https://github.com/anthropics/claude-code/issues/8412
   - GitHub Issue #5621: https://github.com/anthropics/claude-code/issues/5621
 """
+import argparse
 import json
+import queue
 import re
 import sys
-import time
-import queue
 import threading
-import argparse
-from datetime import datetime, timezone
+import time
+from datetime import UTC, datetime
 from pathlib import Path
+
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from assemblyzero.core import alert
 
 # pywinpty is Windows-only, and this module must stay IMPORTABLE everywhere even
 # when it cannot RUN. Exiting here instead killed any process that imported the
@@ -46,11 +52,19 @@ def _require_winpty() -> None:
     """
     if winpty is not None:
         return
+    msg = "pywinpty not installed. Run: poetry add pywinpty"
     print(json.dumps({
         "status": "error",
-        "error": "pywinpty not installed. Run: poetry add pywinpty",
-        "timestamp": datetime.now(timezone.utc).isoformat()
+        "error": msg,
+        "timestamp": datetime.now(UTC).isoformat(),
     }))
+    print(f"ERROR: {msg}", file=sys.stderr)
+    alert.alert_operator(
+        what="initialize Claude Code usage scraper PTY",
+        where="tools/claude-usage-scraper.py _require_winpty",
+        cause=msg,
+        consequence="usage scrape aborted with exit code 1",
+    )
     sys.exit(1)
 
 # Compiled regex patterns for parsing
@@ -162,6 +176,7 @@ class PtyReader:
         self.pty = pty
         self.queue = queue.Queue()
         self.running = True
+        self.read_error: Exception | None = None
         self.thread = threading.Thread(target=self._reader_thread, daemon=True)
         self.thread.start()
 
@@ -174,7 +189,19 @@ class PtyReader:
                     self.queue.put(chunk)
             except EOFError:
                 break
-            except Exception:
+            except Exception as exc:  # noqa: BLE001
+                self.read_error = exc
+                print(
+                    f"ERROR: PTY read failed in background reader: "
+                    f"{type(exc).__name__}: {exc}",
+                    file=sys.stderr,
+                )
+                alert.alert_operator(
+                    what="read PTY output from Claude Code",
+                    where="tools/claude-usage-scraper.py PtyReader._reader_thread",
+                    cause=f"{type(exc).__name__}: {exc}",
+                    consequence="PTY reader stopped; error surfaced to scrape_usage",
+                )
                 break
 
     def read(self, timeout: float = 1.0) -> str:
@@ -260,11 +287,34 @@ def scrape_usage(timeout: int = 30) -> dict:
         initial = reader.read(timeout=2.0)
         output_buffer += initial
 
-        if not pty_process.isalive():
+        if reader.read_error is not None:
+            cause = f"PTY read error: {type(reader.read_error).__name__}: {reader.read_error}"
+            print(f"ERROR: {cause}", file=sys.stderr)
+            alert.alert_operator(
+                what="read Claude Code usage output from PTY",
+                where="tools/claude-usage-scraper.py scrape_usage",
+                cause=cause,
+                consequence="usage scrape failed with error status",
+            )
             return {
                 "status": "error",
-                "error": "Claude Code process exited unexpectedly",
-                "raw_output": strip_ansi(output_buffer)
+                "error": cause,
+                "raw_output": strip_ansi(output_buffer),
+            }
+
+        if not pty_process.isalive():
+            msg = "Claude Code process exited unexpectedly"
+            print(f"ERROR: {msg}", file=sys.stderr)
+            alert.alert_operator(
+                what="keep Claude Code PTY alive while scraping usage",
+                where="tools/claude-usage-scraper.py scrape_usage",
+                cause=msg,
+                consequence="usage scrape aborted with error status",
+            )
+            return {
+                "status": "error",
+                "error": msg,
+                "raw_output": strip_ansi(output_buffer),
             }
 
         # Type /status command
@@ -296,37 +346,90 @@ def scrape_usage(timeout: int = 30) -> dict:
         usage_output = reader.read(timeout=2.0)
         output_buffer += usage_output
 
+        if reader.read_error is not None:
+            cause = f"PTY read error: {type(reader.read_error).__name__}: {reader.read_error}"
+            print(f"ERROR: {cause}", file=sys.stderr)
+            alert.alert_operator(
+                what="read Claude Code /status usage output from PTY",
+                where="tools/claude-usage-scraper.py scrape_usage",
+                cause=cause,
+                consequence="usage scrape failed with error status",
+            )
+            return {
+                "status": "error",
+                "error": cause,
+                "raw_output": strip_ansi(output_buffer)[-2000:],
+            }
+
         # Parse the usage data
         usage_data = parse_usage_data(output_buffer)
 
-        # Check if we got any data
-        has_data = any(
-            usage_data[key]["percent_used"] is not None
-            for key in ["session", "weekly_all", "weekly_sonnet"]
-        )
+        required_fields = ("session", "weekly_all", "weekly_sonnet")
+        missing = [
+            key for key in required_fields if usage_data[key]["percent_used"] is None
+        ]
 
-        if not has_data:
+        if len(missing) == len(required_fields):
+            msg = "Could not parse usage data from output"
+            print(f"ERROR: {msg}", file=sys.stderr)
+            alert.alert_operator(
+                what="parse Claude Code usage data from PTY output",
+                where="tools/claude-usage-scraper.py scrape_usage",
+                cause=msg,
+                consequence="usage scrape failed with error status",
+            )
             return {
                 "status": "error",
-                "error": "Could not parse usage data from output",
-                "raw_output": strip_ansi(output_buffer)[-2000:]
+                "error": msg,
+                "raw_output": strip_ansi(output_buffer)[-2000:],
+            }
+
+        if missing:
+            msg = f"Incomplete usage data parsed; missing field(s): {', '.join(missing)}"
+            print(f"ERROR: {msg}", file=sys.stderr)
+            alert.alert_operator(
+                what="parse all three Claude Code usage fields",
+                where="tools/claude-usage-scraper.py scrape_usage",
+                cause=msg,
+                consequence="refusing to report partial usage as success",
+            )
+            return {
+                "status": "error",
+                "error": msg,
+                "raw_output": strip_ansi(output_buffer)[-2000:],
             }
 
         return {
             "status": "success",
-            **usage_data
+            **usage_data,
         }
 
     except FileNotFoundError:
+        msg = "Claude Code not found. Ensure 'claude' is in PATH."
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what="spawn Claude Code binary for usage scraping",
+            where="tools/claude-usage-scraper.py scrape_usage",
+            cause=msg,
+            consequence="usage scrape aborted with error status",
+        )
         return {
             "status": "error",
-            "error": "Claude Code not found. Ensure 'claude' is in PATH."
+            "error": msg,
         }
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
+        cause = f"{type(e).__name__}: {e}"
+        print(f"ERROR: usage scrape failed: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="scrape Claude Code usage quota data",
+            where="tools/claude-usage-scraper.py scrape_usage",
+            cause=cause,
+            consequence="usage scrape failed with error status",
+        )
         return {
             "status": "error",
-            "error": str(e),
-            "raw_output": strip_ansi(output_buffer)[-1000:] if output_buffer else None
+            "error": cause,
+            "raw_output": strip_ansi(output_buffer)[-1000:] if output_buffer else None,
         }
     finally:
         # Stop the reader thread
@@ -342,11 +445,32 @@ def scrape_usage(timeout: int = 30) -> dict:
                 time.sleep(0.5)
                 if pty_process.isalive():
                     pty_process.terminate()
-            except Exception:
+            except Exception as exit_exc:  # noqa: BLE001
+                print(
+                    f"ERROR: graceful /exit of Claude Code failed: "
+                    f"{type(exit_exc).__name__}: {exit_exc}",
+                    file=sys.stderr,
+                )
+                alert.alert_operator(
+                    what="gracefully exit Claude Code PTY after scraping",
+                    where="tools/claude-usage-scraper.py scrape_usage",
+                    cause=f"{type(exit_exc).__name__}: {exit_exc}",
+                    consequence="falling back to pty_process.terminate()",
+                )
                 try:
                     pty_process.terminate()
-                except Exception:
-                    pass
+                except Exception as term_exc:  # noqa: BLE001
+                    print(
+                        f"ERROR: pty_process.terminate() failed: "
+                        f"{type(term_exc).__name__}: {term_exc}",
+                        file=sys.stderr,
+                    )
+                    alert.alert_operator(
+                        what="terminate Claude Code PTY process after failed /exit",
+                        where="tools/claude-usage-scraper.py scrape_usage",
+                        cause=f"{type(term_exc).__name__}: {term_exc}",
+                        consequence="Claude Code process may remain running in background",
+                    )
 
 
 def append_to_log(log_path: Path, data: dict):
@@ -357,7 +481,7 @@ def append_to_log(log_path: Path, data: dict):
     """
     # Ensure timestamp is present
     if "timestamp" not in data:
-        data["timestamp"] = datetime.now(timezone.utc).isoformat()
+        data["timestamp"] = datetime.now(UTC).isoformat()
 
     log_path.parent.mkdir(parents=True, exist_ok=True)
     with open(log_path, "a", encoding="utf-8") as f:
@@ -399,7 +523,7 @@ Examples:
     result = scrape_usage(timeout=args.timeout)
 
     # Add timestamp
-    result["timestamp"] = datetime.now(timezone.utc).isoformat()
+    result["timestamp"] = datetime.now(UTC).isoformat()
 
     # Append to log if specified
     if args.log:
@@ -411,7 +535,17 @@ Examples:
         print(json.dumps(result, indent=2))
 
     # Exit with error code if scraping failed
-    sys.exit(0 if result["status"] == "success" else 1)
+    if result["status"] != "success":
+        err_msg = result.get("error", "unknown scrape failure")
+        print(f"ERROR: claude-usage-scraper failed: {err_msg}", file=sys.stderr)
+        alert.alert_operator(
+            what="complete Claude Code usage scrape CLI run",
+            where="tools/claude-usage-scraper.py main",
+            cause=str(err_msg),
+            consequence="usage scrape exited with code 1",
+        )
+        sys.exit(1)
+    sys.exit(0)
 
 
 if __name__ == "__main__":

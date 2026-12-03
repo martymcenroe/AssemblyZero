@@ -32,7 +32,7 @@ TOOLS = Path(__file__).resolve().parents[2] / "tools"
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
-import speedrun_roll as sr  # noqa: E402
+import speedrun_roll as sr
 
 WIN32_ONLY = pytest.mark.skipif(
     sys.platform != "win32", reason="console windows are a Windows concern"
@@ -112,9 +112,11 @@ class TestTheRollItselfIsWindowless:
             return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
         with patch.object(sr, "_run", _run), \
+                patch.object(sr.attempt, "current_branch", lambda _r: "main"), \
                 patch.object(sr.sys, "platform", "win32"), \
                 patch.object(sr.sys, "executable", str(py)), \
-                patch.object(sr, "check_assemblyzero_tree", lambda p: []),                 patch.object(sr, "check_box_health", _healthy_box):
+                patch.object(sr, "check_assemblyzero_tree", lambda p: []), \
+                patch.object(sr, "check_box_health", _healthy_box):
             # --no-follow: this test pins the task XML, not the view. Without
             # it the default follower (#2138) polls the stubbed _run for a
             # task status that can never come.

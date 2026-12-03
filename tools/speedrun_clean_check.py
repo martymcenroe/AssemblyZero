@@ -40,21 +40,47 @@ import subprocess
 import sys
 from pathlib import Path
 
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from assemblyzero.core import alert
+
 
 def _run(cmd: list[str], cwd: Path | None = None) -> subprocess.CompletedProcess:
     return subprocess.run(
-        cmd, cwd=str(cwd) if cwd else None, capture_output=True, text=True
+        cmd, cwd=str(cwd) if cwd else None, capture_output=True, text=True, check=False
     )
+
+
+def _has_origin_remote(repo_root: Path) -> bool:
+    """True when an 'origin' remote is configured for repo_root."""
+    res = _run(["git", "remote"], cwd=repo_root)
+    if res.returncode != 0:
+        return False
+    return "origin" in res.stdout.splitlines()
+
+
+def _gh_repo_with_error(repo_root: Path) -> tuple[str, str]:
+    """Return (owner/repo, error_detail) from the origin URL."""
+    result = _run(["git", "remote", "get-url", "origin"], cwd=repo_root)
+    if result.returncode != 0:
+        detail = result.stderr.strip() or f"git remote get-url origin exited {result.returncode}"
+        return "", detail
+    url = result.stdout.strip()
+    if "github.com" not in url:
+        return "", f"origin URL is not a GitHub URL: {url!r}"
+    tail = url.split("github.com")[-1].lstrip(":/")
+    slug = tail.removesuffix(".git")
+    if not slug or "/" not in slug:
+        return "", f"cannot parse owner/repo from origin URL: {url!r}"
+    return slug, ""
 
 
 def _gh_repo(repo_root: Path) -> str:
     """owner/repo from the origin URL, or '' if undetermined."""
-    result = _run(["git", "remote", "get-url", "origin"], cwd=repo_root)
-    if result.returncode != 0:
-        return ""
-    url = result.stdout.strip()
-    tail = url.split("github.com")[-1].lstrip(":/")
-    return tail.removesuffix(".git")
+    slug, _ = _gh_repo_with_error(repo_root)
+    return slug
 
 
 def find_worktree_debris(repo_root: Path, issue: int) -> list[str]:
@@ -103,8 +129,11 @@ def find_remote_branch_debris(repo_root: Path, issue: int) -> list[str]:
         return [f"ERROR: git ls-remote failed: {result.stderr.strip()}"]
     findings: list[str] = []
     for line in result.stdout.splitlines():
+        if not line.strip():
+            continue
         parts = line.split("\t")
         if len(parts) != 2:
+            findings.append(f"ERROR: malformed git ls-remote line: {line!r}")
             continue
         name = parts[1].removeprefix("refs/heads/")
         if name == f"issue-{issue}" or (
@@ -116,9 +145,9 @@ def find_remote_branch_debris(repo_root: Path, issue: int) -> list[str]:
 
 def find_open_pr_debris(repo_root: Path, issue: int) -> list[str]:
     """Open PRs whose head branch belongs to this issue's roll."""
-    gh_repo = _gh_repo(repo_root)
+    gh_repo, err_detail = _gh_repo_with_error(repo_root)
     if not gh_repo:
-        return ["ERROR: cannot determine owner/repo from origin URL"]
+        return [f"ERROR: cannot determine owner/repo from origin URL: {err_detail}"]
     result = _run(
         [
             "gh", "pr", "list", "--repo", gh_repo, "--state", "open",
@@ -194,16 +223,33 @@ def resolve_base_ref(repo_root: Path, base_ref: str) -> str:
     if not base_ref:
         return base_ref
     if base_ref.startswith("origin/"):
-        _run(["git", "fetch", "origin", "--quiet"], cwd=repo_root)
+        fetch = _run(["git", "fetch", "origin", "--quiet"], cwd=repo_root)
+        if fetch.returncode != 0:
+            cause = f"git fetch origin failed (rc={fetch.returncode}): {fetch.stderr.strip()}"
+            raise RuntimeError(cause)
         return base_ref
 
-    _run(["git", "fetch", "origin", "--quiet"], cwd=repo_root)
+    if not _has_origin_remote(repo_root):
+        return base_ref
+
+    fetch = _run(["git", "fetch", "origin", "--quiet"], cwd=repo_root)
+    if fetch.returncode != 0:
+        cause = f"git fetch origin failed (rc={fetch.returncode}): {fetch.stderr.strip()}"
+        raise RuntimeError(cause)
     remote = f"origin/{base_ref}"
     verified = _run(
         ["git", "rev-parse", "--verify", "--quiet", f"{remote}^{{commit}}"],
         cwd=repo_root,
     )
-    return remote if verified.returncode == 0 else base_ref
+    if verified.returncode == 0:
+        return remote
+    if verified.returncode == 1:
+        return base_ref
+    cause = (
+        f"git rev-parse --verify {remote} failed (rc={verified.returncode}): "
+        f"{verified.stderr.strip()}"
+    )
+    raise RuntimeError(cause)
 
 
 def find_committed_artifact_debris(
@@ -238,7 +284,18 @@ def find_committed_artifact_debris(
     branch and got dragged forward incidentally -- that accident was the only
     thing that had kept this honest.
     """
-    ref = resolve_base_ref(repo_root, base_ref)
+    try:
+        ref = resolve_base_ref(repo_root, base_ref)
+    except RuntimeError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"resolve base ref '{base_ref}' in {repo_root.name}",
+            where="tools/speedrun_clean_check.py find_committed_artifact_debris",
+            cause=str(exc),
+            consequence="cannot verify committed artifact debris against current origin",
+            repo=str(repo_root),
+        )
+        return [f"ERROR: {exc}"]
     result = _run(
         ["git", "ls-tree", "-r", "--name-only", ref, "--", "docs/lld"],
         cwd=repo_root,
@@ -336,7 +393,16 @@ def main(argv: list[str] | None = None) -> int:
 
     repo_root = Path(args.repo).resolve()
     if not (repo_root / ".git").exists():
-        print(f"ERROR: {repo_root} is not a git repository root")
+        msg = f"ERROR: {repo_root} is not a git repository root"
+        print(msg)
+        print(msg, file=sys.stderr)
+        alert.alert_operator(
+            what=f"validate repository root {repo_root}",
+            where="tools/speedrun_clean_check.py main",
+            cause=msg,
+            consequence="clean check refused with exit code 2",
+            repo=str(repo_root),
+        )
         return 2
 
     # #1968: the base must be declared, or be unambiguous. A roll that inherits
@@ -347,15 +413,40 @@ def main(argv: list[str] | None = None) -> int:
     declared = bool(args.base_branch)
     base_ref = args.base_branch or current_branch(repo_root)
     if not base_ref:
-        print(
+        msg = (
             "ERROR: cannot determine a base ref (detached HEAD?). "
             "Pass --base-branch to declare the ref this roll will be carved from."
+        )
+        print(msg)
+        print(msg, file=sys.stderr)
+        alert.alert_operator(
+            what=f"determine base ref for {repo_root.name}",
+            where="tools/speedrun_clean_check.py main",
+            cause=msg,
+            consequence="clean check refused with exit code 2",
+            repo=str(repo_root),
         )
         return 2
     if not declared:
         ahead = commits_ahead_of_default(repo_root, base_ref)
+        if ahead is None and _has_origin_remote(repo_root):
+            msg = (
+                f"ERROR: cannot measure divergence of checked-out branch '{base_ref}' "
+                f"against origin/HEAD. Pass --base-branch explicitly to declare "
+                f"the intended base."
+            )
+            print(msg)
+            print(msg, file=sys.stderr)
+            alert.alert_operator(
+                what=f"measure divergence of '{base_ref}' against origin/HEAD in {repo_root.name}",
+                where="tools/speedrun_clean_check.py main",
+                cause=msg,
+                consequence="refusing to assume zero divergence when origin exists; exiting 2",
+                repo=str(repo_root),
+            )
+            return 2
         if ahead:
-            print(
+            msg = (
                 f"ERROR: no --base-branch given, so the roll would inherit the "
                 f"checked-out branch\n  '{base_ref}', which is {ahead} commit(s) "
                 f"ahead of origin's default. That is exactly the\n  state a "
@@ -364,6 +455,15 @@ def main(argv: list[str] | None = None) -> int:
                 f"  Pass --base-branch explicitly (the same value given to "
                 f"orchestrate.py), or\n  check out the default branch if that "
                 f"is really the intended base."
+            )
+            print(msg)
+            print(msg, file=sys.stderr)
+            alert.alert_operator(
+                what=f"validate undeclared base branch '{base_ref}' in {repo_root.name}",
+                where="tools/speedrun_clean_check.py main",
+                cause=f"checked-out branch '{base_ref}' is {ahead} commit(s) ahead of origin's default",
+                consequence="clean check refused with exit code 2",
+                repo=str(repo_root),
             )
             return 2
 
@@ -376,6 +476,14 @@ def main(argv: list[str] | None = None) -> int:
     if errors:
         for e in errors:
             print(e)
+            print(e, file=sys.stderr)
+        alert.alert_operator(
+            what=f"verify speedrun clean state for {repo_root.name} ({issue_list})",
+            where="tools/speedrun_clean_check.py main",
+            cause="; ".join(errors),
+            consequence="one or more clean checks could not run; exiting 2",
+            repo=str(repo_root),
+        )
         return 2
     if debris:
         print(
@@ -405,5 +513,24 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+def _cli_entry(argv: list[str] | None = None) -> int:
+    """Entry-point wrapper that alerts the operator on unhandled exceptions."""
+    try:
+        return main(argv)
+    except Exception as exc:  # noqa: BLE001
+        print(
+            f"ERROR: Unhandled exception in speedrun_clean_check: "
+            f"{type(exc).__name__}: {exc}",
+            file=sys.stderr,
+        )
+        alert.alert_operator(
+            what="run speedrun_clean_check CLI",
+            where="tools/speedrun_clean_check.py _cli_entry",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence="clean check aborted with exit code 2",
+        )
+        return 2
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(_cli_entry())

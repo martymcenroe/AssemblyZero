@@ -28,8 +28,7 @@ TOOLS = Path(__file__).resolve().parents[2] / "tools"
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
-import speedrun_roll as sr  # noqa: E402
-
+import speedrun_roll as sr
 
 # An unconverted issue: prose only, no Requirements section, no table. This is
 # nearly every issue in the fleet, because ADR 0226 converts on the next roll
@@ -433,11 +432,13 @@ class TestTheLauncherRunsIt:
                 patch.object(sr, "open_must_resolve_issues", lambda r: ([], None)), \
                 patch.object(sr, "restore_repo", lambda *a: []), \
                 patch.object(sr, "untracked_files", lambda *_a: []), \
+                patch.object(sr.attempt, "current_branch", lambda _r: "main"), \
                 patch.object(sr, "roll_issue",
                              lambda *a: rolled.append(a) or 0), \
                 patch.object(sr, "fetch_issue", lambda r, i: ("t", PROSE_ISSUE)):
-            # #3585: a `git status` that fails now raises, and this repo is
-            # not a real one, so the baseline untracked read is patched.
+            # #3585 / #4106: `git status` and `current_branch` now raise on
+            # git failure, and this repo is a fake `.git` dir, so both reads
+            # are patched.
             code = sr.main(["--repo", str(repo), "--issue", "7"])
 
         assert code == 0

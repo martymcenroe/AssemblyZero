@@ -32,17 +32,18 @@ def _healthy_box(*_args, **_kwargs):
 
     return BoxHealth(True, [], "")
 
-import speedrun_roll as sr  # noqa: E402
+import speedrun_roll as sr
 
 
 @pytest.fixture
-def repo(tmp_path):
+def repo(tmp_path, monkeypatch):
     """Enough of a repo for main() -- the git-touching checks are patched.
 
-    #3585: that includes the baseline `untracked_files` read, since a
-    `git status` that fails now raises instead of reading as "none"."""
+    #3585 / #4106: that includes `untracked_files` and `attempt.current_branch`,
+    since a git failure now raises instead of reading as empty."""
     r = tmp_path / "boostgauge"
     (r / ".git").mkdir(parents=True)
+    monkeypatch.setattr(sr.attempt, "current_branch", lambda _r: "main")
     return r
 
 
@@ -149,10 +150,13 @@ class TestRelaunchArgv:
 
 class TestTaskDefinition:
     def _xml(self, **kw):
-        base = dict(
-            command=r"C:\py\python.exe", arguments="-x", working_dir=r"C:\az",
-            description="roll #7", user="DOM\\user",
-        )
+        base = {
+            "command": r"C:\py\python.exe",
+            "arguments": "-x",
+            "working_dir": r"C:\az",
+            "description": "roll #7",
+            "user": "DOM\\user",
+        }
         base.update(kw)
         return sr.build_task_xml(**base)
 

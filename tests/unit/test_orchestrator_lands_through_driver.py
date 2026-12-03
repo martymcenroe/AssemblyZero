@@ -133,11 +133,32 @@ def test_a_driver_refusal_fails_the_pr_stage_once(tmp_path, gh_calls):
 def test_orchestrate_refuses_without_the_driver(tmp_path):
     # #3729: the child checks the alert channel first, where the tiers' stand-in
     # cannot reach; it gets a working one, so the driver refusal is what is tested.
+    # #4084: refusing without the driver also calls alert_operator, so stub the
+    # child's SES/toast transport via sitecustomize (never hitting real SES or
+    # real HOME/.assemblyzero/alerts.jsonl).
     from tests.conftest import child_env_with_alert_channel
 
+    stub_dir = tmp_path / "_alert_stub"
+    stub_dir.mkdir()
+    (stub_dir / "sitecustomize.py").write_text(
+        "import subprocess\n"
+        "from assemblyzero.core import alert\n"
+        "class _FakeSES:\n"
+        "    def send_email(self, **_kw): return {'MessageId': 'stub'}\n"
+        "alert._ses_client = lambda: _FakeSES()\n"
+        "alert._toast_runner = lambda: (lambda *_a, **_k: subprocess.CompletedProcess([], 0, '', ''))\n",
+        encoding="utf-8",
+    )
     env = child_env_with_alert_channel(
         {k: v for k, v in os.environ.items() if k != merge_driver.DRIVER_ENV}
     )
+    existing_pp = env.get("PYTHONPATH", "")
+    pp_parts = [str(stub_dir), str(AZ_ROOT)]
+    if existing_pp:
+        pp_parts.append(existing_pp)
+    env["PYTHONPATH"] = os.pathsep.join(pp_parts)
+    env["HOME"] = str(tmp_path)
+    env["USERPROFILE"] = str(tmp_path)
     proc = subprocess.run(
         [sys.executable, str(AZ_ROOT / "tools" / "orchestrate.py"),
          "--issue", "2", "--repo", str(tmp_path)],
@@ -146,6 +167,8 @@ def test_orchestrate_refuses_without_the_driver(tmp_path):
     assert proc.returncode == 2, proc.stdout + proc.stderr
     assert "merge driver not configured" in proc.stdout
     assert merge_driver.DRIVER_ENV in proc.stdout
+    assert "ERROR [ALERT]" in proc.stderr
+    assert (tmp_path / ".assemblyzero" / "alerts.jsonl").is_file()
 
 
 # ---------------------------------------------------------------------------
