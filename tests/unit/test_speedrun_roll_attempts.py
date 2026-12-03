@@ -20,7 +20,7 @@ TOOLS = Path(__file__).resolve().parents[2] / "tools"
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
-import speedrun_roll as sr  # noqa: E402
+import speedrun_roll as sr
 
 
 def _main(repo, codes, attempts=1):
@@ -31,13 +31,14 @@ def _main(repo, codes, attempts=1):
         calls.append(issue)
         return codes[len(calls) - 1]
 
-    # #3585: a fake `.git` cannot answer `git status`, which now raises
-    # rather than read as "no untracked files"; the baseline read is stubbed
-    # like the other git-touching checks.
+    # #3585 / #4106: a fake `.git` cannot answer `git status` or
+    # `current_branch`, which now raise rather than read as empty; both reads
+    # are stubbed like the other git-touching checks.
     with patch.object(sr, "check_assemblyzero_tree", lambda p: []), \
             patch.object(sr, "roll_issue", _roll), \
             patch.object(sr, "restore_repo", lambda *a: []), \
             patch.object(sr, "untracked_files", lambda *_a: []), \
+            patch.object(sr.attempt, "current_branch", lambda _r: "main"), \
             patch.object(sr.time, "sleep", lambda s: None):
         code = sr.main(
             ["--repo", str(repo), "--issue", "2", "--issue", "5",
@@ -88,6 +89,7 @@ class TestTheBudgetIsRetired:
                              lambda *a: calls.append(1) or 1), \
                 patch.object(sr, "restore_repo", lambda *a: []), \
                 patch.object(sr, "untracked_files", lambda *_a: []), \
+                patch.object(sr.attempt, "current_branch", lambda _r: "main"), \
                 patch.object(sr.time, "sleep", lambda s: None):
             code = sr.main(["--repo", str(repo), "--issue", "2"])
         assert code == 1

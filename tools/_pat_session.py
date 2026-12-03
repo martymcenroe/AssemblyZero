@@ -47,9 +47,15 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterator
+
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from assemblyzero.core import alert
 
 DEFAULT_PAT_PATH: Path = Path.home() / ".secrets" / "classic-pat.gpg"
 DEFAULT_CERBERUS_PEM_PATH: Path = Path.home() / ".secrets" / "cerberus-pem.gpg"
@@ -101,11 +107,18 @@ def _stop_if_no_prompt(stderr: str, secret_name: str) -> None:
     final message told him to retype a passphrase he was never asked for.
     """
     if any(phrase in stderr for phrase in GPG_NO_PROMPT_PHRASES):
-        raise PinentryUnavailable(
+        msg = (
             f"gpg could not show the passphrase prompt for the {secret_name}; "
             f"nothing was asked of you. gpg said: {stderr}\n"
             + _no_prompt_advice()
         )
+        alert.alert_operator(
+            what=f"prompt for passphrase ({secret_name})",
+            where="tools/_pat_session.py _stop_if_no_prompt",
+            cause=f"pinentry unavailable: {stderr}",
+            consequence="decrypt aborted immediately without retrying",
+        )
+        raise PinentryUnavailable(msg)
 
 
 def _no_prompt_advice() -> str:
@@ -202,7 +215,8 @@ def _ask_passphrase(text: str, error: str | None, secret_name: str) -> bytes:
         if line.startswith("ERR"):
             _stop_if_no_prompt(line, secret_name)
             if "cancel" in line.lower():
-                # Cancel in the box = the operator declined. No retry.
+                # Cancel in the box = the operator declined. No retry and no
+                # alert (#4785: intentional decline is not a silent failure).
                 raise RuntimeError("decrypt declined by operator (pinentry cancelled)")
             raise RuntimeError(
                 f"the passphrase box for the {secret_name} answered: {line.split(' ', 2)[-1]}"
@@ -327,13 +341,20 @@ def classic_pat_session(
             The wait for the passphrase itself has no time limit (#4204).
     """
     if not pat_path.exists():
-        raise FileNotFoundError(
+        msg = (
             f"Classic PAT not found at {pat_path}.\n"
             f"One-time setup (copy your classic PAT to clipboard first, then):\n"
             f"  mkdir -p {pat_path.parent}\n"
             f"  cat /dev/clipboard | gpg -c -o {pat_path}\n"
             f"(macOS: pbpaste. Linux: xclip -selection clipboard -o.)"
         )
+        alert.alert_operator(
+            what=f"locate encrypted {SECRET_CLASSIC_PAT}",
+            where="tools/_pat_session.py classic_pat_session",
+            cause=f"encrypted file missing: {pat_path}",
+            consequence="cannot open classic PAT session; raising FileNotFoundError",
+        )
+        raise FileNotFoundError(msg)
 
     last_stderr, error = "", None
     for attempt in range(1, MAX_GPG_ATTEMPTS + 1):
@@ -359,10 +380,17 @@ def classic_pat_session(
                 file=sys.stderr,
             )
 
-    raise RuntimeError(
+    msg = (
         f"gpg decrypt failed after {MAX_GPG_ATTEMPTS} attempts. "
         f"Last error: {last_stderr}"
     )
+    alert.alert_operator(
+        what=f"decrypt {SECRET_CLASSIC_PAT}",
+        where="tools/_pat_session.py classic_pat_session",
+        cause=msg,
+        consequence="classic PAT session aborted after exhausting retries",
+    )
+    raise RuntimeError(msg)
 
 
 @contextmanager
@@ -423,7 +451,7 @@ def cerberus_pem_session(
     duplication.
     """
     if not pem_path.exists():
-        raise FileNotFoundError(
+        msg = (
             f"Cerberus PEM not found at {pem_path}.\n"
             f"One-time setup (after downloading the .pem from the Cerberus "
             f"App settings page):\n"
@@ -431,6 +459,13 @@ def cerberus_pem_session(
             f"  cat ~/Downloads/cerberus.pem | gpg -c -o {pem_path}\n"
             f"  rm ~/Downloads/cerberus.pem"
         )
+        alert.alert_operator(
+            what=f"locate encrypted {SECRET_CERBERUS_PEM}",
+            where="tools/_pat_session.py cerberus_pem_session",
+            cause=f"encrypted file missing: {pem_path}",
+            consequence="cannot open Cerberus PEM session; raising FileNotFoundError",
+        )
+        raise FileNotFoundError(msg)
 
     last_stderr, error = "", None
     for attempt in range(1, MAX_GPG_ATTEMPTS + 1):
@@ -456,10 +491,17 @@ def cerberus_pem_session(
                 file=sys.stderr,
             )
 
-    raise RuntimeError(
+    msg = (
         f"gpg decrypt of Cerberus PEM failed after {MAX_GPG_ATTEMPTS} attempts. "
         f"Last error: {last_stderr}"
     )
+    alert.alert_operator(
+        what=f"decrypt {SECRET_CERBERUS_PEM}",
+        where="tools/_pat_session.py cerberus_pem_session",
+        cause=msg,
+        consequence="Cerberus PEM session aborted after exhausting retries",
+    )
+    raise RuntimeError(msg)
 
 
 @contextmanager
@@ -510,6 +552,8 @@ def pr_sentinel_app_session(
     load-bearing PAT/PEM paths stay untouched.
     """
     if not bundle_path.exists():
+        # Library raise; callers (e.g. new_repo.py, #4785) fail the check and
+        # emit the single operator alert at their entry boundary.
         raise FileNotFoundError(
             f"pr-sentinel App credential not found at {bundle_path}.\n"
             f"One-time setup: run tools/store_pr_sentinel_app_key.py --pem "
@@ -530,10 +574,9 @@ def pr_sentinel_app_session(
         last_stderr = result.stderr.strip()
         _stop_if_no_prompt(last_stderr, SECRET_PR_SENTINEL_APP)
         if "cancel" in last_stderr.lower():
-            # Pinentry cancel = operator declined the boost. No retry.
-            raise RuntimeError(
-                "decrypt declined by operator (pinentry cancelled)"
-            )
+            # Pinentry cancel = operator declined the boost. No retry and no
+            # alert (#4785: callers report declined without alerting).
+            raise RuntimeError("decrypt declined by operator (pinentry cancelled)")
         error = _wrong_passphrase(attempt)
         if attempt < MAX_GPG_ATTEMPTS:
             print(
@@ -545,10 +588,17 @@ def pr_sentinel_app_session(
                 file=sys.stderr,
             )
 
-    raise RuntimeError(
+    msg = (
         f"gpg decrypt of pr-sentinel App bundle failed after "
         f"{MAX_GPG_ATTEMPTS} attempts. Last error: {last_stderr}"
     )
+    alert.alert_operator(
+        what=f"decrypt {SECRET_PR_SENTINEL_APP}",
+        where="tools/_pat_session.py pr_sentinel_app_session",
+        cause=msg,
+        consequence="pr-sentinel App session aborted after exhausting retries",
+    )
+    raise RuntimeError(msg)
 
 
 @contextmanager
@@ -582,7 +632,14 @@ def gpg_secret_session(
         PinentryUnavailable: As for classic_pat_session; no time limit.
     """
     if not path.exists():
-        raise FileNotFoundError(f"{secret_name} not found at {path}.")
+        msg = f"{secret_name} not found at {path}."
+        alert.alert_operator(
+            what=f"locate encrypted secret ({secret_name})",
+            where="tools/_pat_session.py gpg_secret_session",
+            cause=msg,
+            consequence="cannot open secret session; raising FileNotFoundError",
+        )
+        raise FileNotFoundError(msg)
 
     last_stderr, error = "", None
     for attempt in range(1, MAX_GPG_ATTEMPTS + 1):
@@ -608,7 +665,14 @@ def gpg_secret_session(
                 file=sys.stderr,
             )
 
-    raise RuntimeError(
+    msg = (
         f"gpg decrypt of {secret_name} failed after {MAX_GPG_ATTEMPTS} attempts. "
         f"Last error: {last_stderr}"
     )
+    alert.alert_operator(
+        what=f"decrypt secret ({secret_name})",
+        where="tools/_pat_session.py gpg_secret_session",
+        cause=msg,
+        consequence="secret session aborted after exhausting retries",
+    )
+    raise RuntimeError(msg)

@@ -1837,16 +1837,16 @@ A file is marked read only after every line of it has been read. Each finding is
 | `assemblyzero/visual_gate/server.py:264` | backstop email to the operator fails | one stdout log line, returns; the email is never retried | loud, logged, stops, alerts | raise AlertDeliveryError (or alert through alert_operator) per the standard |
 | `assemblyzero/visual_gate/server.py:284` | pending sentinel unreadable or corrupt | returns "" | loud, logged, alerts | log ERROR with path and cause before falling back; remove the fail-open tag |
 | `assemblyzero/visual_gate/server.py:285` | `# fail-open:` tag (withdrawn convention) | present | loud, logged, stops, alerts | delete the tag |
-| `tools/_pat_session.py:143` | encrypted classic PAT file missing | raises FileNotFoundError with setup text | alerts | library raise is correct; every calling tool's entry handler must call alert_operator |
-| `tools/_pat_session.py:178` | gpg decrypt of classic PAT fails MAX_GPG_ATTEMPTS times | raises RuntimeError carrying last gpg stderr | alerts | caller entry handlers must route to alert_operator |
-| `tools/_pat_session.py:243` | Cerberus PEM file missing | raises FileNotFoundError | alerts | caller entry handlers must route to alert_operator |
-| `tools/_pat_session.py:279` | Cerberus PEM decrypt retries exhausted | raises RuntimeError with last stderr | alerts | caller entry handlers must route to alert_operator |
-| `tools/_pat_session.py:324` | missing or declined pr-sentinel credential | docstring instructs callers to treat it as "unverifiable, not failed" | loud, stops, alerts | rewrite the contract: missing/declined credential is a failure callers must raise on |
-| `tools/_pat_session.py:334` | pr-sentinel bundle missing | raises FileNotFoundError | alerts | caller entry handlers must route to alert_operator |
-| `tools/_pat_session.py:362` | operator cancels pinentry | raises RuntimeError | alerts | caller entry handlers must route to alert_operator |
-| `tools/_pat_session.py:375` | pr-sentinel decrypt retries exhausted | raises RuntimeError with last stderr | alerts | caller entry handlers must route to alert_operator |
-| `tools/_pat_session.py:413` | generic secret file missing | raises FileNotFoundError | alerts | caller entry handlers must route to alert_operator |
-| `tools/_pat_session.py:442` | generic secret decrypt retries exhausted | raises RuntimeError with last stderr | alerts | caller entry handlers must route to alert_operator |
+| `tools/_pat_session.py:143` | encrypted classic PAT file missing | fixed (#4640): alerts operator before raising FileNotFoundError | compliant | done (#4640) |
+| `tools/_pat_session.py:178` | gpg decrypt of classic PAT fails MAX_GPG_ATTEMPTS times | fixed (#4640): alerts operator before raising RuntimeError carrying last gpg stderr | compliant | done (#4640) |
+| `tools/_pat_session.py:243` | Cerberus PEM file missing | fixed (#4640): alerts operator before raising FileNotFoundError | compliant | done (#4640) |
+| `tools/_pat_session.py:279` | Cerberus PEM decrypt retries exhausted | fixed (#4640): alerts operator before raising RuntimeError with last stderr | compliant | done (#4640) |
+| `tools/_pat_session.py:324` | missing or declined pr-sentinel credential | fixed (#4640): docstring contract updated to require failure rather than unverifiable skip | compliant | done (#4640) |
+| `tools/_pat_session.py:334` | pr-sentinel bundle missing | fixed (#4640, #4785): raises FileNotFoundError; caller (new_repo.py) fails check and emits single operator alert | compliant | done (#4640) |
+| `tools/_pat_session.py:362` | operator cancels pinentry | fixed (#4640, #4785): raises RuntimeError("decrypt declined by operator (pinentry cancelled)") immediately without retrying; callers report declined without alerting | compliant | done (#4640) |
+| `tools/_pat_session.py:375` | pr-sentinel decrypt retries exhausted | fixed (#4640): alerts operator before raising RuntimeError with last stderr | compliant | done (#4640) |
+| `tools/_pat_session.py:413` | generic secret file missing | fixed (#4640): alerts operator before raising FileNotFoundError | compliant | done (#4640) |
+| `tools/_pat_session.py:442` | generic secret decrypt retries exhausted | fixed (#4640): alerts operator before raising RuntimeError with last stderr | compliant | done (#4640) |
 | `tools/audit_fleet_branch_protection.py:130` | gh repo list fails | message on stderr, exit 1 | alerts | FIXED (#4653): emits ERROR to stderr and calls alert_operator before exiting 1; test_130_list_repos_failure_alerts_and_exits_1 in tests/unit/test_remaining_audits_loud_failure_4650.py |
 | `tools/audit_fleet_branch_protection.py:132` | gh returns empty stdout | treated as zero repos; prints "All audited repos pass" and exits 0 | loud, logged, stops, alerts | FIXED (#4653): raises RuntimeError on empty stdout or zero repos; test_132_list_repos_empty_stdout_raises in tests/unit/test_remaining_audits_loud_failure_4650.py |
 | `tools/audit_fleet_branch_protection.py:145` | network error on a GitHub GET | returns (0, {"_error"}); caller records UNKNOWN and drops the message | loud, logged, stops, alerts | FIXED (#4653): logs ERROR with URL/repo/cause to stderr and counts UNKNOWN as failure; test_145_network_error_logs_error_and_counts_as_failure in tests/unit/test_remaining_audits_loud_failure_4650.py |
@@ -1906,16 +1906,16 @@ A file is marked read only after every line of it has been read. Each finding is
 | `tools/compare_profiles.py:121` | review response not JSON | returns ""; counted as "unparsed" in table | loud, logged | FIXED (#4035): ERROR naming call row (`test_121_non_json_review_response_logs_error_naming_row`) |
 | `tools/compare_profiles.py:131` | answer-key audit unreadable | empty set; coverage reported as 0 | loud, logged, stops, alerts | FIXED (#4035): raise (`test_131_unreadable_answer_key_audit_raises`) |
 | `tools/compare_profiles.py:279` | any of the above degraded reads | exit 0 regardless | stops, alerts | FIXED (#4035): exit non-zero and alert (`test_279_main_exits_1_and_alerts_on_degraded_read`) |
-| `tools/dependabot_morning_status.py:57` | scheduled-task log missing | stdout note, exit 0 | loud, stops, alerts | ERROR and exit non-zero |
-| `tools/dependabot_morning_status.py:64` | log empty | stdout note, exit 0 | loud, stops, alerts | ERROR and exit non-zero |
-| `tools/dependabot_morning_status.py:76` | nightly run exited non-zero | stdout verdict only, exit 0 | loud, stops, alerts | exit non-zero and alert_operator |
-| `tools/dependabot_morning_status.py:78` | nightly wrapper error | stdout verdict only, exit 0 | loud, stops, alerts | exit non-zero and alert_operator |
-| `tools/dependabot_morning_status.py:96` | gh search (open PRs) fails | stdout line, section returns, exit 0 | loud, stops, alerts | ERROR to stderr and exit non-zero |
-| `tools/dependabot_morning_status.py:99` | gh returns empty stdout | reported as count 0 | loud, logged, stops | raise on empty output |
-| `tools/dependabot_morning_status.py:117` | gh api review count fails | stdout line, exit 0 | loud, stops, alerts | ERROR and exit non-zero |
-| `tools/dependabot_morning_status.py:120` | empty count output | prints "?" | loud, logged, stops | raise on empty output |
-| `tools/dependabot_morning_status.py:134` | gh search (closed PRs) fails | stdout line, exit 0 | loud, stops, alerts | ERROR and exit non-zero |
-| `tools/dependabot_morning_status.py:177` | any section failed | exit 0 always | stops, alerts | track failures and exit non-zero |
+| `tools/dependabot_morning_status.py:57` | scheduled-task log missing | fixed (#4037): writes ERROR to stderr, alerts operator, exits non-zero | compliant | done (#4037) |
+| `tools/dependabot_morning_status.py:64` | log empty | fixed (#4037): writes ERROR to stderr, alerts operator, exits non-zero | compliant | done (#4037) |
+| `tools/dependabot_morning_status.py:76` | nightly run exited non-zero | fixed (#4037): writes ERROR to stderr, alerts operator, exits non-zero | compliant | done (#4037) |
+| `tools/dependabot_morning_status.py:78` | nightly wrapper error | fixed (#4037): writes ERROR to stderr, alerts operator, exits non-zero | compliant | done (#4037) |
+| `tools/dependabot_morning_status.py:96` | gh search (open PRs) fails | fixed (#4037): writes ERROR to stderr, alerts operator, exits non-zero | compliant | done (#4037) |
+| `tools/dependabot_morning_status.py:99` | gh returns empty stdout | fixed (#4037): raises ValueError/records error on empty stdout instead of 0 | compliant | done (#4037) |
+| `tools/dependabot_morning_status.py:117` | gh api review count fails | fixed (#4037): writes ERROR to stderr, alerts operator, exits non-zero | compliant | done (#4037) |
+| `tools/dependabot_morning_status.py:120` | empty count output | fixed (#4037): raises ValueError/records error on empty output instead of "?" | compliant | done (#4037) |
+| `tools/dependabot_morning_status.py:134` | gh search (closed PRs) fails | fixed (#4037): writes ERROR to stderr, alerts operator, exits non-zero | compliant | done (#4037) |
+| `tools/dependabot_morning_status.py:177` | any section failed | fixed (#4037): tracks section failures, alerts operator, exits non-zero | compliant | done (#4037) |
 | `tools/deploy_auto_reviewer_fleet.py:79` | gh call times out | returns (1, "TIMEOUT"); callers treat any rc!=0 inconsistently (e.g. as "no protection") | loud, logged, stops, alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
 | `tools/deploy_auto_reviewer_fleet.py:81` | gh CLI not installed | returns (1, msg) | loud, stops, alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
 | `tools/deploy_auto_reviewer_fleet.py:86` | gh auth status fails | rc ignored; token type "unknown" | loud, logged, stops | WON'T DO (#3154): the script's job is finished and the script is deleted |
@@ -2054,15 +2054,15 @@ A file is marked read only after every line of it has been read. Each finding is
 | `tools/prompt_failure_report.py:54` | telemetry file missing (e.g. wrong --repo) | fixed (#4086): emits stderr ERROR, alerts operator, and exits 1 | compliant | done (#4086) |
 | `tools/prove_idle_timeout.py:131` | a proof half fails | fixed (#4088): writes ERROR to stderr and alerts operator before exit 1 | compliant | done (#4088) |
 | `tools/prove_idle_timeout.py:135` | spawn or transport exception | fixed (#4088): `_cli_entry()` catches unhandled exceptions, writes ERROR to stderr, alerts operator, exits 1 | compliant | done (#4088) |
-| `tools/readonly_attribute_audit.py:81` | stat fails on a path | returns None, counted as unmarked | loud, logged, stops | raise or count as unverified |
-| `tools/readonly_attribute_audit.py:83` | no file attributes | returns None, counted as unmarked | loud, logged | raise |
-| `tools/readonly_attribute_audit.py:90` | directory listing fails | returns []; ratio 0/0 feeds the verdict | loud, logged, stops, alerts | raise with path |
-| `tools/readonly_attribute_audit.py:106` | stat for ctime fails | entry skipped silently | loud, logged | raise or report as unverified |
-| `tools/readonly_attribute_audit.py:131` | root not a directory | ERROR on stderr, exit 2 | alerts | call alert_operator |
-| `tools/readonly_attribute_audit.py:135` | not Windows | ERROR on stderr, exit 2 | alerts | call alert_operator |
-| `tools/readonly_attribute_audit.py:173` | file listing fails | `pass` | loud, logged, stops | raise |
-| `tools/readonly_attribute_audit.py:196` | staging dir mtime unreadable | stdout note, continues | loud, logged | raise or report as unverified |
-| `tools/readonly_attribute_audit.py:226` | marking is spreading | stdout banner, exit 1 | loud, alerts | ERROR to stderr and alert_operator |
+| `tools/readonly_attribute_audit.py:81` | stat fails on a path | fixed (#4090): logs ERROR to stderr, alerts, and raises OSError | compliant | done (#4090) |
+| `tools/readonly_attribute_audit.py:83` | no file attributes | fixed (#4090): logs ERROR to stderr, alerts, and raises AttributeError | compliant | done (#4090) |
+| `tools/readonly_attribute_audit.py:90` | directory listing fails | fixed (#4090): logs ERROR to stderr, alerts, and raises OSError with path | compliant | done (#4090) |
+| `tools/readonly_attribute_audit.py:106` | stat for ctime fails | fixed (#4090): logs ERROR to stderr, alerts, and raises OSError | compliant | done (#4090) |
+| `tools/readonly_attribute_audit.py:131` | root not a directory | fixed (#4090): calls alert_operator alongside stderr ERROR and exit 2 | compliant | done (#4090) |
+| `tools/readonly_attribute_audit.py:135` | not Windows | fixed (#4090): calls alert_operator alongside stderr ERROR and exit 2 | compliant | done (#4090) |
+| `tools/readonly_attribute_audit.py:173` | file listing fails | fixed (#4090): logs ERROR to stderr, alerts, and raises OSError | compliant | done (#4090) |
+| `tools/readonly_attribute_audit.py:196` | staging dir mtime unreadable | fixed (#4090): logs ERROR to stderr, alerts, and raises OSError | compliant | done (#4090) |
+| `tools/readonly_attribute_audit.py:226` | marking is spreading | fixed (#4090): writes ERROR to stderr and calls alert_operator before exit 1 | compliant | done (#4090) |
 | `tools/repo_drift_check.py:163` | git times out | returns (124, "", cause); COMPLIANT as documented contract: fetch/rev-list callers record fetch_error/rev_list_error, report on stderr and exit 2/3 | compliant | none |
 | `tools/repo_drift_check.py:165` | git missing | returns (127, "", cause); same contract and callers as above | compliant | none |
 | `tools/repo_drift_check.py:183` | origin/HEAD and main/master unresolvable, including git errors | fixed (#4094): raises RuntimeError / records branch resolution error rather than defaulting to "main" | compliant | done (#4094) |
@@ -2384,14 +2384,14 @@ A file is marked read only after every line of it has been read. Each finding is
 | `tools/new_repo.py:3881` | a hook failed | warning, exit 0 | loud, stops, alerts | FIXED in #4136: failed_steps names it, the run exits 1 and alerts |
 | `tools/new_repo.py:3885` | printed unconditionally after any of the failures above | main returns None, process exits 0 | loud, stops, alerts | FIXED in #4136: failed_steps names it, the run exits 1 and alerts |
 | `tools/orchestrate.py:78` | started_at unparseable | elapsed shown as "?" in a progress display only | compliant | none |
-| `tools/orchestrate.py:269` | merge driver missing | stdout, exit 2 | loud, alerts | ERROR to stderr and alert. |
-| `tools/orchestrate.py:280` | profile invalid | stdout, exit 2 | loud, alerts | ERROR to stderr and alert. |
-| `tools/orchestrate.py:299` | provider exhausted | stdout, exit 2 | loud, alerts | ERROR to stderr and alert. |
-| `tools/orchestrate.py:328` | orchestrate raises anything other than the three caught types | traceback, no alert from this entry point | alerts | Catch Exception at main, alert_operator, exit 1. |
-| `tools/orchestrate.py:360` | unverified-requirements banner cannot be read | swallowed with pass, so the run can read as verified | loud, logged, stops, alerts | Log ERROR to stderr, alert, exit non-zero. |
-| `tools/orchestrate.py:381` | a stage failed | banner on stdout, exit 1; no alert call in this file (relies on the graph's halt) | loud | Write the banner to stderr. |
-| `tools/orchestrate.py:409` | concurrent orchestration | stdout, exit 2 | loud, alerts | ERROR to stderr and alert. |
-| `tools/orchestrate.py:412` | ValueError from the pipeline | stdout, exit 1 | loud, alerts | ERROR to stderr and alert. |
+| `tools/orchestrate.py:269` | merge driver missing | fixed (#4084): writes ERROR to stderr and calls alert_operator before exit 2 | compliant | done (#4084) |
+| `tools/orchestrate.py:280` | profile invalid | fixed (#4084): writes ERROR to stderr and calls alert_operator before exit 2 | compliant | done (#4084) |
+| `tools/orchestrate.py:299` | provider exhausted | fixed (#4084): writes ERROR to stderr and calls alert_operator before exit 2 | compliant | done (#4084) |
+| `tools/orchestrate.py:328` | orchestrate raises anything other than the three caught types | fixed (#4084): caught at main, logs ERROR to stderr, calls alert_operator, exits 1 | compliant | done (#4084) |
+| `tools/orchestrate.py:360` | unverified-requirements banner cannot be read | fixed (#4084): logs ERROR to stderr, calls alert_operator, exits non-zero | compliant | done (#4084) |
+| `tools/orchestrate.py:381` | a stage failed | fixed (#4084): writes failure banner to stderr before exit 1 | compliant | done (#4084) |
+| `tools/orchestrate.py:409` | concurrent orchestration | fixed (#4084): writes ERROR to stderr and calls alert_operator before exit 2 | compliant | done (#4084) |
+| `tools/orchestrate.py:412` | ValueError from the pipeline | fixed (#4084): writes ERROR to stderr and calls alert_operator before exit 1 | compliant | done (#4084) |
 | `tools/pat_smoke_test.py:86` | GET /user body not JSON | fixed (#4085): reports JSON decode failure as its own FAIL with cause, stderr ERROR, and alert | compliant | done (#4085) |
 | `tools/pat_smoke_test.py:95` | smoke test fails | fixed (#4085): writes ERROR to stderr and alerts operator before exit 1 | compliant | done (#4085) |
 | `tools/remediate_fleet_branch_protection.py:95` | repo GET errors | fixed (#4091): raises RuntimeError with cause, stderr ERROR, and alert | compliant | done (#4091) |
@@ -2670,13 +2670,13 @@ A file is marked read only after every line of it has been read. Each finding is
 | `tools/run_scout_workflow.py:206` | gap analysis errors | fixed (#4101): checks errors, writes ERROR to stderr, alerts operator, stops with exit 1 | compliant | done (#4101) |
 | `tools/run_scout_workflow.py:211` | scribe errors | fixed (#4101): checks errors, writes ERROR to stderr, alerts operator, stops with exit 1 before writing brief | compliant | done (#4101) |
 | `tools/send_test_alert.py:31` | the alert channel fails | reason on stderr, exit 1 | compliant | none |
-| `tools/speedrun_new_attempt.py:59` | git rev-parse fails | "" is treated the same as a detached HEAD, so the graveyard step is silently dropped | loud, logged, stops, alerts | raise on git failure, separate from detached |
-| `tools/speedrun_new_attempt.py:85` | git ls-remote fails | False makes the "origin already has branch" precondition pass | loud, logged, alerts | raise when ls-remote fails |
-| `tools/speedrun_new_attempt.py:93` | rev-parse errors (not "absent") | False makes the precondition pass | loud, logged, stops, alerts | separate rc 1 from other failures |
-| `tools/speedrun_new_attempt.py:148` | git worktree list fails | rc ignored; no extra worktrees reported, so the precondition passes | loud, logged, stops, alerts | check rc and add a problem/raise |
-| `tools/speedrun_new_attempt.py:301` | preconditions fail | stdout, exit 1 | loud, alerts | stderr ERROR plus alert |
-| `tools/speedrun_new_attempt.py:341` | a git step fails mid-change | stdout, exit 2 | loud, alerts | stderr ERROR plus alert |
-| `tools/speedrun_new_attempt.py:360` | postconditions fail | stdout, exit 2 | loud, alerts | stderr ERROR plus alert |
+| `tools/speedrun_new_attempt.py:59` | git rev-parse fails | fixed (#4106): raises RuntimeError on git failure, separate from detached HEAD | compliant | done (#4106) |
+| `tools/speedrun_new_attempt.py:85` | git ls-remote fails | fixed (#4106): raises RuntimeError and alerts when ls-remote fails | compliant | done (#4106) |
+| `tools/speedrun_new_attempt.py:93` | rev-parse errors (not "absent") | fixed (#4106): separates rc 1/128-absent from real git errors and raises on errors | compliant | done (#4106) |
+| `tools/speedrun_new_attempt.py:148` | git worktree list fails | fixed (#4106): checks rc, records problem, emits stderr ERROR, alerts | compliant | done (#4106) |
+| `tools/speedrun_new_attempt.py:301` | preconditions fail | fixed (#4106): writes ERROR to stderr and calls alert_operator before exit 1 | compliant | done (#4106) |
+| `tools/speedrun_new_attempt.py:341` | a git step fails mid-change | fixed (#4106): writes ERROR to stderr and calls alert_operator before exit 2 | compliant | done (#4106) |
+| `tools/speedrun_new_attempt.py:360` | postconditions fail | fixed (#4106): writes ERROR to stderr and calls alert_operator before exit 2 | compliant | done (#4106) |
 | `tools/stash_audit.py:99` | the stash has no third parent | returns [] | compliant | none |
 | `tools/stash_audit.py:116` | git show fails | None; on the stash side classify raises AuditError; on the ref side it becomes ABSENT, so "DO NOT DROP" and exit 1 | compliant | none |
 | `tools/stash_audit.py:236` | the audit cannot run | ERROR on stderr, exit 2 | alerts | FIXED (#4111): calls alert_operator on AuditError before returning EXIT_ERROR; test_236_audit_error_alerts_and_exits_2 in tests/unit/test_helper_tools_loud_failure_4637.py |
@@ -2768,16 +2768,16 @@ A file is marked read only after every line of it has been read. Each finding is
 | `tools/cerberus_worker_key.py:78` | wrangler secret list fails | fixed (#4026): checks returncode, logs ERROR to stderr, alerts operator, and exits 1 | compliant | done (#4026) |
 | `tools/cerberus_worker_key.py:85` | unhandled (decrypt, PEM parse) | fixed (#4026): entry-point handler logs ERROR to stderr, alerts operator, and exits 1 | compliant | done (#4026) |
 | `tools/claude-usage-scraper.py:37` | pywinpty import | winpty=None by documented contract; main() calls _require_winpty (line 368), which exits 1 before any use | compliant | none |
-| `tools/claude-usage-scraper.py:49` | pywinpty not installed | error JSON on stdout, exit 1 | loud, alerts | Also write an ERROR to stderr and alert_operator. |
-| `tools/claude-usage-scraper.py:177` | PTY read raises | reader thread stops silently, so the later parse failure loses the cause | loud, logged, alerts | Record the exception and surface it as the scrape error. |
-| `tools/claude-usage-scraper.py:266` | claude process dies | returned as an error dict; main prints JSON to stdout and exits 1 | loud, alerts | ERROR on stderr plus alert_operator. |
-| `tools/claude-usage-scraper.py:303` | only some usage fields parsed | status "success" with null fields | loud, stops, alerts | Require all three fields, or fail. |
-| `tools/claude-usage-scraper.py:311` | parse produced nothing | error dict, stdout, exit 1 | loud, alerts | ERROR on stderr plus alert_operator. |
-| `tools/claude-usage-scraper.py:320` | claude not on PATH | error dict, stdout, exit 1 | loud, alerts | ERROR on stderr plus alert_operator. |
-| `tools/claude-usage-scraper.py:325` | any scrape error | error dict with str(e) only (no type), stdout, exit 1 | loud, logged, alerts | Log type and message at ERROR on stderr and alert. |
-| `tools/claude-usage-scraper.py:345` | graceful /exit of claude fails | falls back to terminate, silently | loud, logged, alerts | Log the cleanup failure at ERROR. |
-| `tools/claude-usage-scraper.py:348` | terminate fails | pass; a claude process may be left running | loud, logged, alerts | Log at ERROR and alert. |
-| `tools/claude-usage-scraper.py:414` | any scrape failure | exit 1 with the reason only in stdout JSON and the log; no alert | loud, alerts | Write the ERROR line to stderr and call alert_operator on failure. |
+| `tools/claude-usage-scraper.py:49` | pywinpty not installed | fixed (#4029): writes ERROR to stderr and calls alert_operator before exit 1 | compliant | done (#4029) |
+| `tools/claude-usage-scraper.py:177` | PTY read raises | fixed (#4029): records exception on reader, alerts in handler, surfaces as scrape error | compliant | done (#4029) |
+| `tools/claude-usage-scraper.py:266` | claude process dies | fixed (#4029): writes ERROR to stderr and calls alert_operator | compliant | done (#4029) |
+| `tools/claude-usage-scraper.py:303` | only some usage fields parsed | fixed (#4029): requires all three usage fields or returns error with stderr ERROR and alert | compliant | done (#4029) |
+| `tools/claude-usage-scraper.py:311` | parse produced nothing | fixed (#4029): writes ERROR to stderr and calls alert_operator | compliant | done (#4029) |
+| `tools/claude-usage-scraper.py:320` | claude not on PATH | fixed (#4029): writes ERROR to stderr and calls alert_operator | compliant | done (#4029) |
+| `tools/claude-usage-scraper.py:325` | any scrape error | fixed (#4029): logs exception type and message at ERROR to stderr and calls alert_operator directly | compliant | done (#4029) |
+| `tools/claude-usage-scraper.py:345` | graceful /exit of claude fails | fixed (#4029): logs cleanup failure at ERROR to stderr and calls alert_operator directly | compliant | done (#4029) |
+| `tools/claude-usage-scraper.py:348` | terminate fails | fixed (#4029): logs terminate failure at ERROR to stderr and calls alert_operator directly | compliant | done (#4029) |
+| `tools/claude-usage-scraper.py:414` | any scrape failure | fixed (#4029): writes ERROR to stderr and calls alert_operator before exit 1 | compliant | done (#4029) |
 | `tools/claude_usage_compute.py:138` | timestamp unparseable | fixed (#4031): logs ERROR, alerts operator, and raises ValueError naming event | compliant | done (#4031) |
 | `tools/claude_usage_compute.py:177` | projects root missing | fixed (#4031): logs ERROR, alerts operator, and raises FileNotFoundError | compliant | done (#4031) |
 | `tools/claude_usage_compute.py:204` | corrupt jsonl line | fixed (#4031): logs ERROR, alerts operator, and raises ValueError naming file/line | compliant | done (#4031) |
@@ -2935,26 +2935,26 @@ A file is marked read only after every line of it has been read. Each finding is
 | `tools/run_requirements_workflow.py:1687` | merge driver not configured | stdout, return 1 | loud, alerts | FIXED in the entry-point batch (#4100): the merge-driver refusal raises RunFailed; main writes it to stderr and alerts; test_1687 in tests/unit/test_run_requirements_workflow_loud_failure.py |
 | `tools/run_requirements_workflow.py:1690` | also reached when the resumable-draft guard returns False (1446) | exit 0 | loud, stops, alerts | FIXED in the entry-point batch (#4100): the resumable-draft case no longer reaches this exit 0 (1446 raises); the only False left is the operator answering the prompt with anything but YES, his decision, which stays exit 0 with a printed line and no alert; test_1690 (two tests) in tests/unit/test_run_requirements_workflow_loud_failure.py |
 | `tools/run_requirements_workflow.py:1698` | unhandled exceptions (build_initial_state, validate_integration_branch) | traceback, no alert | alerts | FIXED in the entry-point batch (#4100): main has one handler around _run that prints ERROR (and the traceback for an exception the tool did not name), alerts unless HALT already did, and returns 1; build_initial_state failures also close the run record; test_1698 in tests/unit/test_run_requirements_workflow_loud_failure.py |
-| `tools/speedrun_clean_check.py:54` | git remote get-url fails | "" with git's stderr dropped; the caller at 121 makes an ERROR finding (exit 2) | logged, alerts | Carry git's stderr into the finding. |
+| `tools/speedrun_clean_check.py:54` | git remote get-url fails | fixed (#4105): carries git stderr into the ERROR finding | compliant | done (#4105) |
 | `tools/speedrun_clean_check.py:65` | git worktree list fails | ERROR finding by contract; main (371-379) separates ERROR entries and exits 2 | compliant | none |
 | `tools/speedrun_clean_check.py:91` | git branch fails | ERROR finding, exit 2 via main | compliant | none |
 | `tools/speedrun_clean_check.py:103` | ls-remote fails | ERROR finding, exit 2 via main | compliant | none |
-| `tools/speedrun_clean_check.py:107` | malformed ls-remote line | skipped silently | loud, logged, alerts | Report it as an ERROR finding. |
+| `tools/speedrun_clean_check.py:107` | malformed ls-remote line | fixed (#4105): reported as an ERROR finding | compliant | done (#4105) |
 | `tools/speedrun_clean_check.py:121` | owner/repo undeterminable | ERROR finding, exit 2 via main | compliant | none |
 | `tools/speedrun_clean_check.py:130` | gh fails | ERROR finding, exit 2 via main | compliant | none |
 | `tools/speedrun_clean_check.py:134` | gh JSON bad | ERROR finding, exit 2 via main | compliant | none |
 | `tools/speedrun_clean_check.py:169` | git status fails | ERROR finding, exit 2 via main | compliant | none |
-| `tools/speedrun_clean_check.py:197` | fetch fails | returncode ignored; a stale origin ref is measured and may read CLEAN | loud, logged, stops, alerts | Check returncode and return an ERROR finding. |
-| `tools/speedrun_clean_check.py:200` | fetch fails | returncode ignored; stale origin/<base> or a fallback to local | loud, logged, stops, alerts | Check returncode and return an ERROR finding. |
-| `tools/speedrun_clean_check.py:206` | rev-parse fails for any reason | silently falls back to the local branch (the #2021 defect shape) | loud, logged, stops, alerts | Fall back only when origin truly lacks the ref, and raise on git errors. |
+| `tools/speedrun_clean_check.py:197` | fetch fails | fixed (#4105): checks returncode and returns an ERROR finding | compliant | done (#4105) |
+| `tools/speedrun_clean_check.py:200` | fetch fails | fixed (#4105): checks returncode and returns an ERROR finding | compliant | done (#4105) |
+| `tools/speedrun_clean_check.py:206` | rev-parse fails for any reason | fixed (#4105): falls back only when origin truly lacks ref, reports ERROR on git failures | compliant | done (#4105) |
 | `tools/speedrun_clean_check.py:248` | ls-tree fails | ERROR finding, exit 2 via main | compliant | none |
 | `tools/speedrun_clean_check.py:266` | rev-parse fails | "" by contract; the caller at 349 refuses with exit 2 | compliant | none |
-| `tools/speedrun_clean_check.py:283` | rev-list cannot measure divergence | None ("unknown"); the caller at 357 treats it as no divergence and proceeds | loud, logged, stops, alerts | Treat unknown as a refusal unless --base-branch was declared. |
-| `tools/speedrun_clean_check.py:339` | not a repo | stdout, return 2 | loud, alerts | stderr plus alert_operator. |
-| `tools/speedrun_clean_check.py:351` | no base ref | stdout, return 2 | loud, alerts | stderr plus alert_operator. |
-| `tools/speedrun_clean_check.py:359` | undeclared divergent base | stdout, return 2 | loud, alerts | stderr plus alert_operator. |
-| `tools/speedrun_clean_check.py:378` | a check could not run | ERROR findings on stdout, return 2, no alert | loud, alerts | stderr plus alert_operator. |
-| `tools/speedrun_clean_check.py:409` | unhandled exceptions | traceback, no alert | alerts | Entry-point handler that calls alert_operator. |
+| `tools/speedrun_clean_check.py:283` | rev-list cannot measure divergence | fixed (#4105): refuses with stderr ERROR, alert, and exit 2 unless --base-branch declared | compliant | done (#4105) |
+| `tools/speedrun_clean_check.py:339` | not a repo | fixed (#4105): writes ERROR to stderr and alerts operator before return 2 | compliant | done (#4105) |
+| `tools/speedrun_clean_check.py:351` | no base ref | fixed (#4105): writes ERROR to stderr and alerts operator before return 2 | compliant | done (#4105) |
+| `tools/speedrun_clean_check.py:359` | undeclared divergent base | fixed (#4105): writes ERROR to stderr and alerts operator before return 2 | compliant | done (#4105) |
+| `tools/speedrun_clean_check.py:378` | a check could not run | fixed (#4105): writes ERROR findings to stderr and alerts operator before return 2 | compliant | done (#4105) |
+| `tools/speedrun_clean_check.py:409` | unhandled exceptions | fixed (#4105): _cli_entry catches unhandled exceptions, writes stderr ERROR, alerts, exits 2 | compliant | done (#4105) |
 | `tools/speedrun_overlay.py:52` | filename suffix not numeric | skipped: such a file is not an attempt file, so this is not a failure | compliant | none |
 | `tools/speedrun_overlay.py:66` | splits file missing | returned as overlay text, exit 0 | loud, stops, alerts | FIXED (#4107): render() raises FileNotFoundError in non-watch mode and main() alerts and exits 1; test_66_missing_splits_raises_and_main_alerts_exit_1 in tests/unit/test_reporting_tools_loud_failure_4128.py |
 | `tools/speedrun_overlay.py:69` | splits unreadable | returned as overlay text, exit 0 | loud, stops, alerts | FIXED (#4107): render() raises OSError/ValueError in non-watch mode and main() alerts and exits 1; test_69_unreadable_splits_raises_and_main_alerts_exit_1 in tests/unit/test_reporting_tools_loud_failure_4128.py |

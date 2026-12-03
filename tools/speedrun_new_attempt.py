@@ -37,7 +37,8 @@ from pathlib import Path
 # The tool runs as a script from tools/, so the package root needs adding
 # before assemblyzero imports resolve (same pattern as speedrun_roll).
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from assemblyzero.speedrun.leavings import (  # noqa: E402
+from assemblyzero.core import alert
+from assemblyzero.speedrun.leavings import (
     classify_dirt,
     preserve_and_clear,
 )
@@ -49,16 +50,29 @@ def _run(cmd: list[str], cwd: Path | None = None) -> subprocess.CompletedProcess
     return subprocess.run(
         cmd, cwd=str(cwd) if cwd else None,
         capture_output=True, text=True, encoding="utf-8", errors="replace",
+        check=False,
     )
 
 
 def current_branch(repo_root: Path) -> str:
-    """Checked-out branch, or "" on detached HEAD / git failure."""
+    """Checked-out branch (including unborn), or "" on detached HEAD. Raises on git failure."""
+    sym = _run(["git", "symbolic-ref", "--short", "HEAD"], cwd=repo_root)
+    if sym.returncode == 0:
+        return sym.stdout.strip()
     result = _run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=repo_root)
-    if result.returncode != 0:
-        return ""
-    name = result.stdout.strip()
-    return "" if name == "HEAD" else name
+    if result.returncode == 0:
+        name = result.stdout.strip()
+        return "" if name == "HEAD" else name
+    cause = f"git rev-parse --abbrev-ref HEAD failed (rc={result.returncode}): {result.stderr.strip()}"
+    print(f"ERROR: {cause}", file=sys.stderr)
+    alert.alert_operator(
+        what=f"read checked-out branch in {repo_root}",
+        where="tools/speedrun_new_attempt.py current_branch",
+        cause=cause,
+        consequence="refusing to confuse git failure with detached HEAD",
+        repo=str(repo_root),
+    )
+    raise RuntimeError(cause)
 
 
 def default_branch(repo_root: Path) -> str:
@@ -82,7 +96,21 @@ def remote_branch_exists(repo_root: Path, name: str) -> bool:
         ["git", "ls-remote", "--heads", "origin", f"refs/heads/{name}"],
         cwd=repo_root,
     )
-    return result.returncode == 0 and bool(result.stdout.strip())
+    if result.returncode != 0:
+        cause = (
+            f"git ls-remote failed for {name} (rc={result.returncode}): "
+            f"{result.stderr.strip()}"
+        )
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"check whether origin has branch {name}",
+            where="tools/speedrun_new_attempt.py remote_branch_exists",
+            cause=cause,
+            consequence="refusing to treat ls-remote failure as branch absent",
+            repo=str(repo_root),
+        )
+        raise RuntimeError(cause)
+    return bool(result.stdout.strip())
 
 
 def local_branch_exists(repo_root: Path, name: str) -> bool:
@@ -90,7 +118,23 @@ def local_branch_exists(repo_root: Path, name: str) -> bool:
         ["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{name}"],
         cwd=repo_root,
     )
-    return result.returncode == 0
+    if result.returncode == 0:
+        return True
+    if result.returncode == 1:
+        return False
+    cause = (
+        f"git rev-parse --verify refs/heads/{name} failed (rc={result.returncode}): "
+        f"{result.stderr.strip()}"
+    )
+    print(f"ERROR: {cause}", file=sys.stderr)
+    alert.alert_operator(
+        what=f"check whether local branch {name} exists",
+        where="tools/speedrun_new_attempt.py local_branch_exists",
+        cause=cause,
+        consequence="refusing to treat git error as branch absent",
+        repo=str(repo_root),
+    )
+    raise RuntimeError(cause)
 
 
 def upstream_of(repo_root: Path, name: str) -> str:
@@ -146,16 +190,31 @@ def check_preconditions(repo_root: Path, new_name: str) -> list[str]:
         )
 
     worktrees = _run(["git", "worktree", "list", "--porcelain"], cwd=repo_root)
-    extra = [
-        line.split(" ", 1)[1]
-        for line in worktrees.stdout.splitlines()
-        if line.startswith("worktree ")
-    ][1:]
-    if extra:
-        problems.append(
-            f"{len(extra)} extra worktree(s) still registered: "
-            f"{', '.join(Path(p).name for p in extra)}"
+    if worktrees.returncode != 0:
+        wt_err = (
+            f"git worktree list failed (rc={worktrees.returncode}): "
+            f"{worktrees.stderr.strip()}"
         )
+        print(f"ERROR: {wt_err}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"list worktrees in {repo_root}",
+            where="tools/speedrun_new_attempt.py check_preconditions",
+            cause=wt_err,
+            consequence="precondition check failed rather than assuming zero extra worktrees",
+            repo=str(repo_root),
+        )
+        problems.append(wt_err)
+    else:
+        extra = [
+            line.split(" ", 1)[1]
+            for line in worktrees.stdout.splitlines()
+            if line.startswith("worktree ")
+        ][1:]
+        if extra:
+            problems.append(
+                f"{len(extra)} extra worktree(s) still registered: "
+                f"{', '.join(Path(p).name for p in extra)}"
+            )
 
     # A detached HEAD is NOT a blocker. There is simply no branch to graveyard,
     # so the rename step is skipped and the fresh attempt is cut from the
@@ -301,6 +360,18 @@ def main(argv: list[str] | None = None) -> int:
         print(f"BLOCKED: {repo_root.name} is not ready for a new attempt:")
         for p in problems:
             print(f"  - {p}")
+        cause = "; ".join(problems)
+        print(
+            f"ERROR: BLOCKED: {repo_root.name} failed preconditions: {cause}",
+            file=sys.stderr,
+        )
+        alert.alert_operator(
+            what=f"establish speedrun attempt branch '{new_name}' in {repo_root.name}",
+            where="tools/speedrun_new_attempt.py main",
+            cause=cause,
+            consequence="preconditions failed; exiting with code 1",
+            repo=str(repo_root),
+        )
         return 1
 
     old_name = current_branch(repo_root)
@@ -338,11 +409,25 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  $ {' '.join(cmd)}")
         result = _run(cmd, cwd=repo_root)
         if result.returncode != 0:
+            err_detail = (result.stderr or result.stdout).strip()
             print(f"FAILED: {' '.join(cmd)}")
-            print((result.stderr or result.stdout).strip())
+            print(err_detail)
+            try:
+                branch_now = current_branch(repo_root) or "detached"
+            except RuntimeError:
+                branch_now = "unknown"
             print(
                 "\nThe repo may be part-way through the change. "
-                f"Current branch: {current_branch(repo_root) or 'unknown'}"
+                f"Current branch: {branch_now}"
+            )
+            cause = f"git step failed (`{' '.join(cmd)}`, rc={result.returncode}): {err_detail}"
+            print(f"ERROR: {cause}", file=sys.stderr)
+            alert.alert_operator(
+                what=f"run git step for speedrun attempt '{new_name}' in {repo_root.name}",
+                where="tools/speedrun_new_attempt.py main",
+                cause=cause,
+                consequence=f"repo may be part-way through change (branch={branch_now}); exiting 2",
+                repo=str(repo_root),
             )
             return 2
 
@@ -360,6 +445,18 @@ def main(argv: list[str] | None = None) -> int:
         print(f"\nUNVERIFIED: '{new_name}' was created but is not usable:")
         for f in failures:
             print(f"  - {f}")
+        cause = "; ".join(failures)
+        print(
+            f"ERROR: UNVERIFIED: '{new_name}' failed postconditions: {cause}",
+            file=sys.stderr,
+        )
+        alert.alert_operator(
+            what=f"verify speedrun attempt branch '{new_name}' in {repo_root.name}",
+            where="tools/speedrun_new_attempt.py main",
+            cause=cause,
+            consequence="postconditions failed; exiting with code 2",
+            repo=str(repo_root),
+        )
         return 2
 
     print(f"\nVERIFIED: {repo_root.name} is on '{new_name}'.")
@@ -375,5 +472,24 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+def _cli_entry(argv: list[str] | None = None) -> int:
+    """Entry-point wrapper that alerts the operator on unhandled exceptions."""
+    try:
+        return main(argv)
+    except Exception as exc:  # noqa: BLE001
+        print(
+            f"ERROR: Unhandled exception in speedrun_new_attempt: "
+            f"{type(exc).__name__}: {exc}",
+            file=sys.stderr,
+        )
+        alert.alert_operator(
+            what="run speedrun_new_attempt CLI",
+            where="tools/speedrun_new_attempt.py _cli_entry",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence="attempt setup aborted with exit code 2",
+        )
+        return 2
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(_cli_entry())

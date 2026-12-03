@@ -29,9 +29,9 @@ def _healthy_box(*_args, **_kwargs):
 
     return BoxHealth(True, [], "")
 
-import speedrun_roll as sr  # noqa: E402
+import speedrun_roll as sr
 
-from assemblyzero.core.exit_codes import (  # noqa: E402
+from assemblyzero.core.exit_codes import (
     CONFLICT_EXIT_CODE,
     CONFLICT_MARKER,
     is_requirements_conflict,
@@ -39,9 +39,10 @@ from assemblyzero.core.exit_codes import (  # noqa: E402
 
 
 @pytest.fixture
-def repo(tmp_path):
+def repo(tmp_path, monkeypatch):
     r = tmp_path / "boostgauge"
     (r / ".git").mkdir(parents=True)
+    monkeypatch.setattr(sr.attempt, "current_branch", lambda _r: "main")
     return r
 
 

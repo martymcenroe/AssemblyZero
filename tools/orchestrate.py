@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 # #2040: installed before anything can spawn. A detached roll has no console to
 # inherit, so every child -- git, gh, poetry, pytest, claude -- would otherwise
 # open its own window on the operator's desktop.
-from assemblyzero.core.no_console import install as _install_no_console  # noqa: E402
+from assemblyzero.core.no_console import install as _install_no_console
 
 _install_no_console()
 
@@ -39,20 +39,20 @@ _install_no_console()
 # covers every invocation that bypasses the launcher, and orchestrate.py is a
 # documented CLI that halt banners hand the operator directly. What it does NOT
 # cover is default-encoding `open()`, which is the env var's half.
-from assemblyzero.core.utf8_console import install as _install_utf8_console  # noqa: E402
+from assemblyzero.core.utf8_console import install as _install_utf8_console
 
 _install_utf8_console()
 
-from assemblyzero.workflows.orchestrator.graph import (  # noqa: E402
+from assemblyzero.core import alert, provider_storm
+from assemblyzero.core.recovery_plan import (
+    build_resume_command,
+)
+from assemblyzero.workflows.orchestrator.graph import (
     ConcurrentOrchestrationError,
     OrchestrationResult,
     orchestrate,
 )
-from assemblyzero.core import provider_storm
-from assemblyzero.core.recovery_plan import (  # noqa: E402
-    build_resume_command,
-)
-from assemblyzero.workflows.orchestrator.state import (  # noqa: E402
+from assemblyzero.workflows.orchestrator.state import (
     STAGE_ORDER,
     OrchestrationState,
     StageResult,
@@ -229,7 +229,6 @@ Examples:
 
     # #3729 (ADR 0236): every failure alerts, so a run whose alert channel
     # cannot work refuses before its first stage. Mock and dry runs too.
-    from assemblyzero.core import alert
     alert.require_alert_channel("tools/orchestrate.py")
 
     # Build config overrides from CLI args
@@ -271,7 +270,17 @@ Examples:
 
         reason = merge_driver.check_configured()
         if reason:
-            print(f"[ORCHESTRATOR] merge driver not configured: {reason}")
+            msg = f"[ORCHESTRATOR] merge driver not configured: {reason}"
+            print(msg)
+            print(f"ERROR: {msg}", file=sys.stderr)
+            alert.alert_operator(
+                what=f"verify merge driver configuration for issue #{args.issue}",
+                where="tools/orchestrate.py main",
+                cause=reason,
+                consequence="orchestration refused before spending tokens (exit 2)",
+                repo=target_repo,
+                issue=args.issue,
+            )
             sys.exit(2)
 
     # #3566: the run's model profile: --models, then AZ_MODEL_PROFILE, then
@@ -282,7 +291,17 @@ Examples:
     try:
         model_profile = profile_from_args(args, target_repo)
     except ProfileError as exc:
-        print(f"[ORCHESTRATOR] model profile refused: {exc}")
+        msg = f"[ORCHESTRATOR] model profile refused: {exc}"
+        print(msg)
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"resolve model profile for issue #{args.issue}",
+            where="tools/orchestrate.py main",
+            cause=str(exc),
+            consequence="orchestration refused with invalid model profile (exit 2)",
+            repo=target_repo,
+            issue=args.issue,
+        )
         sys.exit(2)
     print(describe(model_profile))
     announce_profile(model_profile)
@@ -298,6 +317,7 @@ Examples:
 
         blocked = blocked_providers()
         if blocked:
+            summaries = "; ".join(status.wait_summary() for status in blocked)
             print("\n" + "=" * 58)
             # ASCII only: the Windows console renders an em-dash as a
             # replacement char, and this banner is read under pressure.
@@ -312,6 +332,18 @@ Examples:
                 "  --ignore-capacity to start anyway."
             )
             print("=" * 58 + "\n")
+            print(
+                f"ERROR: [ORCHESTRATOR] provider capacity exhausted: {summaries}",
+                file=sys.stderr,
+            )
+            alert.alert_operator(
+                what=f"start orchestration for issue #{args.issue}",
+                where="tools/orchestrate.py main",
+                cause=f"provider capacity exhausted: {summaries}",
+                consequence="orchestration refused before spending tokens (exit 2)",
+                repo=target_repo,
+                issue=args.issue,
+            )
             sys.exit(2)
 
     if args.dry_run:
@@ -365,19 +397,24 @@ Examples:
             # Find the failed stage
             for stage_name, stage_result in result["stage_results"].items():
                 if stage_result.get("status") in ("failed", "blocked"):
-                    print(format_error_message(
+                    banner = format_error_message(
                         stage_name, stage_result, args.issue, target_repo,
-                    ))
+                    )
+                    print(banner)
+                    print(banner, file=sys.stderr)
                     break
 
             if result["error_summary"]:
                 print(f"[ORCHESTRATOR] {result['error_summary']}")
+                print(f"ERROR: [ORCHESTRATOR] {result['error_summary']}", file=sys.stderr)
 
             # #2086: a provider storm exits with its own code so the launcher
             # can tell it from every other failure without parsing text, and
             # back off instead of redrawing into the same wall.
             if provider_storm.is_storm():
-                print(f"\n[ORCHESTRATOR] {provider_storm.storm_message()}")
+                storm_msg = f"[ORCHESTRATOR] {provider_storm.storm_message()}"
+                print(f"\n{storm_msg}")
+                print(f"ERROR: {storm_msg}", file=sys.stderr)
                 sys.exit(provider_storm.STORM_EXIT_CODE)
 
             # #2166: a requirements conflict is not a bad draw -- the ISSUE
@@ -385,7 +422,8 @@ Examples:
             # (never redraw it) and continue the batch. The code carries the
             # classification; the marker is our own structured prefix.
             from assemblyzero.core.exit_codes import (
-                CONFLICT_EXIT_CODE, is_requirements_conflict,
+                CONFLICT_EXIT_CODE,
+                is_requirements_conflict,
             )
             if is_requirements_conflict(result["error_summary"]):
                 sys.exit(CONFLICT_EXIT_CODE)
@@ -393,15 +431,48 @@ Examples:
             sys.exit(1)
 
     except ConcurrentOrchestrationError as exc:
-        print(f"\n[ORCHESTRATOR] ERROR: {exc}")
+        msg = f"[ORCHESTRATOR] ERROR: {exc}"
+        print(f"\n{msg}")
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"start orchestration for issue #{args.issue}",
+            where="tools/orchestrate.py main",
+            cause=f"ConcurrentOrchestrationError: {exc}",
+            consequence="duplicate orchestration refused with exit code 2",
+            repo=target_repo,
+            issue=args.issue,
+        )
         sys.exit(2)
     except ValueError as exc:
-        print(f"\n[ORCHESTRATOR] ERROR: {exc}")
+        msg = f"[ORCHESTRATOR] ERROR: {exc}"
+        print(f"\n{msg}")
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"run orchestration pipeline for issue #{args.issue}",
+            where="tools/orchestrate.py main",
+            cause=f"ValueError: {exc}",
+            consequence="orchestration failed with exit code 1",
+            repo=target_repo,
+            issue=args.issue,
+        )
         sys.exit(1)
     except KeyboardInterrupt:
         print("\n[ORCHESTRATOR] Interrupted by user. State has been saved.")
         print(f"[ORCHESTRATOR] Resume with: {_resume_line(args.issue, target_repo)}")
         sys.exit(130)
+    except Exception as exc:  # noqa: BLE001
+        msg = f"[ORCHESTRATOR] ERROR: unhandled {type(exc).__name__}: {exc}"
+        print(f"\n{msg}")
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"run orchestration pipeline for issue #{args.issue}",
+            where="tools/orchestrate.py main",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence="orchestration aborted with unhandled exception (exit 1)",
+            repo=target_repo,
+            issue=args.issue,
+        )
+        sys.exit(1)
 
 
 if __name__ == "__main__":

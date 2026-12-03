@@ -47,8 +47,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 # #2367: before anything prints. Repo and directory names are arbitrary text.
+from assemblyzero.core import alert
 from assemblyzero.core.projects_root import PROJECTS
-from assemblyzero.core.utf8_console import install as _install_utf8_console  # noqa: E402
+from assemblyzero.core.utf8_console import install as _install_utf8_console
 
 _install_utf8_console()
 
@@ -75,20 +76,47 @@ DRIVE_STAGING = (".tmp.driveupload", ".tmp.drivedownload")
 KNOWN_LAST_PASS = datetime(2026, 8, 2)
 
 
-def is_readonly(path: Path) -> bool | None:
+def is_readonly(path: Path) -> bool:
     try:
-        return bool(os.stat(path).st_file_attributes & READONLY)
-    except OSError:
-        return None
-    except AttributeError:  # not Windows
-        return None
+        st = os.stat(path)
+    except OSError as exc:
+        msg = f"failed to stat {path}: {exc}"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"read filesystem attributes for {path}",
+            where="tools/readonly_attribute_audit.py is_readonly",
+            cause=msg,
+            consequence="refusing to count unreadable path as unmarked",
+        )
+        raise
+    try:
+        attrs = st.st_file_attributes
+    except AttributeError as exc:
+        msg = f"st_file_attributes unavailable for {path} (not Windows)"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"read Windows file attributes for {path}",
+            where="tools/readonly_attribute_audit.py is_readonly",
+            cause=msg,
+            consequence="refusing to count unsupported platform path as unmarked",
+        )
+        raise AttributeError(msg) from exc
+    return bool(attrs & READONLY)
 
 
 def child_dirs(root: Path, limit: int | None = None) -> list[Path]:
     try:
         found = [p for p in sorted(root.iterdir()) if p.is_dir()]
-    except OSError:
-        return []
+    except OSError as exc:
+        msg = f"failed to list subdirectories of {root}: {exc}"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"list subdirectories under {root}",
+            where="tools/readonly_attribute_audit.py child_dirs",
+            cause=msg,
+            consequence="refusing to treat failed directory listing as 0/0",
+        )
+        raise OSError(msg) from exc
     return found[:limit] if limit else found
 
 
@@ -103,8 +131,16 @@ def newest_marked_and_oldest_unmarked(
     for p in paths:
         try:
             created = datetime.fromtimestamp(os.stat(p).st_ctime)
-        except OSError:
-            continue
+        except OSError as exc:
+            msg = f"failed to stat ctime for {p}: {exc}"
+            print(f"ERROR: {msg}", file=sys.stderr)
+            alert.alert_operator(
+                what=f"read creation timestamp for {p}",
+                where="tools/readonly_attribute_audit.py newest_marked_and_oldest_unmarked",
+                cause=msg,
+                consequence="refusing to skip unreadable directory from boundary check",
+            )
+            raise OSError(msg) from exc
         (marked if is_readonly(p) else unmarked).append((p, created))
     return (
         max(marked, key=lambda r: r[1]) if marked else None,
@@ -128,12 +164,25 @@ def main(argv: list[str] | None = None) -> int:
 
     root = Path(args.root)
     if not root.is_dir():
-        print(f"ERROR -- not a directory: {root}", file=sys.stderr)
+        msg = f"not a directory: {root}"
+        print(f"ERROR -- {msg}", file=sys.stderr)
         print("Nothing has been verified.", file=sys.stderr)
+        alert.alert_operator(
+            what="validate root directory for ReadOnly attribute audit",
+            where="tools/readonly_attribute_audit.py main",
+            cause=msg,
+            consequence="ReadOnly attribute audit aborted with exit code 2",
+        )
         return EXIT_ERROR
     if not hasattr(os.stat(root), "st_file_attributes"):
-        print("ERROR -- no Windows file attributes here; this audit is Windows-only.",
-              file=sys.stderr)
+        msg = "no Windows file attributes here; this audit is Windows-only."
+        print(f"ERROR -- {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what="verify Windows file-attribute support for ReadOnly audit",
+            where="tools/readonly_attribute_audit.py main",
+            cause=msg,
+            consequence="ReadOnly attribute audit aborted with exit code 2",
+        )
         return EXIT_ERROR
 
     rule = "=" * 70
@@ -155,7 +204,7 @@ def main(argv: list[str] | None = None) -> int:
         baseline_marked += m
         baseline_total += t
         if t:
-            print(f"  {str(base):<26} {m}/{t}")
+            print(f"  {base!s:<26} {m}/{t}")
     baseline_share = (
         (baseline_marked / baseline_total * 100) if baseline_total else 0.0
     )
@@ -167,11 +216,18 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print("VERDICT: no excess over baseline -- nothing is singling this tree out.")
 
-    files = []
     try:
         files = [p for p in root.iterdir() if p.is_file()]
-    except OSError:
-        pass
+    except OSError as exc:
+        msg = f"failed to list files under {root}: {exc}"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"list files under {root} for ReadOnly audit",
+            where="tools/readonly_attribute_audit.py main",
+            cause=msg,
+            consequence="refusing to skip file-level ReadOnly measurement",
+        )
+        raise OSError(msg) from exc
     if files:
         fm, ft = ratio(files)
         print()
@@ -193,8 +249,16 @@ def main(argv: list[str] | None = None) -> int:
         try:
             idle_since = datetime.fromtimestamp(os.stat(staging).st_mtime)
             print(f"  {name:<22} present, last active {idle_since:%Y-%m-%d %H:%M:%S}")
-        except OSError:
-            print(f"  {name:<22} present, mtime unreadable")
+        except OSError as exc:
+            msg = f"failed to read mtime for staging directory {staging}: {exc}"
+            print(f"ERROR: {msg}", file=sys.stderr)
+            alert.alert_operator(
+                what=f"read mtime for staging directory {staging}",
+                where="tools/readonly_attribute_audit.py main",
+                cause=msg,
+                consequence="refusing to ignore unreadable staging directory mtime",
+            )
+            raise OSError(msg) from exc
     if drive_seen:
         print("  Drive backs up this folder. It is the setter #2277 identified.")
 
@@ -209,11 +273,23 @@ def main(argv: list[str] | None = None) -> int:
     spreading = bool(newest_marked and newest_marked[1] > KNOWN_LAST_PASS)
     print()
     if spreading:
+        msg = (
+            f"SPREADING: directory {newest_marked[0].name} created at "
+            f"{newest_marked[1]:%Y-%m-%d %H:%M:%S} after {KNOWN_LAST_PASS:%Y-%m-%d} "
+            f"is marked ReadOnly"
+        )
         print(rule)
         print("SPREADING: a directory created after the recorded last pass is")
         print(f"marked. Something walked this tree after {KNOWN_LAST_PASS:%Y-%m-%d}.")
         print("Check whether Drive backup was re-enabled for this folder.")
         print(rule)
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what="verify ReadOnly attribute marking is not spreading",
+            where="tools/readonly_attribute_audit.py main",
+            cause=msg,
+            consequence="ReadOnly marking is spreading; exiting with code 1",
+        )
     else:
         print("Stable: nothing created since the recorded last pass is marked.")
 
@@ -226,5 +302,24 @@ def main(argv: list[str] | None = None) -> int:
     return EXIT_SPREADING if spreading else EXIT_OK
 
 
+def _cli_entry(argv: list[str] | None = None) -> int:
+    """Entry-point wrapper that alerts the operator on unhandled exceptions."""
+    try:
+        return main(argv)
+    except Exception as exc:  # noqa: BLE001
+        print(
+            f"ERROR: Unhandled exception in readonly_attribute_audit: "
+            f"{type(exc).__name__}: {exc}",
+            file=sys.stderr,
+        )
+        alert.alert_operator(
+            what="run ReadOnly attribute audit CLI",
+            where="tools/readonly_attribute_audit.py _cli_entry",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence="ReadOnly attribute audit aborted with exit code 2",
+        )
+        return EXIT_ERROR
+
+
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(_cli_entry())

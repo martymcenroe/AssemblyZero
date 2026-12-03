@@ -172,9 +172,25 @@ class TestEveryEntryPointRefuses:
         from tests.conftest import child_env_with_alert_channel
 
         root = Path(__file__).resolve().parents[2]
+        stub_dir = tmp_path / "_alert_stub"
+        stub_dir.mkdir()
+        (stub_dir / "sitecustomize.py").write_text(
+            "import subprocess\n"
+            "from assemblyzero.core import alert\n"
+            "class _FakeSES:\n"
+            "    def send_email(self, **_kw): return {'MessageId': 'stub'}\n"
+            "alert._ses_client = lambda: _FakeSES()\n"
+            "alert._toast_runner = lambda: (lambda *_a, **_k: subprocess.CompletedProcess([], 0, '', ''))\n",
+            encoding="utf-8",
+        )
         env = child_env_with_alert_channel(
             {k: v for k, v in os.environ.items() if k != "AZ_MERGE_DRIVER"}
         )
+        existing_pp = env.get("PYTHONPATH", "")
+        pp_parts = [str(stub_dir), str(root)]
+        if existing_pp:
+            pp_parts.append(existing_pp)
+        env["PYTHONPATH"] = os.pathsep.join(pp_parts)
         env["HOME"] = str(tmp_path)
         env["USERPROFILE"] = str(tmp_path)
         proc = subprocess.run(
@@ -183,6 +199,7 @@ class TestEveryEntryPointRefuses:
             cwd=str(root), env=env, capture_output=True, text=True, timeout=120, check=False,
         )
 
+        assert proc.returncode == 2, proc.stdout + proc.stderr
         assert "ERROR [preflight]" not in proc.stderr, proc.stderr
         assert "merge driver not configured" in proc.stdout, proc.stdout + proc.stderr
 
