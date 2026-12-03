@@ -3,7 +3,6 @@
 import textwrap
 from datetime import datetime
 
-
 from tools.audit_schedule_check import (
     check_audit_schedule,
     detect_audit_index,
@@ -11,7 +10,6 @@ from tools.audit_schedule_check import (
     parse_frequency_matrix,
     to_project_number,
 )
-
 
 # --- detect_audit_index ---
 
@@ -54,7 +52,7 @@ def test_detect_index_no_index_file(tmp_path):
     audits.mkdir()
     (audits / "0809-some-audit.md").write_text("not an index")
 
-    path, base, pad = detect_audit_index(tmp_path)
+    path, _base, _pad = detect_audit_index(tmp_path)
     assert path is None
 
 
@@ -223,12 +221,12 @@ def test_check_block(tmp_path):
 
 
 def test_check_no_audit_record(tmp_path):
-    """New audit with no record gets a warning, not a block."""
+    """Audit file with no parseable date blocks loudly (#4659)."""
     audit_file = tmp_path / "0809-audit.md"
     audit_file.write_text("# New Audit\n\nNo record yet.\n")
     result = check_audit_schedule("0809", "quarterly", audit_file, datetime(2026, 2, 20))
-    assert result["status"] == "warn"
-    assert "new audit" in result["reason"]
+    assert result["status"] == "block"
+    assert "no parseable audit date" in result["reason"]
 
 
 def test_check_unreadable_file(tmp_path):

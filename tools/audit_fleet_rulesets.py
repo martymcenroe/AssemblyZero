@@ -52,6 +52,12 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from assemblyzero.core import alert
+
 GITHUB_USER = "martymcenroe"
 HTTP_TIMEOUT_S = 30
 DEFAULT_OUTPUT = Path("audit_fleet_rulesets_results.tsv")
@@ -119,7 +125,7 @@ class RepoVerdict:
 
     def tsv_row(self) -> str:
         if self.error:
-            return "\t".join([self.name, "", "ERROR", "", "", "", "", "", "", self.error])
+            return f"{self.name}\t\tERROR\t\t\t\t\t\t\t{self.error}"
 
         main_subset = self.main_target_rulesets
         rule_types: set[str] = set()
@@ -145,18 +151,11 @@ class RepoVerdict:
         ])
 
 
-TSV_HEADER = "\t".join([
-    "repo",
-    "default_branch",
-    "blocks_direct_push_to_default",
-    "admin_bypass_present",
-    "ruleset_count",
-    "ruleset_ids",
-    "default_branch_target_ruleset_ids",
-    "default_branch_rule_types",
-    "default_branch_bypass_actor_count",
-    "error",
-])
+TSV_HEADER = (
+    "repo\tdefault_branch\tblocks_direct_push_to_default\tadmin_bypass_present\t"
+    "ruleset_count\truleset_ids\tdefault_branch_target_ruleset_ids\t"
+    "default_branch_rule_types\tdefault_branch_bypass_actor_count\terror"
+)
 
 
 def run_gh(args: list[str]) -> tuple[int, str, str]:
@@ -184,7 +183,15 @@ def list_user_repos() -> list[dict]:
         "--json", "name,defaultBranchRef,isArchived,isFork",
     ])
     if rc != 0:
-        sys.exit(f"gh repo list failed: {stderr.strip()[:300]}")
+        cause = f"gh repo list failed: {stderr.strip()[:300]}"
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="fleet rulesets audit failed listing repos",
+            where="tools/audit_fleet_rulesets.py:list_user_repos",
+            cause=cause,
+            consequence="audit aborted with exit 1",
+        )
+        sys.exit(1)
     return json.loads(stdout or "[]")
 
 
@@ -197,18 +204,26 @@ def list_ruleset_summaries(repo: str) -> tuple[list[dict], str | None]:
         "--header", "Accept: application/vnd.github+json",
     ])
     if rc != 0:
-        # 404 from this endpoint typically means "no rulesets" rather than
-        # repo not found, but gh CLI surfaces both as exit 1. Distinguish
-        # by stderr content.
+        # 404 from this endpoint can mean "no rulesets" OR repo missing / token
+        # lacks access; confirm the repo exists before treating 404 as empty (#4654).
         if "Not Found" in stderr or "404" in stderr:
-            return [], None
+            check_rc, _check_out, check_err = run_gh([
+                "api", f"repos/{GITHUB_USER}/{repo}",
+                "--header", "Accept: application/vnd.github+json",
+            ])
+            if check_rc == 0:
+                return [], None
+            return [], (
+                f"gh rulesets list returned 404 and repo check failed: "
+                f"{check_err.strip()[:200]}"
+            )
         return [], f"gh rulesets list: {stderr.strip()[:200]}"
     try:
         data = json.loads(stdout or "[]")
     except json.JSONDecodeError as e:
         return [], f"parse rulesets: {e}"
     if not isinstance(data, list):
-        return [], None
+        return [], f"unexpected rulesets payload type: {type(data).__name__}"
     return data, None
 
 
@@ -270,19 +285,25 @@ def audit_one(repo_obj: dict) -> RepoVerdict:
     summaries, err = list_ruleset_summaries(name)
     if err:
         v.error = err
+        print(f"ERROR: {name}: {err}", file=sys.stderr)
         return v
 
     v.ruleset_count = len(summaries)
     for summary in summaries:
         rs_id = summary.get("id")
         if rs_id is None:
-            continue
+            v.error = f"ruleset summary missing id: {summary!r}"
+            print(f"ERROR: {name}: {v.error}", file=sys.stderr)
+            return v
         detail, det_err = get_ruleset_detail(name, int(rs_id))
         if det_err:
             v.error = det_err
+            print(f"ERROR: {name}: {det_err}", file=sys.stderr)
             return v
         if detail is None:
-            continue
+            v.error = f"ruleset detail {rs_id} returned empty payload"
+            print(f"ERROR: {name}: {v.error}", file=sys.stderr)
+            return v
         v.rulesets.append(summarize_ruleset(detail, default))
     return v
 
@@ -297,63 +318,87 @@ def main(argv: list[str] | None = None) -> int:
                         help="Comma-separated repo names; overrides full discovery")
     args = parser.parse_args(argv)
 
-    print("Listing repos via gh CLI (read-only)...")
-    all_repos = list_user_repos()
+    try:
+        print("Listing repos via gh CLI (read-only)...")
+        all_repos = list_user_repos()
 
-    if args.repos:
-        wanted = {r.strip() for r in args.repos.split(",") if r.strip()}
-        repos = [r for r in all_repos if r["name"] in wanted]
-    else:
-        repos = [r for r in all_repos if not r.get("isArchived") and not r.get("isFork")]
-        if args.limit:
-            repos = repos[: args.limit]
-
-    print(f"Auditing {len(repos)} repos for repository rulesets...\n")
-
-    verdicts: list[RepoVerdict] = []
-    for i, repo_obj in enumerate(repos, 1):
-        v = audit_one(repo_obj)
-        verdicts.append(v)
-        if v.error:
-            tag = f"ERROR ({v.error[:80]})"
+        if args.repos:
+            wanted = {r.strip() for r in args.repos.split(",") if r.strip()}
+            repos = [r for r in all_repos if r["name"] in wanted]
         else:
-            tag = (
-                f"{v.ruleset_count} ruleset(s), "
-                f"blocks_direct_push={'yes' if v.blocks_direct_push else 'no'}"
+            repos = [r for r in all_repos if not r.get("isArchived") and not r.get("isFork")]
+            if args.limit:
+                repos = repos[: args.limit]
+
+        print(f"Auditing {len(repos)} repos for repository rulesets...\n")
+
+        verdicts: list[RepoVerdict] = []
+        for i, repo_obj in enumerate(repos, 1):
+            v = audit_one(repo_obj)
+            verdicts.append(v)
+            if v.error:
+                tag = f"ERROR ({v.error[:80]})"
+            else:
+                tag = (
+                    f"{v.ruleset_count} ruleset(s), "
+                    f"blocks_direct_push={'yes' if v.blocks_direct_push else 'no'}"
+                )
+            print(f"  [{i}/{len(repos)}] {v.name}: {tag}")
+
+        args.output.write_text(
+            TSV_HEADER + "\n" + "\n".join(v.tsv_row() for v in verdicts) + "\n",
+            encoding="utf-8",
+        )
+        print(f"\nTSV written: {args.output.resolve()}")
+
+        errored = [v for v in verdicts if v.error]
+        blocking = [v for v in verdicts if not v.error and v.blocks_direct_push]
+        no_admin_bypass = [
+            v for v in blocking
+            if not v.can_admin_bypass
+        ]
+
+        print("\n" + "=" * 60)
+        print("SUMMARY")
+        print("=" * 60)
+        print(f"  Total audited: {len(verdicts)}")
+        print(f"  With any ruleset: {sum(1 for v in verdicts if not v.error and v.ruleset_count > 0)}")
+        print(f"  Blocks direct push to default branch: {len(blocking)}")
+        print(f"    of those, no admin bypass: {len(no_admin_bypass)}")
+        print(f"  Errored: {len(errored)}")
+
+        if no_admin_bypass:
+            print("\nREPOS THAT WILL REQUIRE BOOTSTRAP for any direct-PUT deploy:")
+            for v in no_admin_bypass:
+                rule_summary = ",".join(sorted({
+                    t for rs in v.main_target_rulesets for t in rs.rule_types
+                }))
+                print(f"  - {v.name}: rules={rule_summary or '(none)'}")
+        else:
+            print("\nNo repos require ruleset bootstrap.")
+
+        if errored:
+            cause = "; ".join(f"{v.name}: {v.error}" for v in errored[:10])
+            print(f"ERROR: {len(errored)} repo(s) errored during ruleset audit: {cause}", file=sys.stderr)
+            alert.alert_operator(
+                what="fleet rulesets audit had repo errors",
+                where="tools/audit_fleet_rulesets.py:main",
+                cause=cause,
+                consequence="audit exited 1",
             )
-        print(f"  [{i}/{len(repos)}] {v.name}: {tag}")
+            return 1
 
-    args.output.write_text(
-        TSV_HEADER + "\n" + "\n".join(v.tsv_row() for v in verdicts) + "\n",
-        encoding="utf-8",
-    )
-    print(f"\nTSV written: {args.output.resolve()}")
-
-    blocking = [v for v in verdicts if not v.error and v.blocks_direct_push]
-    no_admin_bypass = [
-        v for v in blocking
-        if not v.can_admin_bypass
-    ]
-
-    print("\n" + "=" * 60)
-    print("SUMMARY")
-    print("=" * 60)
-    print(f"  Total audited: {len(verdicts)}")
-    print(f"  With any ruleset: {sum(1 for v in verdicts if not v.error and v.ruleset_count > 0)}")
-    print(f"  Blocks direct push to default branch: {len(blocking)}")
-    print(f"    of those, no admin bypass: {len(no_admin_bypass)}")
-
-    if no_admin_bypass:
-        print("\nREPOS THAT WILL REQUIRE BOOTSTRAP for any direct-PUT deploy:")
-        for v in no_admin_bypass:
-            rule_summary = ",".join(sorted({
-                t for rs in v.main_target_rulesets for t in rs.rule_types
-            }))
-            print(f"  - {v.name}: rules={rule_summary or '(none)'}")
-    else:
-        print("\nNo repos require ruleset bootstrap.")
-
-    return 0
+        return 0
+    except Exception as exc:  # noqa: BLE001
+        cause = f"{type(exc).__name__}: {exc}"
+        print(f"ERROR: fleet rulesets audit failed: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="fleet rulesets audit failed",
+            where="tools/audit_fleet_rulesets.py:main",
+            cause=cause,
+            consequence="audit aborted with exit 1",
+        )
+        return 1
 
 
 if __name__ == "__main__":

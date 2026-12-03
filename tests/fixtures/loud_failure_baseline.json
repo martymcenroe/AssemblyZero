@@ -1,5 +1,5 @@
 {
-  "count": 109,
+  "count": 107,
   "entries": {
     "assemblyzero/metrics/collector.py::count_gemini_verdicts::swallowed_handler::1": {
       "detail": "except Exception neither raises nor calls alert_operator",
@@ -372,18 +372,6 @@
       "issue": 3581,
       "kind": "swallowed_handler",
       "line": 534
-    },
-    "tools/audit_fully_landed.py::<module>::swallowed_handler::1": {
-      "detail": "bare except neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 76
-    },
-    "tools/audit_schedule_check.py::check_audit_schedule::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 202
     },
     "tools/backfill_telemetry.py::main::swallowed_handler::1": {
       "detail": "except Exception neither raises nor calls alert_operator",

@@ -19,6 +19,12 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from assemblyzero.core import alert
+
 # Thresholds in days
 THRESHOLDS = {
     "quarterly": {"block": 90, "warn": 67},  # 75% of 90
@@ -136,7 +142,7 @@ def to_project_number(base_num: str, index_base: int, pad_len: int) -> str:
     return str(index_base + offset).zfill(pad_len)
 
 
-def get_latest_audit_date(content: str) -> datetime | None:
+def get_latest_audit_date(content: str, *, source_name: str = "<string>") -> datetime | None:
     """
     Extract the most recent audit date from the audit record table.
 
@@ -176,8 +182,10 @@ def get_latest_audit_date(content: str) -> datetime | None:
             try:
                 date = datetime.strptime(cells[0], "%Y-%m-%d")
                 dates.append(date)
-            except ValueError:
-                continue
+            except ValueError as exc:
+                raise ValueError(
+                    f"unparseable audit date {cells[0]!r} in {source_name} row: {line.strip()}"
+                ) from exc
 
     return max(dates) if dates else None
 
@@ -199,16 +207,33 @@ def check_audit_schedule(
     """
     try:
         content = file_path.read_text(encoding="utf-8")
-    except Exception:
-        return {"status": "block", "reason": "cannot read file"}
+    except OSError as exc:
+        reason = f"cannot read file {file_path}: {type(exc).__name__}: {exc}"
+        print(f"ERROR: {reason}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"audit schedule file unreadable ({project_num})",
+            where="tools/audit_schedule_check.py:check_audit_schedule",
+            cause=reason,
+            consequence="audit marked blocked",
+        )
+        return {"status": "block", "reason": reason, "alerted": True}
 
-    last_audit = get_latest_audit_date(content)
+    last_audit = get_latest_audit_date(content, source_name=str(file_path))
     if not last_audit:
+        reason = f"no parseable audit date in {file_path}"
+        print(f"ERROR: {reason}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"audit file has no parseable audit date ({project_num})",
+            where="tools/audit_schedule_check.py:check_audit_schedule",
+            cause=reason,
+            consequence="audit marked blocked",
+        )
         return {
-            "status": "warn",
-            "reason": "new audit - needs initial execution",
+            "status": "block",
+            "reason": reason,
             "frequency": frequency,
             "days_since": None,
+            "alerted": True,
         }
 
     days_since = (today - last_audit).days
@@ -243,118 +268,161 @@ def main() -> int:
     """Run audit schedule compliance check."""
     print("=== Audit Schedule Compliance Check ===")
 
-    docs_dir = Path("docs")
-    if not docs_dir.exists():
-        print("  No docs/ directory found, skipping...")
-        return 0
+    try:
+        docs_dir = Path("docs")
+        if not docs_dir.exists():
+            cause = f"docs/ directory missing in {Path.cwd()}"
+            print(f"ERROR: {cause}", file=sys.stderr)
+            alert.alert_operator(
+                what="audit schedule check missing docs/ directory",
+                where="tools/audit_schedule_check.py:main",
+                cause=cause,
+                consequence="schedule check failed with exit 1",
+            )
+            return 1
 
-    # Auto-detect project numbering
-    index_path, index_base, pad_len = detect_audit_index(docs_dir)
-    if not index_path or index_base is None or pad_len is None:
-        print("  No audit index file found, skipping...")
-        return 0
+        # Auto-detect project numbering
+        index_path, index_base, pad_len = detect_audit_index(docs_dir)
+        if not index_path or index_base is None or pad_len is None:
+            cause = f"audit index file missing or misnamed under {docs_dir / 'audits'}"
+            print(f"ERROR: {cause}", file=sys.stderr)
+            alert.alert_operator(
+                what="audit schedule check missing audit index",
+                where="tools/audit_schedule_check.py:main",
+                cause=cause,
+                consequence="schedule check failed with exit 1",
+            )
+            return 1
 
-    print(f"  Index: {index_path.name} (base: {index_base})")
+        print(f"  Index: {index_path.name} (base: {index_base})")
 
-    # Parse frequency mapping from the index
-    content = index_path.read_text(encoding="utf-8")
-    freq_map = parse_frequency_matrix(content)
+        # Parse frequency mapping from the index
+        content = index_path.read_text(encoding="utf-8")
+        freq_map = parse_frequency_matrix(content)
 
-    if not freq_map:
-        print("  No frequency matrix found in index (Section 5.1), skipping...")
-        return 0
+        if not freq_map:
+            cause = f"frequency matrix missing or unparseable in {index_path}"
+            print(f"ERROR: {cause}", file=sys.stderr)
+            alert.alert_operator(
+                what="audit schedule check missing frequency matrix",
+                where="tools/audit_schedule_check.py:main",
+                cause=cause,
+                consequence="schedule check failed with exit 1",
+            )
+            return 1
 
-    print(f"  Scheduled audits: {len(freq_map)}")
+        print(f"  Scheduled audits: {len(freq_map)}")
 
-    today = datetime.now()
-    blocks = []
-    warns = []
-    oks = []
+        today = datetime.now()
+        blocks = []
+        warns = []
+        oks = []
 
-    audits_dir = docs_dir / "audits"
+        audits_dir = docs_dir / "audits"
 
-    for base_num, frequency in sorted(freq_map.items()):
-        project_num = to_project_number(base_num, index_base, pad_len)
+        for base_num, frequency in sorted(freq_map.items()):
+            project_num = to_project_number(base_num, index_base, pad_len)
 
-        # Find the audit file
-        pattern = f"{project_num}-audit-*.md"
-        matches = list(audits_dir.glob(pattern))
+            # Find the audit file
+            pattern = f"{project_num}-audit-*.md"
+            matches = list(audits_dir.glob(pattern))
 
-        if not matches:
-            # Try alternate patterns (e.g., horizon scanning, meta-audit)
-            alt_pattern = f"{project_num}-*.md"
-            matches = list(audits_dir.glob(alt_pattern))
+            if not matches:
+                # Try alternate patterns (e.g., horizon scanning, meta-audit)
+                alt_pattern = f"{project_num}-*.md"
+                matches = list(audits_dir.glob(alt_pattern))
 
-        if not matches:
-            blocks.append({
-                "audit": project_num,
-                "base": base_num,
-                "status": "block",
-                "reason": f"audit file not found (pattern: {pattern})",
-            })
-            continue
+            if not matches:
+                reason = f"audit file not found (pattern: {pattern})"
+                print(f"ERROR: {project_num}: {reason}", file=sys.stderr)
+                blocks.append({
+                    "audit": project_num,
+                    "base": base_num,
+                    "status": "block",
+                    "reason": reason,
+                })
+                continue
 
-        file_path = matches[0]
-        result = check_audit_schedule(project_num, frequency, file_path, today)
-        result["audit"] = project_num
-        result["base"] = base_num
-        result["file"] = file_path.name
+            file_path = matches[0]
+            result = check_audit_schedule(project_num, frequency, file_path, today)
+            result["audit"] = project_num
+            result["base"] = base_num
+            result["file"] = file_path.name
 
-        if result["status"] == "block":
-            blocks.append(result)
-        elif result["status"] == "warn":
-            warns.append(result)
-        elif result["status"] == "ok":
-            oks.append(result)
+            if result["status"] == "block":
+                blocks.append(result)
+            elif result["status"] == "warn":
+                warns.append(result)
+            elif result["status"] == "ok":
+                oks.append(result)
 
-    # Print results
-    print(f"\n  Today: {today.strftime('%Y-%m-%d')}")
-    print(f"  Checked: {len(freq_map)} scheduled audits\n")
+        # Print results
+        print(f"\n  Today: {today.strftime('%Y-%m-%d')}")
+        print(f"  Checked: {len(freq_map)} scheduled audits\n")
 
-    if oks:
-        print("  OK:")
-        for item in oks:
-            print(f"    {item['audit']} ({item['frequency']}): "
-                  f"last run {item['last_audit']} ({item['days_since']}d ago)")
-
-    if warns:
-        print("\n  WARNING (approaching deadline or needs attention):")
-        for item in warns:
-            if item.get("days_since") is not None:
-                days_left = item["threshold"] - item["days_since"]
+        if oks:
+            print("  OK:")
+            for item in oks:
                 print(f"    {item['audit']} ({item['frequency']}): "
-                      f"last run {item['last_audit']} ({item['days_since']}d ago) - "
-                      f"{days_left}d until overdue")
-            else:
-                print(f"    {item['audit']} ({item['frequency']}): "
-                      f"{item.get('reason', 'needs attention')}")
+                      f"last run {item['last_audit']} ({item['days_since']}d ago)")
 
-    if blocks:
-        print("\n  BLOCKED (overdue):")
-        for item in blocks:
-            days_since_val = item.get("days_since")
-            threshold_val = item.get("threshold")
-            if isinstance(days_since_val, int) and isinstance(threshold_val, int):
-                overdue = days_since_val - threshold_val
-                print(f"    {item['audit']} ({item['frequency']}): "
-                      f"last run {item['last_audit']} ({days_since_val}d ago) - "
-                      f"{overdue}d OVERDUE")
-            else:
-                print(f"    {item['audit']}: {item.get('reason', 'unknown error')}")
+        if warns:
+            print("\n  WARNING (approaching deadline or needs attention):")
+            for item in warns:
+                if item.get("days_since") is not None:
+                    days_left = item["threshold"] - item["days_since"]
+                    print(f"    {item['audit']} ({item['frequency']}): "
+                          f"last run {item['last_audit']} ({item['days_since']}d ago) - "
+                          f"{days_left}d until overdue")
+                else:
+                    print(f"    {item['audit']} ({item['frequency']}): "
+                          f"{item.get('reason', 'needs attention')}")
 
-    print()
+        if blocks:
+            print("\n  BLOCKED (overdue or missing):", file=sys.stderr)
+            for item in blocks:
+                days_since_val = item.get("days_since")
+                threshold_val = item.get("threshold")
+                if isinstance(days_since_val, int) and isinstance(threshold_val, int):
+                    overdue = days_since_val - threshold_val
+                    print(f"    {item['audit']} ({item['frequency']}): "
+                          f"last run {item['last_audit']} ({days_since_val}d ago) - "
+                          f"{overdue}d OVERDUE", file=sys.stderr)
+                else:
+                    print(f"    {item['audit']}: {item.get('reason', 'unknown error')}", file=sys.stderr)
 
-    if blocks:
-        print(f"FAILED: {len(blocks)} audit(s) overdue. Run these audits before merging.")
-        print("See audit index Section 5 for audit schedule requirements.")
+        print()
+
+        if blocks:
+            summary = f"{len(blocks)} audit(s) blocked/overdue"
+            print(f"ERROR: FAILED: {summary}. Run these audits before merging.", file=sys.stderr)
+            print("See audit index Section 5 for audit schedule requirements.", file=sys.stderr)
+            unalerted = [b for b in blocks if not b.get("alerted")]
+            if unalerted:
+                alert.alert_operator(
+                    what="audit schedule check failed",
+                    where="tools/audit_schedule_check.py:main",
+                    cause=", ".join(f"{b['audit']}: {b.get('reason', 'overdue')}" for b in unalerted),
+                    consequence="schedule check exited 1",
+                )
+            return 1
+
+        if warns:
+            print(f"PASSED with {len(warns)} warning(s). Consider running these audits soon.")
+        else:
+            print("=== AUDIT SCHEDULE CHECK PASSED ===")
+
+        return 0
+    except Exception as exc:  # noqa: BLE001
+        cause = f"{type(exc).__name__}: {exc}"
+        print(f"ERROR: audit schedule check failed: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="audit schedule check failed",
+            where="tools/audit_schedule_check.py:main",
+            cause=cause,
+            consequence="schedule check aborted with exit 1",
+        )
         return 1
-
-    if warns:
-        print(f"PASSED with {len(warns)} warning(s). Consider running these audits soon.")
-    else:
-        print("=== AUDIT SCHEDULE CHECK PASSED ===")
-
-    return 0
 
 
 if __name__ == "__main__":

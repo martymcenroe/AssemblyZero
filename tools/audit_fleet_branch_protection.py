@@ -53,6 +53,7 @@ Issue: #1124 | Related: ADR-0216 (in-process classic PAT)
 from __future__ import annotations
 
 import argparse
+import json
 import subprocess
 import sys
 from dataclasses import dataclass, field
@@ -60,8 +61,13 @@ from pathlib import Path
 
 import requests
 
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _pat_session import classic_pat_session  # noqa: E402
+from _pat_session import classic_pat_session
+
+from assemblyzero.core import alert
 
 GITHUB_USER = "martymcenroe"
 GH_API = "https://api.github.com"
@@ -106,11 +112,11 @@ class RepoVerdict:
         return "\t".join(cols)
 
 
-TSV_HEADER = "\t".join([
-    "repo", "classification", "default_branch", "protected_flag",
-    "required_reviews", "has_status_checks", "enforce_admins",
-    "allow_force_pushes", "ruleset_count", "failed_bars", "error",
-])
+TSV_HEADER = (
+    "repo\tclassification\tdefault_branch\tprotected_flag\trequired_reviews\t"
+    "has_status_checks\tenforce_admins\tallow_force_pushes\truleset_count\t"
+    "failed_bars\terror"
+)
 
 
 def list_repos() -> list[dict]:
@@ -127,14 +133,25 @@ def list_repos() -> list[dict]:
         check=False, timeout=60,
     )
     if result.returncode != 0:
-        sys.exit(f"gh repo list failed: {result.stderr.strip()[:300]}")
-    import json
-    data = json.loads(result.stdout or "[]")
+        cause = f"gh repo list failed: {result.stderr.strip()[:300]}"
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="branch-protection audit failed listing repos",
+            where="tools/audit_fleet_branch_protection.py:list_repos",
+            cause=cause,
+            consequence="audit aborted with exit 1",
+        )
+        sys.exit(1)
+    if not result.stdout.strip():
+        raise RuntimeError("gh repo list returned empty output")
+    data = json.loads(result.stdout)
+    if not data:
+        raise RuntimeError("gh repo list returned zero repositories")
     return data
 
 
 def _get(url: str, pat: str) -> tuple[int, dict | None]:
-    """GET helper. Returns (status_code, json_or_none). Never raises."""
+    """GET helper. Logs network errors loudly and raises on undecodable JSON (#4653)."""
     headers = {
         "Authorization": f"token {pat}",
         "Accept": "application/vnd.github+json",
@@ -143,11 +160,15 @@ def _get(url: str, pat: str) -> tuple[int, dict | None]:
     try:
         r = requests.get(url, headers=headers, timeout=HTTP_TIMEOUT_S)
     except requests.RequestException as e:
+        print(f"ERROR: GitHub GET {url} failed: {e}", file=sys.stderr)
         return 0, {"_error": str(e)}
     try:
         body = r.json() if r.text else None
-    except ValueError:
-        body = None
+    except ValueError as exc:
+        raise ValueError(
+            f"GitHub GET {url} returned non-JSON body (status {r.status_code}): "
+            f"{r.text[:200]!r}"
+        ) from exc
     return r.status_code, body
 
 
@@ -200,14 +221,20 @@ def audit_one_repo(repo_obj: dict, pat: str) -> RepoVerdict:
         )
         if prot_code == 200 and isinstance(prot_body, dict):
             v.protected_flag = prot_body.get("protected", False)
+        else:
+            v.error = f"branch fallback GET returned {prot_code}"
+            print(f"ERROR: {name}: {v.error}", file=sys.stderr)
         classify(v)
         return v
     if code == 0:
+        detail = body.get("_error", "unknown") if isinstance(body, dict) else str(body)
+        print(f"ERROR: {name}: network error: {detail}", file=sys.stderr)
         v.error = "network_error"
         classify(v)
         return v
     if code >= 300 or not isinstance(body, dict):
         v.error = f"protection GET returned {code}"
+        print(f"ERROR: {name}: {v.error}", file=sys.stderr)
         classify(v)
         return v
 
@@ -229,6 +256,9 @@ def audit_one_repo(repo_obj: dict, pat: str) -> RepoVerdict:
         v.ruleset_count = len(rs_body)
     elif rs_code == 200 and isinstance(rs_body, dict):
         v.ruleset_count = len(rs_body.get("rulesets", []))
+    else:
+        v.error = f"rulesets GET returned {rs_code}"
+        print(f"ERROR: {name}: {v.error}", file=sys.stderr)
 
     classify(v)
     return v
@@ -244,64 +274,92 @@ def main(argv: list[str] | None = None) -> int:
                         help="Comma-separated repo names; overrides full discovery")
     args = parser.parse_args(argv)
 
-    print("Listing repos via gh CLI (read-only)...")
-    all_repos = list_repos()
+    try:
+        print("Listing repos via gh CLI (read-only)...")
+        all_repos = list_repos()
 
-    if args.repos:
-        names = {r.strip() for r in args.repos.split(",") if r.strip()}
-        repos = [r for r in all_repos if r["name"] in names]
-        missing = names - {r["name"] for r in repos}
-        if missing:
-            print(f"WARNING: requested repos not found: {sorted(missing)}", file=sys.stderr)
-    else:
-        # Skip archived + forks by default; the policy doesn't apply to them.
-        repos = [
-            r for r in all_repos
-            if not r.get("isArchived") and not r.get("isFork")
+        if args.repos:
+            names = {r.strip() for r in args.repos.split(",") if r.strip()}
+            repos = [r for r in all_repos if r["name"] in names]
+            missing = names - {r["name"] for r in repos}
+            if missing:
+                cause = f"requested repos not found: {sorted(missing)}"
+                print(f"ERROR: {cause}", file=sys.stderr)
+                alert.alert_operator(
+                    what="branch-protection audit requested missing repos",
+                    where="tools/audit_fleet_branch_protection.py:main",
+                    cause=cause,
+                    consequence="audit aborted with exit 1",
+                )
+                return 1
+        else:
+            # Skip archived + forks by default; the policy doesn't apply to them.
+            repos = [
+                r for r in all_repos
+                if not r.get("isArchived") and not r.get("isFork")
+            ]
+            if args.limit:
+                repos = repos[: args.limit]
+
+        print(f"Auditing {len(repos)} repos...\n")
+
+        verdicts: list[RepoVerdict] = []
+        with classic_pat_session() as pat:
+            for i, repo_obj in enumerate(repos, 1):
+                v = audit_one_repo(repo_obj, pat)
+                verdicts.append(v)
+                print(f"  [{i}/{len(repos)}] {v.name}: {v.classification}"
+                      + (f"  ({', '.join(v.failures)})" if v.failures else "")
+                      + (f"  ERROR: {v.error}" if v.error else ""))
+
+        # Write TSV
+        args.output.write_text(
+            TSV_HEADER + "\n" + "\n".join(v.tsv_row() for v in verdicts) + "\n",
+            encoding="utf-8",
+        )
+        print(f"\nTSV written: {args.output.resolve()}")
+
+        # Summary
+        by_class: dict[str, list[RepoVerdict]] = {}
+        for v in verdicts:
+            by_class.setdefault(v.classification, []).append(v)
+        print("\n" + "=" * 60)
+        print("SUMMARY")
+        print("=" * 60)
+        for cls in ("STRICT", "WEAK", "UNPROTECTED", "UNKNOWN"):
+            count = len(by_class.get(cls, []))
+            print(f"  {cls}: {count}")
+        print()
+
+        failing = [
+            v for v in verdicts
+            if v.classification in ("WEAK", "UNPROTECTED", "UNKNOWN")
         ]
-        if args.limit:
-            repos = repos[: args.limit]
+        if failing:
+            print("ERROR: REPOS FAILING THE POLICY BAR OR UNKNOWN:", file=sys.stderr)
+            for v in failing:
+                failures = ", ".join(v.failures) if v.failures else v.error or "no detail"
+                print(f"  - {v.name} [{v.classification}]: {failures}", file=sys.stderr)
+            alert.alert_operator(
+                what="branch-protection audit found failing or UNKNOWN repos",
+                where="tools/audit_fleet_branch_protection.py:main",
+                cause=", ".join(f"{v.name}[{v.classification}]" for v in failing[:10]),
+                consequence="audit exited 2",
+            )
+            return 2  # non-zero exit so a CI / scheduled run notices
 
-    print(f"Auditing {len(repos)} repos...\n")
-
-    verdicts: list[RepoVerdict] = []
-    with classic_pat_session() as pat:
-        for i, repo_obj in enumerate(repos, 1):
-            v = audit_one_repo(repo_obj, pat)
-            verdicts.append(v)
-            print(f"  [{i}/{len(repos)}] {v.name}: {v.classification}"
-                  + (f"  ({', '.join(v.failures)})" if v.failures else "")
-                  + (f"  ERROR: {v.error}" if v.error else ""))
-
-    # Write TSV
-    args.output.write_text(
-        TSV_HEADER + "\n" + "\n".join(v.tsv_row() for v in verdicts) + "\n",
-        encoding="utf-8",
-    )
-    print(f"\nTSV written: {args.output.resolve()}")
-
-    # Summary
-    by_class: dict[str, list[RepoVerdict]] = {}
-    for v in verdicts:
-        by_class.setdefault(v.classification, []).append(v)
-    print("\n" + "=" * 60)
-    print("SUMMARY")
-    print("=" * 60)
-    for cls in ("STRICT", "WEAK", "UNPROTECTED", "UNKNOWN"):
-        count = len(by_class.get(cls, []))
-        print(f"  {cls}: {count}")
-    print()
-
-    failing = [v for v in verdicts if v.classification in ("WEAK", "UNPROTECTED")]
-    if failing:
-        print("REPOS FAILING THE POLICY BAR:")
-        for v in failing:
-            failures = ", ".join(v.failures) if v.failures else v.error or "no detail"
-            print(f"  - {v.name} [{v.classification}]: {failures}")
-        return 2  # non-zero exit so a CI / scheduled run notices
-
-    print("All audited repos pass the policy bar.")
-    return 0
+        print("All audited repos pass the policy bar.")
+        return 0
+    except Exception as exc:  # noqa: BLE001
+        cause = f"{type(exc).__name__}: {exc}"
+        print(f"ERROR: branch-protection audit failed: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="branch-protection audit failed",
+            where="tools/audit_fleet_branch_protection.py:main",
+            cause=cause,
+            consequence="audit aborted with exit 1",
+        )
+        return 1
 
 
 if __name__ == "__main__":
