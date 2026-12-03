@@ -60,29 +60,32 @@ def pytest_configure(config):
 def pytest_sessionstart(session):
     """Remember the operator's home state (#3531), the telemetry logs of the
     checkout and the start directory (#4161, #4202), and the placeholder
-    folders off the drive root (#4705) before any test runs, and arm the
-    refusal of every write into a fake absolute root (#4706)."""
-    from tests import drive_root_guard, fake_root_guard
+    folders off the drive root (#4705) before any test runs, arm the refusal
+    of every write into a fake absolute root (#4706), and arm the refusal of
+    unit-test reads of ~/.assemblyzero/workflow_state (#4288)."""
+    from tests import drive_root_guard, fake_root_guard, home_state_guard
     from tests.checkout_telemetry_guard import GUARDED_FILES
-    from tests.home_state_guard import snapshot
 
-    session.config._home_state_before = snapshot()
-    session.config._checkout_telemetry_before = snapshot(GUARDED_FILES)
+    session.config._home_state_before = home_state_guard.snapshot()
+    session.config._checkout_telemetry_before = home_state_guard.snapshot(GUARDED_FILES)
     session.config._drive_root_before = drive_root_guard.snapshot()
     fake_root_guard.install()
+    home_state_guard.install_read_guard()
 
 
 def pytest_runtest_logstart(nodeid, location):
-    """Name the running test in the fake-root guard's record (#4706)."""
-    from tests import fake_root_guard
+    """Name the running test in the fake-root (#4706) and home-state read (#4288) guards."""
+    from tests import fake_root_guard, home_state_guard
 
     fake_root_guard.enter(nodeid)
+    home_state_guard.enter_test(nodeid)
 
 
 def pytest_runtest_logfinish(nodeid, location):
-    from tests import fake_root_guard
+    from tests import fake_root_guard, home_state_guard
 
     fake_root_guard.leave()
+    home_state_guard.leave_test()
 
 
 def pytest_sessionfinish(session, exitstatus):
@@ -147,9 +150,10 @@ def pytest_sessionfinish(session, exitstatus):
                 reporter.write_line("  " + line)
         session.exitstatus = 1
 
-    from tests import fake_root_guard
+    from tests import fake_root_guard, home_state_guard
 
     fake_root_guard.fail_session_on_leaks(session)
+    home_state_guard.fail_session_on_reads(session)
 
 
 _MODULE_SNAPSHOT_KEYS = [
