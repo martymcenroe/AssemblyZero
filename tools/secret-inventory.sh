@@ -18,8 +18,28 @@
 
 set -euo pipefail
 
-PROJECTS_DIR="$HOME/Projects"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+PROJECTS_DIR="${PROJECTS_DIR:-$HOME/Projects}"
 DIVIDER="---"
+
+_alert_operator() {
+    local what="$1"
+    local where="$2"
+    local cause="$3"
+    local consequence="$4"
+    local alert_rc=0
+    echo "ERROR: ${where}: ${cause}" >&2
+    if [[ -n "${AZ_ALERT_CMD:-}" ]]; then
+        "$AZ_ALERT_CMD" --what "$what" --where "$where" --cause "$cause" --consequence "$consequence" || alert_rc=$?
+    elif [[ -f "$REPO_ROOT/tools/emit_alert.py" ]] && command -v poetry >/dev/null 2>&1; then
+        poetry --directory "$REPO_ROOT" run python "$REPO_ROOT/tools/emit_alert.py" \
+            --what "$what" --where "$where" --cause "$cause" --consequence "$consequence" || alert_rc=$?
+    fi
+    if [[ "$alert_rc" -ne 0 ]]; then
+        echo "ERROR: ${where}: failed to deliver operator alert (rc=${alert_rc})" >&2
+    fi
+}
 
 # Ensure we never accidentally search dangerous directories
 EXCLUDE_DIRS=(
@@ -80,13 +100,23 @@ check_gitignored() {
     local check_dir="$dir"
     while [ "$check_dir" != "/" ] && [ "$check_dir" != "$HOME" ]; do
         if [ -d "$check_dir/.git" ]; then
-            cd "$check_dir"
-            if git check-ignore -q "$filepath" 2>/dev/null; then
+            local err_out=""
+            local rc=0
+            err_out=$(git -C "$check_dir" check-ignore -q "$filepath" 2>&1) || rc=$?
+            if [ "$rc" -eq 0 ]; then
                 echo "Yes"
-            else
+                return 0
+            elif [ "$rc" -eq 1 ]; then
                 echo "**NO**"
+                return 0
+            else
+                _alert_operator \
+                    "check gitignore status for $filepath" \
+                    "tools/secret-inventory.sh check_gitignored" \
+                    "git check-ignore failed (rc=${rc}): ${err_out}" \
+                    "secret inventory aborted rather than misreporting gitignore status"
+                return 1
             fi
-            return
         fi
         check_dir=$(dirname "$check_dir")
     done
@@ -94,16 +124,32 @@ check_gitignored() {
 }
 
 for pattern in "${FILE_PATTERNS[@]}"; do
-    # Use find to locate files matching the pattern, excluding dangerous dirs
+    # Use find to locate files matching the pattern, capturing stderr and exit status
+    find_err_file=$(mktemp)
+    find_out=""
+    find_rc=0
+    find_out=$(find "$PROJECTS_DIR" -name "$pattern" -type f 2>"$find_err_file") || find_rc=$?
+    find_err=$(cat "$find_err_file")
+    rm "$find_err_file"
+    if [ "$find_rc" -ne 0 ]; then
+        _alert_operator \
+            "scan $PROJECTS_DIR for secret filename pattern $pattern" \
+            "tools/secret-inventory.sh" \
+            "find failed (rc=${find_rc}): ${find_err}" \
+            "secret inventory aborted rather than emitting an incomplete report"
+        exit 1
+    fi
     while IFS= read -r filepath; do
         [ -z "$filepath" ] && continue
         # Skip node_modules, .git, etc.
         case "$filepath" in
             */node_modules/*|*/.git/*|*/__pycache__/*|*/.venv/*|*/venv/*) continue ;;
         esac
-        gitignored=$(check_gitignored "$filepath")
+        if ! gitignored=$(check_gitignored "$filepath"); then
+            exit 1
+        fi
         echo "| \`$filepath\` | \`$pattern\` | $gitignored |"
-    done < <(find "$PROJECTS_DIR" -name "$pattern" -type f 2>/dev/null)
+    done <<< "$find_out"
 done
 
 echo ""
@@ -127,6 +173,23 @@ TOKEN_PATTERNS=(
 )
 
 for pattern in "${TOKEN_PATTERNS[@]}"; do
+    grep_err_file=$(mktemp)
+    grep_out=""
+    grep_rc=0
+    grep_out=$(grep -rl --include='*' --exclude-dir=node_modules --exclude-dir=.git \
+        --exclude-dir=__pycache__ --exclude-dir=.venv --exclude-dir=venv \
+        --exclude='*.md' \
+        "$pattern" "$PROJECTS_DIR" 2>"$grep_err_file") || grep_rc=$?
+    grep_err=$(cat "$grep_err_file")
+    rm "$grep_err_file"
+    if [ "$grep_rc" -gt 1 ]; then
+        _alert_operator \
+            "scan $PROJECTS_DIR for token pattern $pattern" \
+            "tools/secret-inventory.sh" \
+            "grep failed (rc=${grep_rc}): ${grep_err}" \
+            "secret inventory aborted rather than hiding grep errors"
+        exit 1
+    fi
     while IFS= read -r filepath; do
         [ -z "$filepath" ] && continue
         case "$filepath" in
@@ -134,10 +197,7 @@ for pattern in "${TOKEN_PATTERNS[@]}"; do
             *.md) continue ;;  # Skip documentation (contains examples, not real secrets)
         esac
         echo "| \`$filepath\` | \`$pattern\` |"
-    done < <(grep -rl --include='*' --exclude-dir=node_modules --exclude-dir=.git \
-        --exclude-dir=__pycache__ --exclude-dir=.venv --exclude-dir=venv \
-        --exclude='*.md' \
-        "$pattern" "$PROJECTS_DIR" 2>/dev/null || true)
+    done <<< "$grep_out"
 done
 
 echo ""

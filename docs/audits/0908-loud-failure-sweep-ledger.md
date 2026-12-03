@@ -2069,25 +2069,25 @@ A file is marked read only after every line of it has been read. Each finding is
 | `tools/repo_drift_check.py:216` | rev-list returned empty output | fixed (#4094): records rev_list_error / raises on empty output instead of treating as 0 behind | compliant | done (#4094) |
 | `tools/repo_drift_check.py:299` | handoff file missing | fixed (#4094): writes ERROR to stderr and alerts operator before exit 1 | compliant | done (#4094) |
 | `tools/repo_drift_check.py:316` | repos could not be checked | fixed (#4094): writes ERROR-prefixed report with repo identity to stderr and alerts operator before exit 2/3 | compliant | done (#4094) |
-| `tools/run_audit.py:130` | command file unreadable | LOW finding, status stays PASS | loud, logged, stops, alerts | mark ERROR and fail the run |
-| `tools/run_audit.py:173` | git worktree list cannot run | ERROR status, stdout, exit 1 | loud, alerts | ERROR to stderr and alert_operator |
-| `tools/run_audit.py:182` | git worktree list fails | ERROR status, stdout, exit 1 | loud, alerts | ERROR to stderr and alert_operator |
-| `tools/run_audit.py:195` | empty worktree list | IndexError, swallowed by the 801 handler | loud, logged, alerts | check emptiness and raise with context |
-| `tools/run_audit.py:223` | git status in a worktree fails | return code never checked; failure reads as clean | loud, logged, stops, alerts | check returncode and mark ERROR |
-| `tools/run_audit.py:238` | git status times out | `pass`; uncommitted-change check skipped | loud, logged, stops, alerts | mark ERROR |
-| `tools/run_audit.py:271` | .gitignore unreadable | `pass`; reported as missing patterns or no .gitignore | loud, logged, stops, alerts | mark ERROR with cause |
-| `tools/run_audit.py:277` | parent .gitignore unreadable | `pass` | loud, logged, stops, alerts | mark ERROR with cause |
-| `tools/run_audit.py:317` | git ls-files fails | return code ignored; reads as no tracked secrets | loud, logged, stops, alerts | check returncode and mark ERROR |
-| `tools/run_audit.py:328` | tracked-secret check cannot run | `pass`; can report "no tracked secrets" | loud, logged, stops, alerts | mark ERROR and fail |
-| `tools/run_audit.py:360` | README unreadable | ERROR status, stdout | loud, alerts | ERROR to stderr and alert_operator |
-| `tools/run_audit.py:445` | markdown file unreadable | skipped silently | loud, logged, stops, alerts | mark ERROR |
-| `tools/run_audit.py:508` | inventory unreadable | ERROR status, stdout | loud, alerts | ERROR to stderr and alert_operator |
-| `tools/run_audit.py:521` | inventory table cannot be parsed | WARN status, not counted as failed, exit 0 | loud, stops, alerts | mark ERROR |
-| `tools/run_audit.py:777` | repo path missing | stderr, exit 1 | alerts | call alert_operator |
-| `tools/run_audit.py:801` | an audit check crashes | ERROR status, stdout, exit 1 | loud, alerts | ERROR to stderr and alert_operator |
-| `tools/run_audit.py:840` | critical findings | stdout, exit 2 | loud, alerts | stderr ERROR and alert_operator |
-| `tools/run_audit.py:843` | failed audits | stdout, exit 1 | loud, alerts | stderr ERROR and alert_operator |
-| `tools/run_audit.py:852` | report write or other exception | traceback, no alert | alerts | wrap main with an alert_operator handler |
+| `tools/run_audit.py:130` | command file unreadable | fixed (#4096): marks ERROR, prints to stderr, and alerts operator | compliant | done (#4096) |
+| `tools/run_audit.py:173` | git worktree list cannot run | fixed (#4096): marks ERROR, prints to stderr, and alerts operator | compliant | done (#4096) |
+| `tools/run_audit.py:182` | git worktree list fails | fixed (#4096): marks ERROR, prints to stderr, and alerts operator | compliant | done (#4096) |
+| `tools/run_audit.py:195` | empty worktree list | fixed (#4096): checks emptiness explicitly, marks ERROR on stderr, and alerts operator | compliant | done (#4096) |
+| `tools/run_audit.py:223` | git status in a worktree fails | fixed (#4096): checks returncode, marks ERROR on stderr, and alerts operator | compliant | done (#4096) |
+| `tools/run_audit.py:238` | git status times out | fixed (#4096): marks ERROR on stderr and alerts operator instead of pass | compliant | done (#4096) |
+| `tools/run_audit.py:271` | .gitignore unreadable | fixed (#4096): marks ERROR with cause on stderr and alerts operator | compliant | done (#4096) |
+| `tools/run_audit.py:277` | parent .gitignore unreadable | fixed (#4096): marks ERROR with cause on stderr and alerts operator | compliant | done (#4096) |
+| `tools/run_audit.py:317` | git ls-files fails | fixed (#4096): checks returncode, marks ERROR on stderr, and alerts operator | compliant | done (#4096) |
+| `tools/run_audit.py:328` | tracked-secret check cannot run | fixed (#4096): marks ERROR on stderr and alerts operator | compliant | done (#4096) |
+| `tools/run_audit.py:360` | README unreadable | fixed (#4096): marks ERROR on stderr and alerts operator | compliant | done (#4096) |
+| `tools/run_audit.py:445` | markdown file unreadable | fixed (#4096): marks ERROR on stderr and alerts operator instead of skipping | compliant | done (#4096) |
+| `tools/run_audit.py:508` | inventory unreadable | fixed (#4096): marks ERROR on stderr and alerts operator | compliant | done (#4096) |
+| `tools/run_audit.py:521` | inventory table cannot be parsed | fixed (#4096): marks ERROR on stderr, fails audit, and alerts operator | compliant | done (#4096) |
+| `tools/run_audit.py:777` | repo path missing | fixed (#4096): writes ERROR to stderr, calls alert_operator, exits 1 | compliant | done (#4096) |
+| `tools/run_audit.py:801` | an audit check crashes | fixed (#4096): writes ERROR to stderr, calls alert_operator, exits 1 (removed from baseline) | compliant | done (#4096) |
+| `tools/run_audit.py:840` | critical findings | fixed (#4096): writes ERROR to stderr, calls alert_operator, exits 2 | compliant | done (#4096) |
+| `tools/run_audit.py:843` | failed audits | fixed (#4096): writes ERROR to stderr, calls alert_operator, exits 1 | compliant | done (#4096) |
+| `tools/run_audit.py:852` | report write or other exception | fixed (#4096): main wrapped with stderr ERROR + alert_operator + exit 1 | compliant | done (#4096) |
 | `tools/speedrun_roll.py:72` | no_console import fails | `pass`; console suppression silently absent | loud, logged | raise |
 | `tools/speedrun_roll.py:86` | utf8_console import fails | `pass`; UTF-8 protection silently absent | loud, logged | raise |
 | `tools/speedrun_roll.py:206` | every failure EventLog records (ABORT, GATE, DETACH failed) | written to stdout and the file, never stderr at ERROR | loud | write failure records to stderr at ERROR |
@@ -2227,8 +2227,8 @@ A file is marked read only after every line of it has been read. Each finding is
 | `tools/audit_schedule_check.py:264` | frequency table missing or unparseable | check skipped, exit 0 | loud, logged, stops, alerts | FIXED (#4659): emits ERROR to stderr, alerts operator, returns 1; test_264_missing_frequency_table_exits_1_and_alerts in tests/unit/test_remaining_audits_loud_failure_4650.py |
 | `tools/audit_schedule_check.py:289` | scheduled audit file not found | recorded as block, printed to stdout, exit 1 | loud, alerts | FIXED (#4659): logs ERROR to stderr and alerts operator before exit 1; test_289_missing_scheduled_audit_file_emits_error_and_alerts in tests/unit/test_remaining_audits_loud_failure_4650.py |
 | `tools/audit_schedule_check.py:348` | audits overdue | stdout, exit 1 | loud, alerts | FIXED (#4659): prints ERROR to stderr and alerts operator before exit 1; test_348_overdue_audit_emits_error_stderr_and_alerts in tests/unit/test_remaining_audits_loud_failure_4650.py |
-| `tools/auth-preflight.sh:14` | auth check fails all three attempts | loop ends and the script execs a login shell anyway | loud, logged, stops, alerts | After the loop, if auth never passed, print to stderr, alert, exit 1. |
-| `tools/auth-preflight.sh:15` | an attempt fails | message on stdout with no cause (stderr discarded) | loud, logged | Write to stderr with the captured error output. |
+| `tools/auth-preflight.sh:14` | auth check fails all three attempts | fixed (#4661): after loop prints ERROR to stderr, alerts via emit_alert.py, exits 1 without exec | compliant | done (#4661) |
+| `tools/auth-preflight.sh:15` | an attempt fails | fixed (#4661): captures error output and writes ERROR with cause to stderr | compliant | done (#4661) |
 | `tools/backfill_canonical_labels.py:69` | more repos than the limit | list silently truncated | logged, stops, alerts | FIXED (#4663): fail when count equals limit (`test_69_list_fleet_repos_fails_when_hitting_limit`) |
 | `tools/backfill_canonical_labels.py:76` | gh repo list fails | ERROR on stderr, returns empty; main exits 1 | alerts | FIXED (#4663): raise and alert_operator from main (`test_76_list_fleet_repos_gh_error_alerts_and_exits_1_from_main`) |
 | `tools/backfill_canonical_labels.py:81` | repo list is not JSON | ERROR on stderr, returns empty; main exits 1 | alerts | FIXED (#4663): raise and alert_operator from main (`test_81_list_fleet_repos_bad_json_alerts_and_exits_1_from_main`) |
@@ -2236,12 +2236,12 @@ A file is marked read only after every line of it has been read. Each finding is
 | `tools/backfill_canonical_labels.py:98` | label list is not JSON | None with no cause | loud, logged, alerts | FIXED (#4663): raise with parse error (`test_98_get_existing_labels_raises_on_invalid_json`) |
 | `tools/backfill_canonical_labels.py:137` | gh label create fails | recorded, FAILED printed to stdout, run continues, exit 2 | loud, alerts | FIXED (#4663): ERROR to stderr and alert_operator (`test_137_label_create_failure_stderr_alerts_and_exits_2`) |
 | `tools/backfill_canonical_labels.py:145` | labels unreadable | generic error without cause on stdout, exit 2 | loud, logged, alerts | FIXED (#4663): carry cause, stderr, alert (`test_145_unreadable_labels_carries_cause_stderr_and_alerts`) |
-| `tools/batch-workflow.sh:73` | every failure reported through log_error | written to stdout | loud, alerts | Redirect to stderr and alert the operator. |
-| `tools/batch-workflow.sh:91` | an issue argument is not a number | skipped with a warning, batch runs on the rest | loud, stops, alerts | Exit 1 on any invalid issue. |
-| `tools/batch-workflow.sh:167` | a workflow run fails | stdout banner; with --continue-on-fail the batch continues; nothing alerts | loud, alerts | Write the failure to stderr and alert the operator. |
-| `tools/batch-workflow.sh:315` | git remote get-url on line 317 fails or is not GitHub | falls back to a hardcoded repo or the raw URL with no message | loud, logged, stops, alerts | Fail with exit 1 when the repo cannot be determined. |
-| `tools/batch-workflow.sh:332` | gh issue list on line 330 fails | its stderr is discarded; under set -e and pipefail the script dies silently; --limit 100 truncates silently | loud, logged, alerts | Capture gh stderr, report it on stderr, alert, and fail on truncation. |
-| `tools/batch-workflow.sh:373` | grep on line 375 matches nothing (empty log dir) | non-zero pipeline under set -e and pipefail ends the script silently | loud, logged, alerts | Tolerate no match explicitly and report real failures on stderr. |
+| `tools/batch-workflow.sh:73` | every failure reported through log_error | fixed (#4667): writes to stderr and alerts operator via emit_alert.py | compliant | done (#4667) |
+| `tools/batch-workflow.sh:91` | an issue argument is not a number | fixed (#4667): logs ERROR to stderr, alerts, and exits 1 on invalid issue | compliant | done (#4667) |
+| `tools/batch-workflow.sh:167` | a workflow run fails | fixed (#4667): writes failure to stderr, alerts via emit_alert.py, fixes `((FAILED++))` set -e abort | compliant | done (#4667) |
+| `tools/batch-workflow.sh:315` | git remote get-url on line 317 fails or is not GitHub | fixed (#4667): logs ERROR to stderr, alerts, and exits 1 with no hardcoded fallback | compliant | done (#4667) |
+| `tools/batch-workflow.sh:332` | gh issue list on line 330 fails | fixed (#4667): captures gh stderr, reports ERROR on stderr, alerts, and fails on --limit truncation | compliant | done (#4667) |
+| `tools/batch-workflow.sh:373` | grep on line 375 matches nothing (empty log dir) | fixed (#4667): distinguishes exit 1 (no match) from exit >1 (real grep error -> stderr ERROR + alert + exit 1) | compliant | done (#4667) |
 | `tools/batch_cleanup_security_hooks.py:71` | more repos than the limit | fixed (#4023): logs ERROR, alerts, and raises RuntimeError when count reaches limit | compliant | done (#4023) |
 | `tools/batch_cleanup_security_hooks.py:94` | settings.json unparseable | fixed (#4023): logs ERROR, alerts, and raises ValueError naming file before any deletion | compliant | done (#4023) |
 | `tools/batch_cleanup_security_hooks.py:150` | repo not cloned locally | fixed (#4023): logs ERROR, alerts, and counts missing clone as an error | compliant | done (#4023) |
@@ -2418,9 +2418,9 @@ A file is marked read only after every line of it has been read. Each finding is
 | `tools/run_janitor_workflow.py:157` | not a git repo | fixed (#4099): always writes ERROR to stderr and alerts operator regardless of --silent before exit 2 | compliant | done (#4099) |
 | `tools/run_janitor_workflow.py:169` | graph state lacks exit_code | fixed (#4099): raises RuntimeError when exit_code is missing rather than defaulting to 0 | compliant | done (#4099) |
 | `tools/run_janitor_workflow.py:170` | graph raises | fixed (#4099): always writes ERROR with exception type to stderr and alerts operator before exit 2 | compliant | done (#4099) |
-| `tools/secret-inventory.sh:84` | git check-ignore errors | error hidden and reported as **NO** | loud, logged, stops, alerts | Distinguish exit 1 from other codes and fail. |
-| `tools/secret-inventory.sh:106` | find errors (permissions, bad dir) | stderr discarded; process substitution failure ignored by set -e; inventory incomplete, exit 0 | loud, logged, stops, alerts | Capture find status and fail. |
-| `tools/secret-inventory.sh:140` | grep errors | stderr discarded and status forced true | loud, logged, stops, alerts | Treat exit codes above 1 as failure. |
+| `tools/secret-inventory.sh:84` | git check-ignore errors | fixed (#4102): distinguishes rc 0/1 from rc >1, reports ERROR to stderr, alerts, exits 1 | compliant | done (#4102) |
+| `tools/secret-inventory.sh:106` | find errors (permissions, bad dir) | fixed (#4102): captures find exit status and stderr, reports ERROR, alerts, exits 1 | compliant | done (#4102) |
+| `tools/secret-inventory.sh:140` | grep errors | fixed (#4102): treats grep exit codes >1 as failure with stderr ERROR, alert, exit 1 | compliant | done (#4102) |
 | `tools/sentinel_migrate.py:71` | audit CSV missing | unhandled, no alert | alerts | FIXED (#4103, `test_ops_tools_loud_failure_4046.py`) |
 | `tools/sentinel_migrate.py:166` | field missing from the GET response | default written into the PUT | logged, stops, alerts | FIXED (#4103, `test_ops_tools_loud_failure_4046.py`) |
 | `tools/sentinel_migrate.py:209` | GET protection fails | ERROR string printed to stdout, main exits 0 | loud, stops, alerts | FIXED (#4103, `test_ops_tools_loud_failure_4046.py`) |

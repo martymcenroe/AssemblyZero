@@ -28,7 +28,7 @@ set -euo pipefail
 # Configuration
 # #3536: the checkout this script belongs to, derived rather than spelled.
 ASSEMBLYZERO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-LOG_DIR="$ASSEMBLYZERO_ROOT/logs/batch"
+LOG_DIR="${AZ_BATCH_LOG_DIR:-$ASSEMBLYZERO_ROOT/logs/batch}"
 TIMESTAMP=$(date +%Y%m%d_%H%M%S)
 
 # Colors for output
@@ -69,8 +69,30 @@ log_success() {
     echo -e "${GREEN}[$(date +%H:%M:%S)] ✓${NC} $*"
 }
 
+_alert_operator() {
+    local what="$1"
+    local where="$2"
+    local cause="$3"
+    local consequence="$4"
+    local alert_rc=0
+    if [[ -n "${AZ_ALERT_CMD:-}" ]]; then
+        "$AZ_ALERT_CMD" --what "$what" --where "$where" --cause "$cause" --consequence "$consequence" || alert_rc=$?
+    elif [[ -f "$ASSEMBLYZERO_ROOT/tools/emit_alert.py" ]] && command -v poetry >/dev/null 2>&1; then
+        poetry --directory "$ASSEMBLYZERO_ROOT" run python "$ASSEMBLYZERO_ROOT/tools/emit_alert.py" \
+            --what "$what" --where "$where" --cause "$cause" --consequence "$consequence" || alert_rc=$?
+    fi
+    if [[ "$alert_rc" -ne 0 ]]; then
+        echo "ERROR: ${where}: failed to deliver operator alert (rc=${alert_rc})" >&2
+    fi
+}
+
 log_error() {
-    echo -e "${RED}[$(date +%H:%M:%S)] ✗${NC} $*"
+    echo -e "${RED}[$(date +%H:%M:%S)] ERROR: ✗${NC} $*" >&2
+    _alert_operator \
+        "batch-workflow failure" \
+        "tools/batch-workflow.sh" \
+        "$*" \
+        "workflow step or batch failed"
 }
 
 log_warn() {
@@ -88,7 +110,8 @@ parse_issues() {
         if [[ "$issue" =~ ^[0-9]+$ ]]; then
             ISSUES+=("$issue")
         elif [[ -n "$issue" ]]; then
-            log_warn "Skipping invalid issue number: $issue"
+            log_error "Invalid issue number: $issue"
+            exit 1
         fi
     done
 }
@@ -169,33 +192,35 @@ run_workflow() {
     if [[ $exit_code -eq 0 ]]; then
         log_success "Issue #$issue completed successfully"
         RESULTS[$issue]="passed"
-        ((PASSED++))
+        PASSED=$((PASSED + 1))
     else
         log_error "Issue #$issue failed with exit code $exit_code"
         RESULTS[$issue]="failed"
-        ((FAILED++))
+        FAILED=$((FAILED + 1))
 
-        # Show prominent error block with last 20 lines of output
-        echo ""
-        echo -e "${RED}╔════════════════════════════════════════════════════════════╗${NC}"
-        echo -e "${RED}║                    FAILURE DETAILS                         ║${NC}"
-        echo -e "${RED}╠════════════════════════════════════════════════════════════╣${NC}"
-        echo -e "${RED}║${NC} Issue:     #$issue"
-        echo -e "${RED}║${NC} Exit code: $exit_code"
-        echo -e "${RED}║${NC} Log file:  $log_file"
-        echo -e "${RED}╠════════════════════════════════════════════════════════════╣${NC}"
-        echo -e "${RED}║${NC} Last 20 lines of output:"
-        echo -e "${RED}╠════════════════════════════════════════════════════════════╣${NC}"
-        # Show last 20 lines, indented
-        if [[ -f "$log_file" ]]; then
-            tail -20 "$log_file" | while IFS= read -r line; do
-                echo -e "${RED}║${NC}   $line"
-            done
-        else
-            echo -e "${RED}║${NC}   (no log file found)"
-        fi
-        echo -e "${RED}╚════════════════════════════════════════════════════════════╝${NC}"
-        echo ""
+        # Show prominent error block with last 20 lines of output on stderr
+        {
+            echo ""
+            echo -e "${RED}╔════════════════════════════════════════════════════════════╗${NC}"
+            echo -e "${RED}║                    FAILURE DETAILS                         ║${NC}"
+            echo -e "${RED}╠════════════════════════════════════════════════════════════╣${NC}"
+            echo -e "${RED}║${NC} Issue:     #$issue"
+            echo -e "${RED}║${NC} Exit code: $exit_code"
+            echo -e "${RED}║${NC} Log file:  $log_file"
+            echo -e "${RED}╠════════════════════════════════════════════════════════════╣${NC}"
+            echo -e "${RED}║${NC} Last 20 lines of output:"
+            echo -e "${RED}╠════════════════════════════════════════════════════════════╣${NC}"
+            # Show last 20 lines, indented
+            if [[ -f "$log_file" ]]; then
+                tail -20 "$log_file" | while IFS= read -r line; do
+                    echo -e "${RED}║${NC}   $line"
+                done
+            else
+                echo -e "${RED}║${NC}   (no log file found)"
+            fi
+            echo -e "${RED}╚════════════════════════════════════════════════════════════╝${NC}"
+            echo ""
+        } >&2
 
         if ! $CONTINUE_ON_FAIL; then
             log_error "Stopping due to failure (use --continue-on-fail to keep going)"
@@ -313,8 +338,22 @@ done
 
 # Auto-detect repo if not specified
 if [[ -z "$REPO" ]]; then
-    # Try to get repo from git remote
-    REPO=$(git remote get-url origin 2>/dev/null | sed -E 's|.*github.com[:/]([^/]+/[^/.]+)(\.git)?$|\1|' || echo "martymcenroe/AssemblyZero")
+    remote_err_file=$(mktemp)
+    remote_url=""
+    remote_rc=0
+    remote_url=$(git remote get-url origin 2>"$remote_err_file") || remote_rc=$?
+    remote_err=$(cat "$remote_err_file")
+    rm "$remote_err_file"
+    if [[ $remote_rc -ne 0 ]] || [[ -z "$remote_url" ]]; then
+        log_error "Could not determine git origin URL (rc=${remote_rc}): ${remote_err}"
+        exit 1
+    fi
+    if [[ "$remote_url" =~ github\.com[:/]([^/]+/[^/.]+)(\.git)?$ ]]; then
+        REPO="${BASH_REMATCH[1]}"
+    else
+        log_error "Git origin URL is not a GitHub repository: $remote_url"
+        exit 1
+    fi
 fi
 
 # If --all specified, fetch issues from GitHub
@@ -326,10 +365,31 @@ if [[ -n "$ALL_LABEL" ]]; then
 
     log "Fetching issues with label '$ALL_LABEL' from $REPO..."
 
-    # Fetch issues using gh CLI
-    issue_numbers=$(gh issue list --state open --label "$ALL_LABEL" --limit 100 --repo "$REPO" --json number --jq '.[].number' 2>/dev/null | sort -n | tr '\n' ' ')
+    # Fetch issues using gh CLI, capturing stderr and checking limit truncation
+    gh_err_file=$(mktemp)
+    gh_out=""
+    gh_rc=0
+    gh_out=$(gh issue list --state open --label "$ALL_LABEL" --limit 100 --repo "$REPO" --json number --jq '.[].number' 2>"$gh_err_file") || gh_rc=$?
+    gh_err=$(cat "$gh_err_file")
+    rm "$gh_err_file"
 
-    if [[ -z "$issue_numbers" ]]; then
+    if [[ $gh_rc -ne 0 ]]; then
+        log_error "gh issue list failed for $REPO (rc=${gh_rc}): ${gh_err}"
+        exit 1
+    fi
+
+    issue_count=0
+    if [[ -n "$gh_out" ]]; then
+        issue_count=$(printf '%s\n' "$gh_out" | grep -c '^[0-9]' || true)
+    fi
+    if [[ $issue_count -ge 100 ]]; then
+        log_error "gh issue list hit limit (100 issues) for label '$ALL_LABEL' in $REPO; refusing truncated list"
+        exit 1
+    fi
+
+    issue_numbers=$(printf '%s\n' "$gh_out" | sort -n | tr '\n' ' ')
+
+    if [[ -z "${issue_numbers// /}" ]]; then
         log_error "No issues found with label '$ALL_LABEL'"
         exit 1
     fi
@@ -372,9 +432,38 @@ fi
 mkdir -p "$LOG_DIR"
 if [[ -d "$LOG_DIR" ]]; then
     # Find unique run timestamps, keep only the 10 most recent
-    existing_runs=$(ls "$LOG_DIR" 2>/dev/null | grep -oP '^\d{8}_\d{6}' | sort -u | head -n -10)
+    ls_err_file=$(mktemp)
+    ls_out=""
+    ls_rc=0
+    ls_out=$(ls "$LOG_DIR" 2>"$ls_err_file") || ls_rc=$?
+    ls_err=$(cat "$ls_err_file")
+    rm "$ls_err_file"
+    if [[ $ls_rc -ne 0 ]]; then
+        log_error "Failed listing log directory $LOG_DIR (rc=${ls_rc}): ${ls_err}"
+        exit 1
+    fi
+
+    existing_runs=""
+    if [[ -n "$ls_out" ]]; then
+        grep_err_file=$(mktemp)
+        grep_out=""
+        grep_rc=0
+        grep_out=$(printf '%s\n' "$ls_out" | grep -oE '^[0-9]{8}_[0-9]{6}' 2>"$grep_err_file") || grep_rc=$?
+        grep_err=$(cat "$grep_err_file")
+        rm "$grep_err_file"
+        if [[ $grep_rc -gt 1 ]]; then
+            log_error "Failed scanning log timestamps in $LOG_DIR (rc=${grep_rc}): ${grep_err}"
+            exit 1
+        fi
+        if [[ $grep_rc -eq 0 ]] && [[ -n "$grep_out" ]]; then
+            existing_runs=$(printf '%s\n' "$grep_out" | sort -u | head -n -10)
+        fi
+    fi
+
     for old_ts in $existing_runs; do
-        rm -f "$LOG_DIR"/${old_ts}_*
+        for old_file in "$LOG_DIR"/${old_ts}_*; do
+            [[ -e "$old_file" ]] && rm "$old_file"
+        done
     done
 fi
 
