@@ -646,7 +646,13 @@ def _a_reused_scaffold_is_not_a_new_one(
                 # The node counts this pass as one more scaffold.
                 "scaffold_attempts": state.get("scaffold_attempts", 0) - 1,
             }
-        return {**node(seen), "scaffold_reused": False, "resume_pass": False}
+        out = {**node(seen), "scaffold_reused": False, "resume_pass": False}
+        # #4689: N2.5 clears `resume_pass` so `#4508`'s scaffold-reuse exemption
+        # lasts only one pass, while preserving `is_resumed_run` for N3 so a
+        # resumed iteration-0 run is still recognized as a later attempt.
+        if state.get("resume_pass"):
+            out["is_resumed_run"] = True
+        return out
 
     return wrapped
 

@@ -1207,12 +1207,13 @@ def read_red_marker(state: TestingWorkflowState) -> dict | None:
 def _implementation_already_exists(
     state: TestingWorkflowState, suffixes: tuple[str, ...] = (".py",),
 ) -> bool:
-    """True when THIS RUN's own prior work explains passing tests (#2337, #2542).
+    """True when THIS RUN's own prior work explains passing tests (#2337, #2542, #4689).
 
     Two signals, either sufficient once this is a later attempt (a retry sets
-    retry_mode, a resume carries an iteration count — a first attempt never
-    consults either signal, so the pre-existing-implementation guard it was
-    built for still fires there):
+    retry_mode, a resume sets resume_pass / is_resumed_run regardless of
+    iteration_count, or iteration_count > 0 — a first attempt never consults
+    either signal, so the pre-existing-implementation guard it was built for
+    still fires there):
 
     * the stage entry's red marker — red was verified against this worktree
       before anything was written, so passing tests now are the loop's own
@@ -1226,9 +1227,12 @@ def _implementation_already_exists(
       passing is this run's work; a cleared implementation cannot reach the
       branch at all, because its tests fail on ImportError.
     """
-    is_later_attempt = bool(state.get("retry_mode")) or int(
-        state.get("iteration_count", 0) or 0
-    ) > 0
+    is_later_attempt = (
+        bool(state.get("retry_mode"))
+        or bool(state.get("resume_pass"))
+        or bool(state.get("is_resumed_run"))
+        or int(state.get("iteration_count", 0) or 0) > 0
+    )
     if not is_later_attempt:
         return False
 

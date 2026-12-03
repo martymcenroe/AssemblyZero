@@ -379,6 +379,10 @@ class TestingWorkflowState(TypedDict, total=False):
     # N2.5 neither compares the suite with its own hash nor counts a scaffold
     # that was never generated.
     resume_pass: bool
+    # #4689: True for a `--resume` run, surviving past N2.5's clearing of
+    # `resume_pass` so N3 knows a resumed run on iteration 0 is a later attempt
+    # and consults the red marker and planned-file signals.
+    is_resumed_run: bool
     scaffold_reused: bool
 
     # Issue #147: Completeness gate (N4b) - Anti-stub detection
