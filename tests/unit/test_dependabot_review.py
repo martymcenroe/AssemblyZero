@@ -18,6 +18,12 @@ _spec.loader.exec_module(dependabot_review)
 pytestmark = pytest.mark.usefixtures("no_network_commands")
 
 
+@pytest.fixture(autouse=True)
+def _projects_roots_are_temporary(temporary_projects_roots):
+    """Isolate resolve_target_repo_dir from this machine's ~/.assemblyzero/config.json (#4779)."""
+    return temporary_projects_roots
+
+
 def _mk_completed(returncode: int = 0, stdout: str = "", stderr: str = "") -> subprocess.CompletedProcess:
     return subprocess.CompletedProcess(args=[], returncode=returncode, stdout=stdout, stderr=stderr)
 

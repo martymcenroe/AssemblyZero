@@ -103,6 +103,7 @@ from assemblyzero.core.utf8_console import install as _install_utf8_console
 
 _install_utf8_console()
 
+from assemblyzero.core import projects_root
 from assemblyzero.core.alert import alert_operator
 from assemblyzero.core.pr_poll import (  # noqa: E402
     VERDICT_GONE,
@@ -830,11 +831,15 @@ def create_audit_worktree(
     result = run(["git", "-C", str(target_repo), "worktree", "add",
                   "--relative-paths", str(worktree), "-b", branch, "main"])
     if result.returncode != 0:
-        print(
-            f"  ERROR: could not create worktree at {worktree}: "
-            f"{(result.stderr or '').strip()[:200]}",
-            file=sys.stderr,
-        )
+        err_text = (result.stderr or "").strip()
+        if is_git_access_refusal(err_text):
+            print(f"  ERROR: {diagnose_git_refusal(err_text, target_repo)}", file=sys.stderr)
+        else:
+            print(
+                f"  ERROR: could not create worktree at {worktree}: "
+                f"{err_text[:200]}",
+                file=sys.stderr,
+            )
         return None, None
     return worktree, branch
 
@@ -1759,6 +1764,53 @@ def cleanup_worktree(target_repo: Path, worktree: Path, branch: str) -> bool:
     return success
 
 
+class DuplicateTargetRepoError(RuntimeError):
+    """#4779 R2: repository exists under more than one Projects root."""
+
+
+class TargetRootsConfigError(RuntimeError):
+    """#4779 R1/R2: Projects roots setting is broken or names a missing root."""
+
+
+class GitAccessRefusedError(RuntimeError):
+    """#4779 R3: git refused to operate on the resolved checkout (e.g., safe.directory)."""
+
+
+_GIT_ACCESS_REFUSAL_MARKERS = (
+    "dubious ownership",
+    "safe.directory",
+    "permission denied",
+    "unable to access",
+)
+
+
+def is_git_access_refusal(stderr: str) -> bool:
+    """True when git's stderr reports an ownership or access refusal (#4779 R3)."""
+    low = (stderr or "").lower()
+    return any(marker in low for marker in _GIT_ACCESS_REFUSAL_MARKERS)
+
+
+def diagnose_git_refusal(stderr: str, target_repo: Path) -> str:
+    """Actionable error message naming the cause and fix for a git refusal (#4779 R3)."""
+    detail = (stderr or "").strip()[:300]
+    low = detail.lower()
+    safe_path = str(target_repo).replace("\\", "/")
+    if "dubious ownership" in low or "safe.directory" in low:
+        return (
+            f"git refused to open checkout {target_repo} due to dubious ownership "
+            f"(safe.directory refusal): {detail}. "
+            f"Change required: add the checkout to git's safe.directory list with "
+            f"`git config --global --add safe.directory '{safe_path}'` "
+            f"(for Windows git on a WSL share, add `%(prefix)/{safe_path}` if needed) "
+            f"and re-run; never falling back to another copy."
+        )
+    return (
+        f"git refused to operate on checkout {target_repo}: {detail}. "
+        f"Change required: verify git access and permissions for {target_repo} "
+        f"and re-run; never falling back to another copy."
+    )
+
+
 def check_for_orphan_worktrees(target_repo: Path) -> list[str]:
     """#1133/#1357/#1360: enumerate pre-existing dependabot worktrees in
     `target_repo`'s git that match BOTH the script's path pattern
@@ -1788,6 +1840,9 @@ def check_for_orphan_worktrees(target_repo: Path) -> list[str]:
         "--format=%(refname:short)", "dependabot-audit-*",
     ])
     if branch_result.returncode != 0:
+        err_text = (branch_result.stderr or branch_result.stdout or "").strip()
+        if is_git_access_refusal(err_text):
+            raise GitAccessRefusedError(diagnose_git_refusal(err_text, target_repo))
         # Diagnostic-on-diagnostic failure: don't block the script.
         return []
     audit_ns: set[str] = set()
@@ -1804,6 +1859,9 @@ def check_for_orphan_worktrees(target_repo: Path) -> list[str]:
     # Now pair worktrees against the audit-branch set.
     result = run(["git", "-C", str(target_repo), "worktree", "list", "--porcelain"])
     if result.returncode != 0:
+        err_text = (result.stderr or result.stdout or "").strip()
+        if is_git_access_refusal(err_text):
+            raise GitAccessRefusedError(diagnose_git_refusal(err_text, target_repo))
         return []
     orphans: list[str] = []
     prefix = f"{target_repo.name}-dependabot-"
@@ -2213,30 +2271,75 @@ def process_pr(pr: PRInfo, repo: str, target_repo: Path) -> Outcome:
 # Fleet enumeration (Issue #1091)
 # ---------------------------------------------------------------------------
 
-def resolve_target_repo_dir(repo_full: str, default_parent: Path) -> Path | None:
-    """#1360: resolve the local clone path for a fleet repo.
+def _search_roots(default_parent: Path, roots: list[Path] | None = None) -> list[Path]:
+    """Resolve the Projects roots list to search for a fleet repo (#4779 R1)."""
+    if roots is not None:
+        return [Path(r) for r in roots]
+    try:
+        setting = projects_root.projects_roots_file()
+        if setting is not None:
+            return projects_root.projects_roots()
+    except RuntimeError as exc:
+        raise TargetRootsConfigError(str(exc)) from exc
+    return [default_parent.parent]
 
-    Returns Path to the local clone, or None if not found. Lookup:
 
-    1. If `repo_full`'s short name matches the script's working-dir name
-       (`default_parent.name`), return `default_parent` itself — this is
-       the AZ-self path (or whatever repo the script runs from).
-    2. Sibling-clone path: `default_parent.parent / <short_name>` with a
-       `.git` directory or file inside.
+def resolve_target_repo_dir(
+    repo_full: str,
+    default_parent: Path,
+    roots: list[Path] | None = None,
+) -> Path | None:
+    """#1360, #4779: resolve the local clone path for a fleet repo across Projects roots.
 
-    When neither is present the caller skips the repo with a clear
-    diagnostic; the script does NOT silently fall back to hosting the
-    foreign PR in `default_parent.git` (which was the pre-#1360 design
-    that polluted AZ's `.git/objects` with every fleet repo's commits
-    and caused cleanup failures on foreign untracked-file paths).
+    Returns Path to the local clone, or None if not found under any root.
+
+    Lookup (#4779):
+    1. Resolve the Projects roots list (`roots` when explicitly passed; else
+       `projects_root.projects_roots()` when `paths.projects_roots_file` is
+       configured; else `[default_parent.parent]`).
+    2. Require every configured root to exist on disk (`TargetRootsConfigError`
+       if any root is missing so a second copy cannot hide under it).
+    3. Find all copies `<root>/<short_name>` across every root. If more than
+       one root holds `<short_name>`, raise `DuplicateTargetRepoError` naming
+       every copy — never silently pick a stale copy or test/merge (#4779 R2).
+    4. If exactly one copy exists, return it when `<copy>/.git` exists, else None.
+    5. If no copy exists under any searched root and `<short_name>` matches
+       `default_parent.name` with a `.git`, return `default_parent` (the
+       AZ-self path). Otherwise return None so the caller counts `#missing-clone`.
     """
     repo_name = repo_full.split("/")[-1]
-    if repo_name == default_parent.name:
+    search_roots = _search_roots(default_parent, roots=roots)
+    missing = projects_root.missing_roots(search_roots)
+    if missing:
+        raise TargetRootsConfigError(
+            "a Projects root does not exist, so target repo lookup stopped: "
+            + ", ".join(str(r) for r in missing)
+            + "; restore it or update the Projects roots setting (#4779)"
+        )
+
+    copies: list[Path] = []
+    seen_keys: set[str] = set()
+    for root in search_roots:
+        candidate = root / repo_name
+        if not candidate.exists():
+            continue
+        key = os.path.normcase(str(candidate.resolve()))
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
+        copies.append(candidate)
+
+    if len(copies) > 1:
+        raise DuplicateTargetRepoError(
+            f"the repository {repo_name} exists under more than one Projects root: "
+            + ", ".join(str(c) for c in copies)
+            + "; remove one copy before the nightly tests or merges it (#4779)"
+        )
+    if len(copies) == 1:
+        return copies[0] if (copies[0] / ".git").exists() else None
+
+    if repo_name == default_parent.name and (default_parent / ".git").exists():
         return default_parent
-    candidate = default_parent.parent / repo_name
-    git_path = candidate / ".git"
-    if git_path.exists():
-        return candidate
     return None
 
 
@@ -2363,6 +2466,7 @@ def process_repo(
     only_prs: set[int] | None = None,
     skip_prs: set[int] | None = None,
     ledger: "InFlightLedger | None" = None,
+    roots: list[Path] | None = None,
 ) -> dict[str, list[str]]:
     """Process all dependabot PRs in one repo, sequentially.
 
@@ -2396,25 +2500,46 @@ def process_repo(
     print(f"REPO: {repo}")
     print(f"{'=' * 60}")
 
-    # #1360: resolve the target repo's local clone. Required for per-repo
-    # worktree hosting (the foreign-PR-in-AZ-git pollution fix).
-    target_repo = resolve_target_repo_dir(repo, main_repo)
+    # #1360, #4779: resolve the target repo's local clone across all configured
+    # Projects roots. A repository held under two roots is refused and counted
+    # (#duplicate-clone); a broken/missing root is counted (#roots-config-error);
+    # a repository under no root stays counted (#missing-clone).
+    try:
+        target_repo = (
+            resolve_target_repo_dir(repo, main_repo)
+            if roots is None
+            else resolve_target_repo_dir(repo, main_repo, roots=roots)
+        )
+    except DuplicateTargetRepoError as exc:
+        print(f"  ERROR: {exc}", file=sys.stderr)
+        sub["errored"].append(f"{repo}#duplicate-clone")
+        return sub
+    except TargetRootsConfigError as exc:
+        print(f"  ERROR: {exc}", file=sys.stderr)
+        sub["errored"].append(f"{repo}#roots-config-error")
+        return sub
+
     if target_repo is None:
         repo_name = repo.split("/")[-1]
-        expected_path = main_repo.parent / repo_name
+        searched = ", ".join(str(r / repo_name) for r in _search_roots(main_repo, roots=roots))
         print(
-            f"  SKIP: no local clone for {repo} (looked at {expected_path}). "
+            f"  SKIP: no local clone for {repo} (looked at {searched}). "
             f"Clone the repo locally and re-run.",
             file=sys.stderr,
         )
         sub["errored"].append(f"{repo}#missing-clone")
         return sub
 
-    # #1360/#1358: per-repo orphan canary. Pre-#1360 a global canary ran
-    # once against AssemblyZero's worktree list and aborted the whole
-    # fleet on per-repo state. Now each repo's git is scanned independently
-    # — an orphan on dispatch blocks only dispatch's PRs, AZ proceeds.
-    orphans = check_for_orphan_worktrees(target_repo)
+    # #1360/#1358/#4779: per-repo orphan canary and git access verification.
+    # If git refuses the checkout (e.g., Windows safe.directory refusal on a
+    # \\wsl.localhost checkout), record a counted, named error and never fall
+    # back to another copy.
+    try:
+        orphans = check_for_orphan_worktrees(target_repo)
+    except GitAccessRefusedError as exc:
+        print(f"  ERROR: {exc}", file=sys.stderr)
+        sub["errored"].append(f"{repo}#git-access-refused")
+        return sub
     if orphans:
         print(
             f"  WARNING: pre-existing dependabot worktrees on "
