@@ -2310,79 +2310,79 @@ A file is marked read only after every line of it has been read. Each finding is
 | `tools/migrate_lineage_flat_to_run_scoped.py:67` | repo has no docs/lineage (wrong path) | reported "[OK] no migration needed", exit 0 | loud, logged, stops, alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
 | `tools/migrate_lineage_flat_to_run_scoped.py:86` | a move fails partway | unhandled, partial migration, no alert | alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
 | `tools/migrate_lineage_flat_to_run_scoped.py:114` | bad --repo | stdout, exit 2 | loud, alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
-| `tools/new_repo.py:49` | deploy_cerberus_secrets import fails | swallowed; names stay undefined unless the next fallback runs, NameError later | loud, logged, stops, alerts | Let the import fail or re-import in the handler. |
-| `tools/new_repo.py:409` | dup2 of stdin fails | returns False; the caller ignores it | loud, logged, stops, alerts | Raise; stdin detachment is a security property. |
+| `tools/new_repo.py:49` | deploy_cerberus_secrets import fails | retired (#4724/#4728): Cerberus secret deployment step and import removed from `tools/new_repo.py` | compliant | done (#4724/#4728, verified #4083) |
+| `tools/new_repo.py:409` | dup2 of stdin fails | fixed (#4083): `detach_stdin` logs ERROR to stderr, calls `alert_operator`, and raises `RuntimeError` (`test_new_repo_loud_failure_4083.py`) | compliant | done (#4083) |
 | `tools/new_repo.py:466` | repo lookup returns 404 | returns None, documented; other failures raise RuntimeError | compliant | none |
-| `tools/new_repo.py:1531` | poetry init fails | stdout warning, returns False, creation continues | loud, stops, alerts | Raise and stop repo creation. |
-| `tools/new_repo.py:1534` | poetry init errors | stdout warning, returns False | loud, stops, alerts | Raise and stop repo creation. |
-| `tools/new_repo.py:1542` | poetry add fails | stdout warning, returns False | loud, stops, alerts | Raise and stop repo creation. |
-| `tools/new_repo.py:1546` | poetry add errors | stdout warning, returns False | loud, stops, alerts | Raise and stop repo creation. |
-| `tools/new_repo.py:1560` | pyproject write fails | stdout warning, returns False | loud, stops, alerts | Raise. |
-| `tools/new_repo.py:1574` | pyproject rewrite fails | stdout warning, returns False | loud, stops, alerts | Raise. |
-| `tools/new_repo.py:1584` | conftest write fails | stdout warning, returns False | loud, stops, alerts | Raise. |
-| `tools/new_repo.py:1612` | package skeleton write fails | stdout warning, returns False | loud, stops, alerts | Raise. |
-| `tools/new_repo.py:1641` | description anchor missing | stdout warning, returns False | loud, stops, alerts | Raise. |
-| `tools/new_repo.py:1661` | pyproject write fails | stdout warning, returns False | loud, stops, alerts | Raise. |
-| `tools/new_repo.py:1930` | npm dirs lack a test script, so their PRs can never merge | warning only, creation continues | loud, stops, alerts | Refuse, or alert the operator. |
-| `tools/new_repo.py:2045` | existing settings.json unparseable | backed up, overwritten, stdout warning, continues | loud, stops, alerts | Stop and alert. |
-| `tools/new_repo.py:2139` | main branch absent on origin | stdout, returns False, run continues | loud, stops, alerts | Raise with gh stderr. |
-| `tools/new_repo.py:2142` | gh times out or is missing | returns False with no message | loud, logged, stops, alerts | Raise with the cause. |
-| `tools/new_repo.py:2167` | protection PUT rejected | False with no status or body logged | loud, logged, stops, alerts | Raise with status and body. |
-| `tools/new_repo.py:2168` | protection PUT network error | False with no cause | loud, logged, stops, alerts | Raise with the cause. |
-| `tools/new_repo.py:2201` | repo settings PATCH rejected | False with no status or body | loud, logged, stops, alerts | Raise with status and body. |
-| `tools/new_repo.py:2202` | settings PATCH network error | False with no cause | loud, logged, stops, alerts | Raise with the cause. |
-| `tools/new_repo.py:2260` | workflow upload fails | stdout message, returns (False, n); caller only warns | loud, stops, alerts | Raise and stop. |
-| `tools/new_repo.py:2312` | label create fails | stdout warning, continues | loud, stops, alerts | Raise and stop. |
-| `tools/new_repo.py:2314` | label command errors | stdout warning, continues | loud, stops, alerts | Raise and stop. |
+| `tools/new_repo.py:1531` | poetry init fails | fixed (#4083): `create_python_project` logs ERROR to stderr and alerts; `_create_repo` aborts with exit 1 before GitHub creation (`test_new_repo_loud_failure_4083.py`) | compliant | done (#4083) |
+| `tools/new_repo.py:1534` | poetry init errors | fixed (#4083): `create_python_project` logs ERROR to stderr and alerts; `_create_repo` aborts with exit 1 before GitHub creation (`test_new_repo_loud_failure_4083.py`) | compliant | done (#4083) |
+| `tools/new_repo.py:1542` | poetry add fails | fixed (#4083): `create_python_project` logs ERROR to stderr and alerts; `_create_repo` aborts with exit 1 before GitHub creation (`test_new_repo_loud_failure_4083.py`) | compliant | done (#4083) |
+| `tools/new_repo.py:1546` | poetry add errors | fixed (#4083): `create_python_project` logs ERROR to stderr and alerts; `_create_repo` aborts with exit 1 before GitHub creation (`test_new_repo_loud_failure_4083.py`) | compliant | done (#4083) |
+| `tools/new_repo.py:1560` | pyproject write fails | fixed (#4083): `create_python_project` logs ERROR to stderr and alerts; `_create_repo` aborts with exit 1 before GitHub creation (`test_new_repo_loud_failure_4083.py`) | compliant | done (#4083) |
+| `tools/new_repo.py:1574` | pyproject rewrite fails | fixed (#4083): `create_python_project` logs ERROR to stderr and alerts; `_create_repo` aborts with exit 1 before GitHub creation (`test_new_repo_loud_failure_4083.py`) | compliant | done (#4083) |
+| `tools/new_repo.py:1584` | conftest write fails | fixed (#4083): `create_python_project` logs ERROR to stderr and alerts; `_create_repo` aborts with exit 1 before GitHub creation (`test_new_repo_loud_failure_4083.py`) | compliant | done (#4083) |
+| `tools/new_repo.py:1612` | package skeleton write fails | fixed (#4083): `create_python_project` logs ERROR to stderr and alerts; `_create_repo` aborts with exit 1 before GitHub creation (`test_new_repo_loud_failure_4083.py`) | compliant | done (#4083) |
+| `tools/new_repo.py:1641` | description anchor missing | fixed (#4083): `create_python_project` logs ERROR to stderr and alerts; `_create_repo` aborts with exit 1 before GitHub creation (`test_new_repo_loud_failure_4083.py`) | compliant | done (#4083) |
+| `tools/new_repo.py:1661` | pyproject write fails | fixed (#4083): `create_python_project` logs ERROR to stderr and alerts; `_create_repo` aborts with exit 1 before GitHub creation (`test_new_repo_loud_failure_4083.py`) | compliant | done (#4083) |
+| `tools/new_repo.py:1930` | npm dirs lack a test script, so their PRs can never merge | fixed (#4083): `warn_npm_dirs_without_test_script` writes ERROR to stderr and calls `alert_operator` (`test_new_repo_loud_failure_4083.py`) | compliant | done (#4083) |
+| `tools/new_repo.py:2045` | existing settings.json unparseable | fixed (#4083): `create_settings_json` writes ERROR to stderr and alerts; `_create_repo` raises and stops (`test_new_repo_loud_failure_4083.py`) | compliant | done (#4083) |
+| `tools/new_repo.py:2139` | main branch absent on origin | fixed (#4083): `configure_branch_protection` writes ERROR to stderr, alerts, and raises `RuntimeError` with gh stderr (`test_new_repo_loud_failure_4083.py`) | compliant | done (#4083) |
+| `tools/new_repo.py:2142` | gh times out or is missing | fixed (#4083): `configure_branch_protection` writes ERROR to stderr, alerts, and raises `RuntimeError` with cause (`test_new_repo_loud_failure_4083.py`) | compliant | done (#4083) |
+| `tools/new_repo.py:2167` | protection PUT rejected | fixed (#4083): `configure_branch_protection` writes ERROR to stderr, alerts, and raises `RuntimeError` with status and body (`test_new_repo_loud_failure_4083.py`) | compliant | done (#4083) |
+| `tools/new_repo.py:2168` | protection PUT network error | fixed (#4083): `configure_branch_protection` writes ERROR to stderr, alerts, and raises `RuntimeError` with cause (`test_new_repo_loud_failure_4083.py`) | compliant | done (#4083) |
+| `tools/new_repo.py:2201` | repo settings PATCH rejected | fixed (#4083): `configure_repo_settings` writes ERROR to stderr, alerts, and raises `RuntimeError` with status and body (`test_new_repo_loud_failure_4083.py`) | compliant | done (#4083) |
+| `tools/new_repo.py:2202` | settings PATCH network error | fixed (#4083): `configure_repo_settings` writes ERROR to stderr, alerts, and raises `RuntimeError` with cause (`test_new_repo_loud_failure_4083.py`) | compliant | done (#4083) |
+| `tools/new_repo.py:2260` | workflow upload fails | fixed (#4083): `_deploy_workflows_via_contents_api` writes ERROR to stderr, alerts, and raises `RuntimeError` (`test_new_repo_loud_failure_4083.py`) | compliant | done (#4083) |
+| `tools/new_repo.py:2312` | label create fails | fixed (#4083): `create_canonical_labels` writes ERROR to stderr, alerts, and raises `RuntimeError` (`test_new_repo_loud_failure_4083.py`) | compliant | done (#4083) |
+| `tools/new_repo.py:2314` | label command errors | fixed (#4083): `create_canonical_labels` writes ERROR to stderr, alerts, and raises `RuntimeError` (`test_new_repo_loud_failure_4083.py`) | compliant | done (#4083) |
 | `tools/new_repo.py:2414` | verification GET fails | returns (False, message), documented; caller prints FAIL | compliant | none |
 | `tools/new_repo.py:2595` | installation id not JSON | id shown as None; informational only, verdict already 200 | compliant | none |
-| `tools/new_repo.py:2630` | sentinel credential not provisioned | outcome "skip", check excluded from the count | loud, logged, stops, alerts | Fail the check and alert. |
-| `tools/new_repo.py:2635` | credential decrypt fails or is declined | outcome "skip" | loud, logged, stops, alerts | Fail the check and alert. |
-| `tools/new_repo.py:2637` | credential bundle malformed | outcome "skip" | loud, logged, stops, alerts | Fail the check and alert. |
-| `tools/new_repo.py:2676` | PEM invalid | stdout, status string, run ends in SUCCESS exit 0 | loud, stops, alerts | Raise and exit 1 with an alert. |
-| `tools/new_repo.py:2690` | secret deploy fails | stdout, status string, exit 0 | loud, stops, alerts | Raise and exit 1 with an alert. |
-| `tools/new_repo.py:2699` | secrets not verified | stdout warning, exit 0 | loud, stops, alerts | Raise and exit 1 with an alert. |
-| `tools/new_repo.py:2709` | plaintext PEM cannot be deleted | warning, returns "OK", exit 0 | loud, logged, stops, alerts | Raise, alert, exit non-zero. |
-| `tools/new_repo.py:2781` | post-create hook raises | FAILED status, creation continues, exit 0 | loud, stops, alerts | FIXED in #4136: failed_steps names it, the run exits 1 and alerts |
-| `tools/new_repo.py:2790` | stdin detach fails | return value ignored | loud, logged, stops, alerts | Check the result and stop. |
-| `tools/new_repo.py:2918` | bad arguments | stdout, exit 1 | loud, alerts | ERROR to stderr and alert. |
-| `tools/new_repo.py:2960` | PEM missing | stdout, exit 1 | loud, alerts | ERROR to stderr and alert. |
-| `tools/new_repo.py:2976` | invalid name | stdout, exit 1 | loud, alerts | ERROR to stderr and alert. |
-| `tools/new_repo.py:2993` | directory exists | stdout, exit 1 | loud, alerts | ERROR to stderr and alert. |
-| `tools/new_repo.py:3003` | gh api user fails | stdout without stderr, exit 1 | loud, logged, alerts | Include gh stderr, ERROR to stderr, alert. |
-| `tools/new_repo.py:3016` | any scaffold step raises | stdout, exit 1, partial state left | loud, alerts | FIXED in #4136: failed_steps names it, the run exits 1 and alerts |
+| `tools/new_repo.py:2630` | sentinel credential not provisioned | fixed (#4785, verified #4083): `verify_pr_sentinel_status` returns FAIL with alert rather than skipping | compliant | done (#4785, verified #4083) |
+| `tools/new_repo.py:2635` | credential decrypt fails or is declined | fixed (#4785, verified #4083): `verify_pr_sentinel_status` returns FAIL with alert rather than skipping | compliant | done (#4785, verified #4083) |
+| `tools/new_repo.py:2637` | credential bundle malformed | fixed (#4785, verified #4083): `verify_pr_sentinel_status` returns FAIL with alert rather than skipping | compliant | done (#4785, verified #4083) |
+| `tools/new_repo.py:2676` | PEM invalid | retired (#4724/#4728): Cerberus PEM secret deployment step removed from `tools/new_repo.py` | compliant | done (#4724/#4728, verified #4083) |
+| `tools/new_repo.py:2690` | secret deploy fails | retired (#4724/#4728): Cerberus secret deployment step removed from `tools/new_repo.py` | compliant | done (#4724/#4728, verified #4083) |
+| `tools/new_repo.py:2699` | secrets not verified | retired (#4724/#4728): Cerberus secret verification step removed from `tools/new_repo.py` | compliant | done (#4724/#4728, verified #4083) |
+| `tools/new_repo.py:2709` | plaintext PEM cannot be deleted | retired (#4724/#4728): Cerberus plaintext PEM handling removed from `tools/new_repo.py` | compliant | done (#4724/#4728, verified #4083) |
+| `tools/new_repo.py:2781` | post-create hook raises | fixed (#4136/#4083): `run_post_create_hooks` logs ERROR to stderr, calls `alert_operator` (baseline handler removed), and `failed_steps` exits 1 (`test_new_repo_loud_failure_4083.py`) | compliant | done (#4136/#4083) |
+| `tools/new_repo.py:2790` | stdin detach fails | fixed (#4083): `detach_stdin` raises `RuntimeError` with alert so `main` stops on failure (`test_new_repo_loud_failure_4083.py`) | compliant | done (#4083) |
+| `tools/new_repo.py:2918` | bad arguments | fixed (#4083): logs ERROR to stderr and calls `alert_operator` before exit 1 (`test_new_repo_loud_failure_4083.py`) | compliant | done (#4083) |
+| `tools/new_repo.py:2960` | PEM missing | retired (#4724/#4728): `--cerberus-pem` handling removed from `tools/new_repo.py` | compliant | done (#4724/#4728, verified #4083) |
+| `tools/new_repo.py:2976` | invalid name | fixed (#4083): logs ERROR to stderr and calls `alert_operator` before exit 1 (`test_new_repo_loud_failure_4083.py`) | compliant | done (#4083) |
+| `tools/new_repo.py:2993` | directory exists | fixed (#4083): logs ERROR to stderr and calls `alert_operator` before exit 1 (`test_new_repo_loud_failure_4083.py`) | compliant | done (#4083) |
+| `tools/new_repo.py:3003` | gh api user fails | fixed (#4083): includes gh stderr, writes ERROR to stderr, calls `alert_operator`, exits 1 (`test_new_repo_loud_failure_4083.py`) | compliant | done (#4083) |
+| `tools/new_repo.py:3016` | any scaffold step raises | fixed (#4136/#4083): writes ERROR to stderr and calls `alert_operator` before exit 1 (`test_new_repo_loud_failure_4083.py`) | compliant | done (#4136/#4083) |
 | `tools/new_repo.py:3054` | .git file unreadable while diagnosing | shows "(unreadable)" inside a refusal that already exits 1 | compliant | none |
 | `tools/new_repo.py:3076` | directory unreadable while diagnosing | entry count -1 inside a refusal that already exits 1 | compliant | none |
-| `tools/new_repo.py:3125` | packaging unavailable | validation becomes advisory, gate passes | loud, logged, stops, alerts | Fail the gate. |
-| `tools/new_repo.py:3147` | PyYAML unavailable | dependabot.yml not validated, gate passes | loud, logged, stops, alerts | Fail the gate. |
-| `tools/new_repo.py:3192` | remote existence unknown | stdout, exit 1 | loud, alerts | ERROR to stderr and alert. |
-| `tools/new_repo.py:3257` | canonical hook source missing | warning, repo continues unprotected | loud, stops, alerts | FIXED in #4137: the per-repo hook step is removed; the guard is registered centrally |
-| `tools/new_repo.py:3328` | Python bootstrap failed | warning, creation continues | loud, stops, alerts | Stop and alert. |
-| `tools/new_repo.py:3466` | git check-ignore errors (rc 128) | read as "not ignored" without a message | loud, logged, stops, alerts | Treat return codes other than 0 and 1 as failures. |
-| `tools/new_repo.py:3500` | local verification fails | warning, proceeds to create the GitHub repo | loud, stops, alerts | Exit 1 with an alert before any GitHub step. |
-| `tools/new_repo.py:3510` | a validation could not run | warning, gate passes | loud, stops, alerts | Fail the gate. |
-| `tools/new_repo.py:3518` | scaffold invalid | stdout, exit 1 | loud, alerts | ERROR to stderr and alert. |
-| `tools/new_repo.py:3579` | repo create fails | stdout, run continues, ends [SUCCESS] exit 0 | loud, stops, alerts | Raise and exit 1 with an alert. |
-| `tools/new_repo.py:3582` | repo create fails | stdout, ends [SUCCESS] exit 0 | loud, stops, alerts | Raise and exit 1 with an alert. |
-| `tools/new_repo.py:3604` | git remote add fails | warning, continues | loud, stops, alerts | Raise. |
-| `tools/new_repo.py:3613` | initial push fails | warning, every later GitHub step skipped, [SUCCESS] exit 0 | loud, stops, alerts | Raise and exit 1 with an alert. |
-| `tools/new_repo.py:3628` | star fails | noted as non-fatal | loud, logged, stops, alerts | Fail, or drop the step. |
-| `tools/new_repo.py:3643` | workflow upload fails | warning, continues, exit 0 | loud, stops, alerts | Raise. |
-| `tools/new_repo.py:3660` | pull fails after the local workflows dir was removed at 3651 | warning, local workflows gone, exit 0 | loud, stops, alerts | Raise, and pull before deleting. |
-| `tools/new_repo.py:3672` | settings PATCH fails | warning, exit 0 | loud, logged, stops, alerts | Raise with the cause. |
-| `tools/new_repo.py:3686` | protection PUT fails | warning, repo left unprotected, exit 0 | loud, logged, stops, alerts | Raise with the cause. |
-| `tools/new_repo.py:3690` | some labels fail | only a count printed, continues | loud, stops, alerts | Fail when created is less than total. |
-| `tools/new_repo.py:3709` | Dependabot enablement fails | warning, exit 0 | loud, stops, alerts | Raise. |
-| `tools/new_repo.py:3731` | plaintext PEM missing | warning, status string, exit 0 | loud, stops, alerts | Raise. |
-| `tools/new_repo.py:3742` | encrypted PEM missing | warning, exit 0 | loud, stops, alerts | Raise. |
-| `tools/new_repo.py:3745` | PEM decrypt fails | warning, exit 0 | loud, stops, alerts | Raise. |
-| `tools/new_repo.py:3780` | GitHub-side verification fails | FAIL line, then only a warning at 3861, exit 0 | loud, stops, alerts | FIXED in #4136: failed_steps names it, the run exits 1 and alerts |
-| `tools/new_repo.py:3843` | sentinel check could not run | excluded from the denominator | loud, stops, alerts | Count it as a failure. |
-| `tools/new_repo.py:3847` | classic PAT not configured | stdout ERROR, falls through to [SUCCESS] exit 0 | loud, stops, alerts | FIXED in #4136: failed_steps names it, the run exits 1 and alerts |
-| `tools/new_repo.py:3853` | gpg decrypt fails | stdout ERROR, [SUCCESS] exit 0 | loud, stops, alerts | FIXED in #4136: failed_steps names it, the run exits 1 and alerts |
-| `tools/new_repo.py:3861` | GitHub-side checks failed | warning, exit 0 | loud, stops, alerts | FIXED in #4136: failed_steps names it, the run exits 1 and alerts |
-| `tools/new_repo.py:3881` | a hook failed | warning, exit 0 | loud, stops, alerts | FIXED in #4136: failed_steps names it, the run exits 1 and alerts |
-| `tools/new_repo.py:3885` | printed unconditionally after any of the failures above | main returns None, process exits 0 | loud, stops, alerts | FIXED in #4136: failed_steps names it, the run exits 1 and alerts |
+| `tools/new_repo.py:3125` | packaging unavailable | fixed (#4083): `validate_scaffold` fails the gate loudly with stderr ERROR and `alert_operator` (`test_new_repo_loud_failure_4083.py`) | compliant | done (#4083) |
+| `tools/new_repo.py:3147` | PyYAML unavailable | fixed (#4083): `validate_scaffold` fails the gate loudly with stderr ERROR and `alert_operator` (`test_new_repo_loud_failure_4083.py`) | compliant | done (#4083) |
+| `tools/new_repo.py:3192` | remote existence unknown | fixed (#4083): writes ERROR to stderr and calls `alert_operator` before exit 1 (`test_new_repo_loud_failure_4083.py`) | compliant | done (#4083) |
+| `tools/new_repo.py:3257` | canonical hook source missing | fixed (#4137): per-repo hook step removed; guard is registered centrally | compliant | done (#4137, verified #4083) |
+| `tools/new_repo.py:3328` | Python bootstrap failed | fixed (#4083): `_create_repo` logs ERROR to stderr, calls `alert_operator`, and exits 1 before GitHub creation (`test_new_repo_loud_failure_4083.py`) | compliant | done (#4083) |
+| `tools/new_repo.py:3466` | git check-ignore errors (rc 128) | fixed (#4083): non-{0, 1} exit codes log ERROR to stderr, alert, and raise `RuntimeError` (`test_new_repo_loud_failure_4083.py`) | compliant | done (#4083) |
+| `tools/new_repo.py:3500` | local verification fails | fixed (#4083): writes ERROR to stderr, calls `alert_operator`, and exits 1 before any GitHub step (`test_new_repo_loud_failure_4083.py`) | compliant | done (#4083) |
+| `tools/new_repo.py:3510` | a validation could not run | fixed (#4083): unrunnable validation fails the scaffold gate with stderr ERROR, alert, and exit 1 (`test_new_repo_loud_failure_4083.py`) | compliant | done (#4083) |
+| `tools/new_repo.py:3518` | scaffold invalid | fixed (#4083): writes ERROR to stderr and calls `alert_operator` before exit 1 (`test_new_repo_loud_failure_4083.py`) | compliant | done (#4083) |
+| `tools/new_repo.py:3579` | repo create fails | fixed (#4083): writes ERROR to stderr, calls `alert_operator`, and raises `RuntimeError` -> exit 1 (`test_new_repo_loud_failure_4083.py`) | compliant | done (#4083) |
+| `tools/new_repo.py:3582` | repo create fails | fixed (#4083): writes ERROR to stderr, calls `alert_operator`, and raises `RuntimeError` -> exit 1 (`test_new_repo_loud_failure_4083.py`) | compliant | done (#4083) |
+| `tools/new_repo.py:3604` | git remote add fails | fixed (#4083): writes ERROR to stderr, calls `alert_operator`, and raises `RuntimeError` (baseline handler removed; `test_new_repo_loud_failure_4083.py`) | compliant | done (#4083) |
+| `tools/new_repo.py:3613` | initial push fails | fixed (#4083): writes ERROR to stderr, calls `alert_operator`, and raises `RuntimeError` (baseline handler removed; `test_new_repo_loud_failure_4083.py`) | compliant | done (#4083) |
+| `tools/new_repo.py:3628` | star fails | fixed (#4083): writes ERROR to stderr, calls `alert_operator`, and raises `RuntimeError` (`test_new_repo_loud_failure_4083.py`) | compliant | done (#4083) |
+| `tools/new_repo.py:3643` | workflow upload fails | fixed (#4083): `_deploy_workflows_via_contents_api` raises `RuntimeError` with stderr ERROR and alert (`test_new_repo_loud_failure_4083.py`) | compliant | done (#4083) |
+| `tools/new_repo.py:3660` | pull fails after the local workflows dir was removed at 3651 | fixed (#4083): fetches first, stages `.github/workflows` aside, restores on pull failure, and raises with stderr ERROR and alert (`test_new_repo_loud_failure_4083.py`) | compliant | done (#4083) |
+| `tools/new_repo.py:3672` | settings PATCH fails | fixed (#4083): `configure_repo_settings` raises `RuntimeError` with cause, stderr ERROR, and alert (`test_new_repo_loud_failure_4083.py`) | compliant | done (#4083) |
+| `tools/new_repo.py:3686` | protection PUT fails | fixed (#4083): `configure_branch_protection` raises `RuntimeError` with cause, stderr ERROR, and alert (`test_new_repo_loud_failure_4083.py`) | compliant | done (#4083) |
+| `tools/new_repo.py:3690` | some labels fail | fixed (#4083): raises `RuntimeError` with stderr ERROR and alert when created < total (`test_new_repo_loud_failure_4083.py`) | compliant | done (#4083) |
+| `tools/new_repo.py:3709` | Dependabot enablement fails | fixed (#4083): writes ERROR to stderr, calls `alert_operator`, and raises `RuntimeError` (`test_new_repo_loud_failure_4083.py`) | compliant | done (#4083) |
+| `tools/new_repo.py:3731` | plaintext PEM missing | retired (#4724/#4728): Cerberus PEM deployment removed from `tools/new_repo.py` | compliant | done (#4724/#4728, verified #4083) |
+| `tools/new_repo.py:3742` | encrypted PEM missing | retired (#4724/#4728): Cerberus encrypted PEM deployment removed from `tools/new_repo.py` | compliant | done (#4724/#4728, verified #4083) |
+| `tools/new_repo.py:3745` | PEM decrypt fails | retired (#4724/#4728): Cerberus PEM decrypt removed from `tools/new_repo.py` | compliant | done (#4724/#4728, verified #4083) |
+| `tools/new_repo.py:3780` | GitHub-side verification fails | fixed (#4136, verified #4083): `failed_steps` names it, exits 1 and alerts | compliant | done (#4136, verified #4083) |
+| `tools/new_repo.py:3843` | sentinel check could not run | fixed (#4785, verified #4083): counted as a FAIL check in verification total and exits 1 with alert | compliant | done (#4785, verified #4083) |
+| `tools/new_repo.py:3847` | classic PAT not configured | fixed (#4136, verified #4083): `failed_steps` names it, exits 1 and alerts | compliant | done (#4136, verified #4083) |
+| `tools/new_repo.py:3853` | gpg decrypt fails | fixed (#4136, verified #4083): `failed_steps` names it, exits 1 and alerts | compliant | done (#4136, verified #4083) |
+| `tools/new_repo.py:3861` | GitHub-side checks failed | fixed (#4136, verified #4083): `failed_steps` names it, exits 1 and alerts | compliant | done (#4136, verified #4083) |
+| `tools/new_repo.py:3881` | a hook failed | fixed (#4136, verified #4083): `failed_steps` names it, exits 1 and alerts | compliant | done (#4136, verified #4083) |
+| `tools/new_repo.py:3885` | printed unconditionally after any of the failures above | fixed (#4136, verified #4083): `failed_steps` gates summary, exits 1 and alerts | compliant | done (#4136, verified #4083) |
 | `tools/orchestrate.py:78` | started_at unparseable | elapsed shown as "?" in a progress display only | compliant | none |
 | `tools/orchestrate.py:269` | merge driver missing | fixed (#4084): writes ERROR to stderr and calls alert_operator before exit 2 | compliant | done (#4084) |
 | `tools/orchestrate.py:280` | profile invalid | fixed (#4084): writes ERROR to stderr and calls alert_operator before exit 2 | compliant | done (#4084) |
