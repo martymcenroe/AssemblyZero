@@ -28,14 +28,28 @@ remove`, the last step of the same sequence, deletes every ignored file in
 the worktree anyway.
 """
 
+from __future__ import annotations
+
 import argparse
 import shutil
 import subprocess
+import sys
+from datetime import datetime
 from pathlib import Path
+
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from assemblyzero.core import alert
 
 
 def archive_lineage(worktree_path: Path, issue_number: int, main_repo: Path) -> list[Path]:
     """Archive lineage from worktree to main repo.
+
+    An absent ``docs/lineage/active`` directory is a documented legitimate
+    state (#4643): direct and non-workflow PRs never create active lineage, so
+    returning an empty list without staging is expected.
 
     Args:
         worktree_path: Path to the worktree being removed
@@ -47,10 +61,11 @@ def archive_lineage(worktree_path: Path, issue_number: int, main_repo: Path) -> 
     """
     archived_dirs = []
 
-    # Find lineage directories matching this issue
+    # Find lineage directories matching this issue.
+    # Absent active-lineage directory is a legitimate no-op for non-workflow PRs (#4643).
     lineage_active = worktree_path / "docs" / "lineage" / "active"
     if not lineage_active.exists():
-        print(f"No lineage directory found at {lineage_active}")
+        print(f"No lineage directory found at {lineage_active} (legitimate for non-workflow PRs)")
         return archived_dirs
 
     # Find directories matching issue number (e.g., 42-testing, 42-feature)
@@ -64,19 +79,45 @@ def archive_lineage(worktree_path: Path, issue_number: int, main_repo: Path) -> 
             # #3518: an earlier archive of the same lineage is a record too; it
             # is moved aside, stamped, rather than deleted to make room.
             if dest_dir.exists():
-                from datetime import datetime
-
                 previous = dest_dir.with_name(
                     f"{dest_dir.name}.prev-{datetime.now().strftime('%Y%m%dT%H%M%S')}"
                 )
                 dest_dir.rename(previous)
                 print(f"  Previous archive moved aside: {previous.name}")
-            shutil.copytree(src_dir, dest_dir)
+            try:
+                shutil.copytree(src_dir, dest_dir)
+            except OSError as exc:
+                cause = (
+                    f"issue #{issue_number}: failed copying lineage {src_dir} -> {dest_dir}: "
+                    f"{type(exc).__name__}: {exc}"
+                )
+                print(f"ERROR: {cause}", file=sys.stderr)
+                alert.alert_operator(
+                    what="worktree lineage copy failed",
+                    where="tools/archive_worktree_lineage.py:archive_lineage",
+                    cause=cause,
+                    consequence="lineage archive incomplete; aborting",
+                )
+                raise
 
             archived_dirs.append(dest_dir)
             print(f"  Archived: {src_dir.name}")
 
     return archived_dirs
+
+
+def _rev_parse_path(path: Path, flag: str) -> tuple[Path | None, str | None]:
+    """Run git rev-parse for ``flag`` and return (resolved_path, error_detail)."""
+    result = subprocess.run(
+        ["git", "-C", str(path), "rev-parse", "--path-format=absolute", flag],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0 or not result.stdout.strip():
+        stderr = (result.stderr or "").strip()
+        return None, f"git rev-parse {flag} failed (exit {result.returncode}): {stderr or 'empty output'}"
+    return Path(result.stdout.strip()).resolve(), None
 
 
 def is_linked_worktree(path: Path) -> bool:
@@ -86,16 +127,8 @@ def is_linked_worktree(path: Path) -> bool:
     repository's common dir (``.git``); in the main checkout they are the
     same. Anything git cannot answer for is not a linked worktree.
     """
-    def _rev(flag: str) -> Path | None:
-        result = subprocess.run(
-            ["git", "-C", str(path), "rev-parse", "--path-format=absolute", flag],
-            capture_output=True, text=True,
-        )
-        if result.returncode != 0 or not result.stdout.strip():
-            return None
-        return Path(result.stdout.strip()).resolve()
-
-    git_dir, common = _rev("--git-dir"), _rev("--git-common-dir")
+    git_dir, _ = _rev_parse_path(path, "--git-dir")
+    common, _ = _rev_parse_path(path, "--git-common-dir")
     return git_dir is not None and common is not None and git_dir != common
 
 
@@ -104,12 +137,24 @@ def require_linked_worktree(path: Path) -> None:
     to accept the main checkout -- run through ``poetry -C <main>``, ``.``
     resolved there -- and emptied its ``__pycache__``, stopping short of
     ``poetry env remove --all`` only because it crashed first."""
-    if not is_linked_worktree(path):
-        raise SystemExit(
-            f"REFUSED: {path} is not a linked git worktree (it is a main "
-            "checkout, or not a repository). Nothing was deleted or evicted. "
+    git_dir, git_err = _rev_parse_path(path, "--git-dir")
+    common, common_err = _rev_parse_path(path, "--git-common-dir")
+    if git_dir is None or common is None or git_dir == common:
+        git_detail = "; ".join(err for err in (git_err, common_err) if err)
+        extra = f" ({git_detail})" if git_detail else ""
+        msg = (
+            f"ERROR: REFUSED: {path} is not a linked git worktree (it is a main "
+            f"checkout, or not a repository){extra}. Nothing was deleted or evicted. "
             "Pass the worktree's own path to --worktree."
         )
+        print(msg, file=sys.stderr)
+        alert.alert_operator(
+            what="worktree archival refused non-linked checkout",
+            where="tools/archive_worktree_lineage.py:require_linked_worktree",
+            cause=msg,
+            consequence="archival aborted with exit 1",
+        )
+        raise SystemExit(msg)
 
 
 def stage_archived(main_repo: Path, issue_number: int) -> None:
@@ -119,19 +164,50 @@ def stage_archived(main_repo: Path, issue_number: int) -> None:
         main_repo: Path to main repository
         issue_number: Issue number for commit message
     """
-    subprocess.run(
-        ["git", "-C", str(main_repo), "add", "docs/lineage/archived/"],
-        check=True,
-    )
+    try:
+        subprocess.run(
+            ["git", "-C", str(main_repo), "add", "docs/lineage/archived/"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    except subprocess.CalledProcessError as exc:
+        stderr = (exc.stderr or "").strip()
+        cause = f"issue #{issue_number}: git add docs/lineage/archived/ failed (exit {exc.returncode}): {stderr}"
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="failed to stage archived lineage",
+            where="tools/archive_worktree_lineage.py:stage_archived",
+            cause=cause,
+            consequence="archival aborted with exit 1",
+        )
+        sys.exit(1)
 
     result = subprocess.run(
         ["git", "-C", str(main_repo), "diff", "--cached", "--quiet"],
+        capture_output=True,
+        text=True,
+        check=False,
     )
 
-    if result.returncode != 0:  # There are staged changes
+    if result.returncode == 1:  # There are staged changes
         print(f"  Staged archived lineage for #{issue_number}. Ready to be committed.")
-    else:
+    elif result.returncode == 0:
         print("  No lineage changes to stage")
+    else:
+        stderr = (result.stderr or "").strip()
+        cause = (
+            f"issue #{issue_number}: git diff --cached --quiet failed "
+            f"(exit {result.returncode}): {stderr}"
+        )
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="failed checking staged lineage diff",
+            where="tools/archive_worktree_lineage.py:stage_archived",
+            cause=cause,
+            consequence="archival aborted with exit 1",
+        )
+        sys.exit(1)
 
 
 def _own_lineage() -> set[int]:
@@ -142,8 +218,16 @@ def _own_lineage() -> set[int]:
     try:
         for parent in psutil.Process().parents():
             pids.add(parent.pid)
-    except psutil.Error:
-        pass
+    except psutil.Error as exc:
+        cause = f"parent-process enumeration failed: {type(exc).__name__}: {exc}"
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="busy-process guard could not enumerate parent processes",
+            where="tools/archive_worktree_lineage.py:_own_lineage",
+            cause=cause,
+            consequence="refusing eviction because busy-process guard cannot be trusted",
+        )
+        raise
     return pids
 
 
@@ -162,7 +246,7 @@ def processes_using(worktree_path: Path) -> list[tuple[int, str]]:
             if not place:
                 continue
             p = str(place).lower().rstrip("\\/")
-            if p == root or p.startswith(root + "\\") or p.startswith(root + "/"):
+            if p == root or p.startswith((root + "\\", root + "/")):
                 found.append((info["pid"], info.get("name") or "?"))
                 break
     return found
@@ -187,17 +271,32 @@ def evict_poetry_venv(worktree_path: Path) -> None:
     require_linked_worktree(worktree_path)
     pyproject = worktree_path / "pyproject.toml"
     if not pyproject.exists():
-        # Not a poetry project — skip silently.
-        return
+        msg = f"ERROR: --evict-venv requested, but {pyproject} does not exist; cannot evict poetry venv."
+        print(msg, file=sys.stderr)
+        alert.alert_operator(
+            what="requested poetry venv eviction could not run",
+            where="tools/archive_worktree_lineage.py:evict_poetry_venv",
+            cause=msg,
+            consequence="eviction aborted with exit 1",
+        )
+        raise SystemExit(msg)
 
     # #3614, #3626: never pull the environment out from under a running tier.
     users = processes_using(worktree_path)
     if users:
         listing = "; ".join(f"PID {pid} ({name})" for pid, name in users)
-        raise SystemExit(
-            f"Refusing to evict the environment: running from {worktree_path}: {listing}. "
+        msg = (
+            f"ERROR: Refusing to evict the environment: running from {worktree_path}: {listing}. "
             "Let it finish, then run this again."
         )
+        print(msg, file=sys.stderr)
+        alert.alert_operator(
+            what="poetry venv eviction refused due to running processes",
+            where="tools/archive_worktree_lineage.py:evict_poetry_venv",
+            cause=msg,
+            consequence="eviction aborted with exit 1",
+        )
+        raise SystemExit(msg)
 
     print("  WARNING: removing this worktree's poetry environment. Tests cannot run "
           "in the worktree afterwards without `poetry install`.")
@@ -207,6 +306,7 @@ def evict_poetry_venv(worktree_path: Path) -> None:
         cwd=str(worktree_path),
         capture_output=True,
         text=True,
+        check=False,
     )
     if result.returncode == 0:
         # poetry prints one line per env removed; keep it minimal
@@ -218,10 +318,16 @@ def evict_poetry_venv(worktree_path: Path) -> None:
         else:
             print("    No poetry venvs were cached for this worktree.")
     else:
-        # Non-fatal — worktree removal may still work, just log and continue.
         err = (result.stderr or result.stdout or "").strip()
-        print(f"    WARNING: `poetry env remove --all` returned {result.returncode}: {err[:200]}")
-        print("    The worktree may still have locked files when you run `git worktree remove`.")
+        cause = f"`poetry env remove --all` returned {result.returncode}: {err[:200]}"
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="poetry venv eviction failed",
+            where="tools/archive_worktree_lineage.py:evict_poetry_venv",
+            cause=cause,
+            consequence="eviction failed with exit 1",
+        )
+        raise SystemExit(1)
 
 
 def main():
