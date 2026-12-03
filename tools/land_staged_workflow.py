@@ -94,8 +94,14 @@ from typing import NamedTuple
 
 import requests
 
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 from _pat_session import classic_pat_session
+
+from assemblyzero.core import alert
 
 GH_API = "https://api.github.com"
 DEFAULT_OWNER = "martymcenroe"
@@ -173,10 +179,18 @@ def strip_header_comment(text: str) -> str:
 def read_staged(pat: str, cfg: argparse.Namespace) -> str:
     rec = get_file(pat, cfg, cfg.staged, "main")
     if rec is None:
-        raise SystemExit(
+        msg = (
             f"staged file {cfg.staged} not found on {cfg.owner}/{cfg.repo}@main -- "
             f"nothing to land"
         )
+        alert.alert_operator(
+            what=f"read staged workflow {cfg.staged} from {cfg.owner}/{cfg.repo}@main",
+            where="tools/land_staged_workflow.py read_staged",
+            cause=msg,
+            consequence="workflow landing aborted with exit code 1",
+            repo=cfg.repo,
+        )
+        raise SystemExit(msg)
     text = base64.b64decode(rec["content"]).decode("utf-8")
     if cfg.strip_header_comment:
         text = strip_header_comment(text)
@@ -224,7 +238,27 @@ def ensure_branch(pat: str, cfg: argparse.Namespace, sha: str) -> None:
         timeout=HTTP_TIMEOUT_S,
     )
     if r.status_code == 422 and "already exists" in r.text.lower():
-        print(f"  branch {cfg.branch} already exists -- reusing")
+        cmp = requests.get(
+            _repo_url(cfg, f"compare/{sha}...{cfg.branch}"),
+            headers=_headers(pat),
+            timeout=HTTP_TIMEOUT_S,
+        )
+        cmp.raise_for_status()
+        status = cmp.json().get("status", "")
+        if status not in ("identical", "ahead"):
+            cause = (
+                f"existing branch {cfg.branch} has compare status {status!r} "
+                f"against main {sha[:8]}; refusing to reuse stale/diverged branch"
+            )
+            alert.alert_operator(
+                what=f"verify existing branch {cfg.branch} in {cfg.owner}/{cfg.repo}",
+                where="tools/land_staged_workflow.py ensure_branch",
+                cause=cause,
+                consequence="refusing to reuse stale branch; workflow landing aborted",
+                repo=cfg.repo,
+            )
+            raise RuntimeError(cause)
+        print(f"  branch {cfg.branch} already exists (status={status}) -- reusing")
         return
     r.raise_for_status()
     print(f"  created branch {cfg.branch} @ {sha[:8]}")
@@ -346,9 +380,16 @@ def workflow_name(content: str, override: str | None) -> str:
     for line in content.splitlines():
         if line.startswith("name:"):
             return line.split(":", 1)[1].strip().strip("'\"")
-    raise SystemExit(
+    msg = (
         "no top-level `name:` found in the workflow -- pass --check to name it explicitly"
     )
+    alert.alert_operator(
+        what="parse top-level workflow name before landing",
+        where="tools/land_staged_workflow.py workflow_name",
+        cause=msg,
+        consequence="workflow landing aborted before writing branch or PR",
+    )
+    raise SystemExit(msg)
 
 
 def latest_run(pat: str, cfg: argparse.Namespace, sha: str, name: str) -> dict | None:
@@ -455,12 +496,19 @@ def report_wait(
         )
         return False
     if conclusion == "no_run":
-        print(
+        msg = (
             f"  No `{name}` run appeared for this commit within the poll budget.\n"
             f"  This means the run did not START -- it does NOT mean the workflow\n"
             f"  passed or failed. Check that Actions is enabled and the trigger\n"
-            f"  matches. The branch and PR #{num} exist and are untouched.",
-            file=sys.stderr,
+            f"  matches. The branch and PR #{num} exist and are untouched."
+        )
+        print(msg, file=sys.stderr)
+        alert.alert_operator(
+            what=f"wait for workflow `{name}` on {target} PR #{num}",
+            where="tools/land_staged_workflow.py report_wait",
+            cause=f"no `{name}` workflow run appeared within poll budget",
+            consequence=f"PR #{num} left unmerged; exiting 1",
+            repo=target,
         )
         return False
     if cfg.merge_on_red:
@@ -473,6 +521,13 @@ def report_wait(
         f"    gh run list --repo {target} --branch {cfg.branch}\n"
         f"  Re-run with --merge-on-red to override.",
         file=sys.stderr,
+    )
+    alert.alert_operator(
+        what=f"verify workflow `{name}` on {target} PR #{num}",
+        where="tools/land_staged_workflow.py report_wait",
+        cause=f"workflow `{name}` concluded {conclusion!r}",
+        consequence=f"PR #{num} not merged; exiting 1",
+        repo=target,
     )
     return False
 
@@ -515,9 +570,21 @@ def delete_branch(pat: str, cfg: argparse.Namespace) -> None:
         headers=_headers(pat),
         timeout=HTTP_TIMEOUT_S,
     )
-    if r.status_code in (204, 422, 404):
+    if r.status_code in (204, 404):
         print(f"  cleaned up remote branch {cfg.branch}")
         return
+    print(
+        f"ERROR: failed deleting remote branch {cfg.branch} "
+        f"(HTTP {r.status_code}): {r.text[:200]}",
+        file=sys.stderr,
+    )
+    alert.alert_operator(
+        what=f"delete remote branch {cfg.branch} in {cfg.owner}/{cfg.repo}",
+        where="tools/land_staged_workflow.py delete_branch",
+        cause=f"HTTP {r.status_code}: {r.text[:200]}",
+        consequence="remote branch cleanup failed",
+        repo=cfg.repo,
+    )
     r.raise_for_status()
 
 
@@ -722,13 +789,13 @@ def main(
         if landing_action(live, content, cfg.replace) == "identical":
             print(f"{cfg.workflow} on {target}@main already matches {cfg.staged} -- nothing to do.")
             return _finish_checkout()
+        name = workflow_name(content, cfg.check)
         ensure_branch(pat, cfg, main_sha(pat, cfg))
         put_workflow(pat, cfg, content)
         if not cfg.keep_staged:
             delete_staged(pat, cfg)
         num = open_pr(pat, cfg)
 
-        name = workflow_name(content, cfg.check)
         print(f"Waiting for workflow `{name}` on PR #{num} ...")
         result = wait_for_workflow(pat, cfg, head_sha(pat, cfg, num), name)
         if not report_wait(result, cfg, name, num, target):
@@ -736,9 +803,16 @@ def main(
 
         if not wait_mergeable(pat, cfg, num):
             print(
-                f"PR #{num} did not reach a mergeable state. Inspect it on GitHub; "
+                f"ERROR: PR #{num} did not reach a mergeable state. Inspect it on GitHub; "
                 f"the branch and file are committed.",
                 file=sys.stderr,
+            )
+            alert.alert_operator(
+                what=f"wait for {target} PR #{num} to become mergeable",
+                where="tools/land_staged_workflow.py main",
+                cause=f"PR #{num} never reached a mergeable state",
+                consequence="workflow PR left unmerged; exiting 1",
+                repo=target,
             )
             return 1
         merge_pr(pat, cfg, num)
@@ -747,5 +821,24 @@ def main(
     return _finish_checkout()
 
 
+def _cli_entry(argv: list[str] | None = None) -> int:
+    """Entry-point wrapper that alerts the operator on unhandled exceptions."""
+    try:
+        return main(argv)
+    except Exception as exc:  # noqa: BLE001
+        print(
+            f"ERROR: Unhandled exception in land_staged_workflow: "
+            f"{type(exc).__name__}: {exc}",
+            file=sys.stderr,
+        )
+        alert.alert_operator(
+            what="run land_staged_workflow CLI",
+            where="tools/land_staged_workflow.py _cli_entry",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence="workflow landing aborted with exit code 1",
+        )
+        return 1
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(_cli_entry())

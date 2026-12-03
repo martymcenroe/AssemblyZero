@@ -1,5 +1,5 @@
 {
-  "count": 94,
+  "count": 89,
   "entries": {
     "assemblyzero/metrics/collector.py::count_gemini_verdicts::swallowed_handler::1": {
       "detail": "except Exception neither raises nor calls alert_operator",
@@ -402,36 +402,6 @@
       "issue": 3581,
       "kind": "swallowed_handler",
       "line": 3041
-    },
-    "tools/fix_gemini_ack.py::main::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 228
-    },
-    "tools/fleet_delete_pr_sentinel.py::main::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 430
-    },
-    "tools/fleet_set_delete_branch_on_merge.py::main::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 236
-    },
-    "tools/fleet_set_delete_branch_on_merge.py::main::swallowed_handler::2": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 247
-    },
-    "tools/fleet_set_permission_mode.py::main::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 393
     },
     "tools/new_repo.py::_create_repo::swallowed_handler::1": {
       "detail": "except Exception neither raises nor calls alert_operator",

@@ -28,11 +28,18 @@ import argparse
 import base64
 import re
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
 
 import requests
+
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from assemblyzero.core import alert
 
 GH_API = "https://api.github.com"
 GITHUB_USER = "martymcenroe"
@@ -68,9 +75,23 @@ def needs_fix(text: str | None) -> bool:
 
 
 def _gh_token() -> str:
-    out = subprocess.run(
-        ["gh", "auth", "token"], capture_output=True, text=True, check=True
-    )
+    try:
+        out = subprocess.run(
+            ["gh", "auth", "token"], capture_output=True, text=True, check=True
+        )
+    except (subprocess.CalledProcessError, OSError) as exc:
+        stderr_text = (getattr(exc, "stderr", "") or "").strip()
+        print(
+            f"ERROR: gh auth token failed: {stderr_text or exc}",
+            file=sys.stderr,
+        )
+        alert.alert_operator(
+            what="obtain GitHub token via gh auth token",
+            where="tools/fix_gemini_ack.py _gh_token",
+            cause=stderr_text or f"{type(exc).__name__}: {exc}",
+            consequence="GEMINI.md handshake cleanup cannot authenticate",
+        )
+        raise
     return out.stdout.strip()
 
 
@@ -83,7 +104,7 @@ def _headers(token: str) -> dict:
 
 
 def _run(cmd: list[str], cwd: str | None = None) -> subprocess.CompletedProcess:
-    r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+    r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, check=False)
     if r.returncode != 0:
         raise RuntimeError(
             f"command failed ({r.returncode}): {' '.join(cmd)}\n{r.stderr.strip()}"
@@ -137,17 +158,43 @@ def _wait_mergeable(repo: str, pr_number: str, token: str) -> str:
     deadline = time.time() + MERGEABLE_TIMEOUT_S
     last = "unknown"
     while time.time() < deadline:
-        r = requests.get(
-            f"{GH_API}/repos/{GITHUB_USER}/{repo}/pulls/{pr_number}",
-            headers=_headers(token),
-            timeout=HTTP_TIMEOUT_S,
-        )
-        r.raise_for_status()
+        try:
+            r = requests.get(
+                f"{GH_API}/repos/{GITHUB_USER}/{repo}/pulls/{pr_number}",
+                headers=_headers(token),
+                timeout=HTTP_TIMEOUT_S,
+            )
+            r.raise_for_status()
+        except requests.RequestException as exc:
+            print(
+                f"ERROR: mergeable poll failed for {repo} PR #{pr_number}: {exc}",
+                file=sys.stderr,
+            )
+            alert.alert_operator(
+                what=f"poll mergeable state for {repo} PR #{pr_number}",
+                where="tools/fix_gemini_ack.py _wait_mergeable",
+                cause=f"{type(exc).__name__}: {exc}",
+                consequence="cannot verify PR readiness; aborting repo cleanup",
+                repo=repo,
+            )
+            raise
         last = r.json().get("mergeable_state") or "unknown"
         if last in ("clean", "unstable", "dirty"):
             return last
         time.sleep(POLL_INTERVAL_S)
-    return last
+    msg = (
+        f"Timed out waiting for {repo} PR #{pr_number} to become mergeable "
+        f"(last state: {last!r})"
+    )
+    print(f"ERROR: {msg}", file=sys.stderr)
+    alert.alert_operator(
+        what=f"wait for {repo} PR #{pr_number} to become mergeable",
+        where="tools/fix_gemini_ack.py _wait_mergeable",
+        cause=msg,
+        consequence="PR left unmerged; repo counted as failed",
+        repo=repo,
+    )
+    raise TimeoutError(msg)
 
 
 def fix_repo(repo: str, token: str, apply: bool) -> str:
@@ -189,12 +236,13 @@ def fix_repo(repo: str, token: str, apply: bool) -> str:
     pr_number = pr_url.rstrip("/").rsplit("/", 1)[-1]
     state = _wait_mergeable(repo, pr_number, token)
     if state not in ("clean", "unstable"):
-        return f"{repo}: PR {pr_url} stuck at {state!r}; left open for review"
+        msg = f"{repo}: PR {pr_url} stuck at {state!r}; left open for review"
+        raise RuntimeError(msg)
     _run(["gh", "pr", "merge", pr_number, "--repo", full, "--squash"])
     return f"{repo}: fixed via {pr_url}"
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     g = ap.add_mutually_exclusive_group(required=True)
     g.add_argument("--repo", help="single repo NAME (without owner)")
@@ -203,7 +251,7 @@ def main() -> int:
         "--apply", action="store_true",
         help="actually clone/edit/PR/merge (default: dry-run preview)",
     )
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
     token = _gh_token()
 
     if args.repo:
@@ -222,18 +270,59 @@ def main() -> int:
     mode = "APPLY" if args.apply else "DRY-RUN"
     print(f"\n[{mode}] {len(targets)} repo(s) with a GEMINI.md handshake/ACK:\n")
     failures = 0
+    failed_repos: list[str] = []
     for repo in targets:
         try:
             print("  " + fix_repo(repo, token, args.apply))
         except Exception as e:  # noqa: BLE001 -- isolate per-repo failures
             failures += 1
-            print(f"  {repo}: ERROR -- {e}")
+            failed_repos.append(repo)
+            print(f"ERROR: {repo}: {type(e).__name__}: {e}", file=sys.stderr)
+            alert.alert_operator(
+                what=f"strip GEMINI.md handshake for {repo}",
+                where="tools/fix_gemini_ack.py main",
+                cause=f"{type(e).__name__}: {e}",
+                consequence="repo failed GEMINI.md cleanup; run will exit 1",
+                repo=repo,
+            )
 
     if not args.apply:
         print(f"\nDry-run only. Re-run with --apply to land {len(targets)} PR(s).")
     print(f"\nDone. {failures} failure(s).")
-    return 1 if failures else 0
+    if failures:
+        print(
+            f"ERROR: {failures} failure(s) stripping GEMINI.md handshake: "
+            f"{', '.join(failed_repos)}",
+            file=sys.stderr,
+        )
+        alert.alert_operator(
+            what="complete fleet GEMINI.md handshake cleanup",
+            where="tools/fix_gemini_ack.py main",
+            cause=f"{failures} repo(s) failed: {', '.join(failed_repos)}",
+            consequence="cleanup completed with failures; exiting with code 1",
+        )
+        return 1
+    return 0
+
+
+def _cli_entry(argv: list[str] | None = None) -> int:
+    """Entry-point wrapper that alerts the operator on unhandled exceptions."""
+    try:
+        return main(argv)
+    except Exception as exc:  # noqa: BLE001
+        print(
+            f"ERROR: Unhandled exception in fix_gemini_ack: "
+            f"{type(exc).__name__}: {exc}",
+            file=sys.stderr,
+        )
+        alert.alert_operator(
+            what="run GEMINI.md handshake cleanup CLI",
+            where="tools/fix_gemini_ack.py _cli_entry",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence="GEMINI.md cleanup aborted with exit code 1",
+        )
+        return 1
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(_cli_entry())

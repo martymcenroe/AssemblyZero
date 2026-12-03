@@ -48,7 +48,15 @@ import json
 import subprocess
 import sys
 import time
-from typing import Any, Callable, Optional
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from assemblyzero.core import alert
 
 GITHUB_USER = "martymcenroe"
 TARGET_PATH = ".unleashed.json"
@@ -123,7 +131,7 @@ def issue_title(key: str) -> str:
 
 
 def run(cmd: list[str], *, timeout: int = HTTP_TIMEOUT_S,
-        input: Optional[str] = None) -> subprocess.CompletedProcess:
+        input: str | None = None) -> subprocess.CompletedProcess:
     """Default runner. UTF-8 + replace-errors so gh output never crashes on
     the Windows cp1252 default console encoding."""
     return subprocess.run(
@@ -133,7 +141,7 @@ def run(cmd: list[str], *, timeout: int = HTTP_TIMEOUT_S,
 
 
 def gh_api(runner: Runner, path: str, *, method: str = "GET",
-           payload: Optional[dict] = None, ok_404: bool = False) -> Optional[Any]:
+           payload: dict | None = None, ok_404: bool = False) -> Any | None:
     """One gh api call. Returns parsed JSON, or None on 404 when ok_404."""
     cmd = ["gh", "api", path]
     if method != "GET":
@@ -151,7 +159,7 @@ def gh_api(runner: Runner, path: str, *, method: str = "GET",
     return json.loads(out) if out else {}
 
 
-def compute_new_content(current_b64: str, key: str) -> Optional[str]:
+def compute_new_content(current_b64: str, key: str) -> str | None:
     """New `.unleashed.json` text with `claude.<key>` removed.
 
     Returns None when there is nothing to do (no claude block / no such
@@ -167,7 +175,7 @@ def compute_new_content(current_b64: str, key: str) -> Optional[str]:
     return json.dumps(cfg, indent=2, ensure_ascii=False) + "\n"
 
 
-def find_existing_pr(runner: Runner, repo: str, key: str) -> Optional[int]:
+def find_existing_pr(runner: Runner, repo: str, key: str) -> int | None:
     """Open PR from a prior run of this tool FOR THIS KEY, if any."""
     prs = gh_api(runner, f"repos/{GITHUB_USER}/{repo}/pulls?state=open&per_page=50")
     for pr in prs or []:
@@ -193,6 +201,18 @@ def wait_for_mergeable(runner: Runner, repo: str, pr_number: int,
             return state
         print(f"  PR #{pr_number} mergeable_state={state} -> wait")
         sleep(interval_s)
+    print(
+        f"ERROR: {repo} PR #{pr_number} timed out waiting for mergeable_state "
+        f"(last state: {state})",
+        file=sys.stderr,
+    )
+    alert.alert_operator(
+        what=f"wait for {repo} PR #{pr_number} to become mergeable",
+        where="tools/fleet_remove_claude_key.py wait_for_mergeable",
+        cause=f"mergeable poll timed out after {timeout_s}s (last state: {state})",
+        consequence="PR left unmerged; repo reported as STUCK",
+        repo=repo,
+    )
     return f"timeout:{state}"
 
 
@@ -202,8 +222,26 @@ def process_repo(runner: Runner, repo: str, apply: bool, key: str) -> str:
 
     meta = gh_api(runner, f"repos/{GITHUB_USER}/{repo}", ok_404=True)
     if meta is None:
-        return "skip: repo not found on origin"
-    default_branch = meta.get("default_branch", "main")
+        print(f"ERROR: {repo}: repo not found on origin", file=sys.stderr)
+        alert.alert_operator(
+            what=f"inspect repository {repo}",
+            where="tools/fleet_remove_claude_key.py process_repo",
+            cause=f"repository {GITHUB_USER}/{repo} returned 404 (not found on origin)",
+            consequence="named repository treated as an error; run will exit 1",
+            repo=repo,
+        )
+        return "ERROR: repo not found on origin"
+    default_branch = meta.get("default_branch")
+    if not default_branch:
+        cause = f"missing 'default_branch' in repository metadata for {repo}"
+        alert.alert_operator(
+            what=f"read default branch for {repo}",
+            where="tools/fleet_remove_claude_key.py process_repo",
+            cause=cause,
+            consequence="refusing to assume 'main'; aborting repo",
+            repo=repo,
+        )
+        raise KeyError(cause)
 
     info = gh_api(
         runner,
@@ -282,12 +320,21 @@ def process_repo(runner: Runner, repo: str, apply: bool, key: str) -> str:
 
     merged = gh_api(runner, f"repos/{GITHUB_USER}/{repo}/pulls/{pr_number}")
     if not merged.get("merged"):
-        return f"STUCK: PR #{pr_number} merge reported but merged=false -- verify by hand"
+        msg = f"STUCK: PR #{pr_number} merge reported but merged=false -- verify by hand"
+        print(f"ERROR: {repo}: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"confirm squash merge of PR #{pr_number} in {repo}",
+            where="tools/fleet_remove_claude_key.py process_repo",
+            cause=msg,
+            consequence="merge did not land; operator must verify by hand",
+            repo=repo,
+        )
+        return msg
     sha = (merged.get("merge_commit_sha") or "")[:8]
     return f"merged: issue #{issue_number}, PR #{pr_number}, squash {sha}"
 
 
-def main(argv: Optional[list[str]] = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--key", required=True, choices=VALID_KEYS,
                         help="Which claude.<key> field to remove fleet-wide")
@@ -300,7 +347,13 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     repos = [r.strip() for r in args.repos.split(",") if r.strip()]
     if not repos:
-        print("no repos given", file=sys.stderr)
+        print("ERROR: no repos given", file=sys.stderr)
+        alert.alert_operator(
+            what="validate --repos argument for fleet_remove_claude_key",
+            where="tools/fleet_remove_claude_key.py main",
+            cause="--repos resolved to empty list",
+            consequence="sweep aborted with exit code 2",
+        )
         return 2
     repos = repos[: args.limit]
 
@@ -312,7 +365,19 @@ def main(argv: Optional[list[str]] = None) -> int:
         try:
             outcomes[repo] = process_repo(run, repo, args.apply, args.key)
         except (GhError, KeyError, json.JSONDecodeError) as exc:
-            outcomes[repo] = f"ERROR: {exc}"
+            outcomes[repo] = f"ERROR: {type(exc).__name__}: {exc}"
+            print(
+                f"ERROR: {repo} failed during sweep (key={args.key}): "
+                f"{type(exc).__name__}: {exc}",
+                file=sys.stderr,
+            )
+            alert.alert_operator(
+                what=f"remove claude.{args.key} in {repo}",
+                where="tools/fleet_remove_claude_key.py main",
+                cause=f"{type(exc).__name__}: {exc}",
+                consequence="repo failed mid-cycle (partial issue/branch may exist); exiting 1",
+                repo=repo,
+            )
         print(f"  -> {outcomes[repo]}")
 
     print("\n===== summary =====")
@@ -324,5 +389,24 @@ def main(argv: Optional[list[str]] = None) -> int:
     return 1 if stuck else 0
 
 
+def _cli_entry(argv: list[str] | None = None) -> int:
+    """Entry-point wrapper that alerts the operator on unhandled exceptions."""
+    try:
+        return main(argv)
+    except Exception as exc:  # noqa: BLE001
+        print(
+            f"ERROR: Unhandled exception in fleet_remove_claude_key: "
+            f"{type(exc).__name__}: {exc}",
+            file=sys.stderr,
+        )
+        alert.alert_operator(
+            what="run fleet_remove_claude_key CLI",
+            where="tools/fleet_remove_claude_key.py _cli_entry",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence="sweep aborted with exit code 1",
+        )
+        return 1
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(_cli_entry())

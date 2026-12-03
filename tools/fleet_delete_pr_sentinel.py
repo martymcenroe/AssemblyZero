@@ -47,13 +47,20 @@ import argparse
 import re
 import sys
 import time
+import traceback
 from pathlib import Path
 from typing import Any
 
 import requests
 
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _pat_session import classic_pat_session  # noqa: E402
+
+from _pat_session import classic_pat_session
+
+from assemblyzero.core import alert
 
 GITHUB_USER = "martymcenroe"
 GH_API = "https://api.github.com"
@@ -359,15 +366,33 @@ def process_repo(
 
     final_state = wait_for_mergeable(repo, pr_number, pat, timeout_s=mergeable_timeout)
     if final_state not in ("clean", "unstable"):
-        return (
-            f"{repo}: PR #{pr_number} did not become mergeable "
+        msg = (
+            f"{repo}: ERROR — PR #{pr_number} did not become mergeable "
             f"(final state: {final_state}). Branch + issue retained for human review."
         )
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"merge legacy pr-sentinel deletion PR #{pr_number} in {repo}",
+            where="tools/fleet_delete_pr_sentinel.py process_repo",
+            cause=f"PR #{pr_number} did not become mergeable (final state: {final_state})",
+            consequence="PR left unmerged; repo counted as errored",
+            repo=repo,
+        )
+        return msg
 
     try:
         merge_sha = merge_pr(repo, pr_number, pat)
     except requests.HTTPError as e:
-        return f"{repo}: PR #{pr_number} merge failed — {e}"
+        msg = f"{repo}: ERROR — PR #{pr_number} merge failed — {e}"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"merge legacy pr-sentinel deletion PR #{pr_number} in {repo}",
+            where="tools/fleet_delete_pr_sentinel.py process_repo",
+            cause=f"HTTPError: {e}",
+            consequence="PR merge failed; repo counted as errored",
+            repo=repo,
+        )
+        return msg
 
     return f"{repo}: PR #{pr_number} merged at {merge_sha[:8]}  ✓"
 
@@ -392,28 +417,56 @@ def main() -> int:
 
     if args.external_issue_ref:
         if not EXTERNAL_REF_PATTERN.match(args.external_issue_ref):
-            print(f"Invalid --external-issue-ref: {args.external_issue_ref!r}. "
-                  f"Expected '#N' or 'owner/repo#N'.")
+            msg = (
+                f"Invalid --external-issue-ref: {args.external_issue_ref!r}. "
+                f"Expected '#N' or 'owner/repo#N'."
+            )
+            print(msg)
+            print(f"ERROR: {msg}", file=sys.stderr)
             return 1
         if not args.repos or "," in args.repos:
-            print("--external-issue-ref requires --repos with exactly one repo "
-                  "(prevents pointing many PRs at the same closing issue).")
+            msg = (
+                "--external-issue-ref requires --repos with exactly one repo "
+                "(prevents pointing many PRs at the same closing issue)."
+            )
+            print(msg)
+            print(f"ERROR: {msg}", file=sys.stderr)
             return 1
 
     with classic_pat_session() as pat:
         if args.repos:
             repos = [r.strip() for r in args.repos.split(",") if r.strip()]
         else:
-            repos = discover_repos(pat)
+            try:
+                repos = discover_repos(pat)
+            except requests.RequestException as exc:
+                print(f"ERROR: code-search discovery failed: {exc}", file=sys.stderr)
+                alert.alert_operator(
+                    what="discover repositories carrying legacy pr-sentinel.yml",
+                    where="tools/fleet_delete_pr_sentinel.py main",
+                    cause=f"{type(exc).__name__}: {exc}",
+                    consequence="fleet deletion aborted with exit code 1",
+                )
+                return 1
 
         if not repos:
             print("No repos to process.")
             return 0
 
         if len(repos) > MAX_REPOS_PER_RUN:
-            print(f"Refusing: discovered {len(repos)} repos, "
-                  f"safety cap is {MAX_REPOS_PER_RUN}. "
-                  f"Use --repos to process a subset.")
+            msg = (
+                f"Refusing: discovered {len(repos)} repos, "
+                f"safety cap is {MAX_REPOS_PER_RUN}. "
+                f"Use --repos to process a subset."
+            )
+            print(msg)
+            print(f"ERROR: {msg}", file=sys.stderr)
+            alert.alert_operator(
+                what="enforce safety cap on fleet pr-sentinel deletion",
+                where="tools/fleet_delete_pr_sentinel.py main",
+                cause=msg,
+                consequence="fleet deletion refused with exit code 1",
+            )
             return 1
 
         print(f"Processing {len(repos)} repo(s){' (DRY-RUN)' if args.dry_run else ''}:")
@@ -427,8 +480,24 @@ def main() -> int:
                 )
             except requests.HTTPError as e:
                 line = f"{repo}: ERROR — {e} {getattr(e.response, 'text', '')[:200]}"
+                print(f"ERROR: {line}", file=sys.stderr)
+                alert.alert_operator(
+                    what=f"delete legacy pr-sentinel.yml in {repo}",
+                    where="tools/fleet_delete_pr_sentinel.py main",
+                    cause=line,
+                    consequence="repo failed deletion; run will exit 1",
+                    repo=repo,
+                )
             except Exception as e:  # noqa: BLE001
                 line = f"{repo}: UNEXPECTED ERROR — {type(e).__name__}: {e}"
+                print(f"ERROR: {line}\n{traceback.format_exc()}", file=sys.stderr)
+                alert.alert_operator(
+                    what=f"delete legacy pr-sentinel.yml in {repo}",
+                    where="tools/fleet_delete_pr_sentinel.py main",
+                    cause=f"{type(e).__name__}: {e}",
+                    consequence="unexpected error during repo deletion; run will exit 1",
+                    repo=repo,
+                )
             print(line)
             results.append(line)
 
@@ -438,8 +507,40 @@ def main() -> int:
         print()
         print(f"=== Summary === merged: {merged}  skipped: {skipped}  errored: {errors}")
 
+        if errors > 0:
+            print(
+                f"ERROR: fleet_delete_pr_sentinel finished with {errors} error(s)",
+                file=sys.stderr,
+            )
+            alert.alert_operator(
+                what="complete fleet pr-sentinel.yml deletion",
+                where="tools/fleet_delete_pr_sentinel.py main",
+                cause=f"{errors} repo(s) errored or did not merge",
+                consequence="fleet deletion completed with errors; exiting with code 1",
+            )
+            return 1
+
     return 0
 
 
+def _cli_entry() -> int:
+    """Entry-point wrapper that alerts the operator on unhandled exceptions."""
+    try:
+        return main()
+    except Exception as exc:  # noqa: BLE001
+        print(
+            f"ERROR: Unhandled exception in fleet_delete_pr_sentinel: "
+            f"{type(exc).__name__}: {exc}",
+            file=sys.stderr,
+        )
+        alert.alert_operator(
+            what="run fleet pr-sentinel.yml deletion CLI",
+            where="tools/fleet_delete_pr_sentinel.py _cli_entry",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence="fleet deletion aborted with exit code 1",
+        )
+        return 1
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(_cli_entry())

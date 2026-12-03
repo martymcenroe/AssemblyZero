@@ -47,8 +47,14 @@ from typing import Any
 
 import requests
 
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _pat_session import classic_pat_session  # noqa: E402
+
+from _pat_session import classic_pat_session
+
+from assemblyzero.core import alert
 
 GITHUB_USER = "martymcenroe"
 GH_API = "https://api.github.com"
@@ -116,19 +122,39 @@ def _gh_headers(pat: str) -> dict[str, str]:
 def discover_repos(pat: str) -> list[str]:
     """Find repos in the user's account that contain TARGET_PATH.
 
-    Uses GitHub code search. Returns sorted owner-less repo names.
+    Uses GitHub code search with full pagination. Raises RuntimeError if
+    GitHub flags `incomplete_results`. Returns sorted owner-less repo names.
     """
-    r = requests.get(
-        f"{GH_API}/search/code",
-        params={
-            "q": f"path:{TARGET_PATH} user:{GITHUB_USER}",
-            "per_page": 100,
-        },
-        headers=_gh_headers(pat),
-        timeout=HTTP_TIMEOUT_S,
-    )
-    r.raise_for_status()
-    full_names = {item["repository"]["full_name"] for item in r.json().get("items", [])}
+    full_names: set[str] = set()
+    page = 1
+    while True:
+        r = requests.get(
+            f"{GH_API}/search/code",
+            params={
+                "q": f"path:{TARGET_PATH} user:{GITHUB_USER}",
+                "per_page": 100,
+                "page": page,
+            },
+            headers=_gh_headers(pat),
+            timeout=HTTP_TIMEOUT_S,
+        )
+        r.raise_for_status()
+        payload = r.json()
+        if payload.get("incomplete_results"):
+            cause = f"GitHub code search returned incomplete_results=True on page {page}"
+            alert.alert_operator(
+                what="discover repositories via GitHub code search",
+                where="tools/fleet_set_permission_mode.py discover_repos",
+                cause=cause,
+                consequence="refusing to operate on a truncated repository list",
+            )
+            raise RuntimeError(cause)
+        items = payload.get("items", [])
+        for item in items:
+            full_names.add(item["repository"]["full_name"])
+        if len(items) < 100:
+            break
+        page += 1
     repos = sorted(
         name.split("/", 1)[1]
         for name in full_names
@@ -168,8 +194,14 @@ def already_set(current_content_b64: str) -> bool:
     raw = base64.b64decode(current_content_b64).decode("utf-8")
     try:
         data = json.loads(raw)
-    except json.JSONDecodeError:
-        return False
+    except json.JSONDecodeError as exc:
+        alert.alert_operator(
+            what=f"parse {TARGET_PATH} JSON",
+            where="tools/fleet_set_permission_mode.py already_set",
+            cause=f"JSONDecodeError: {exc}",
+            consequence="refusing to treat malformed config as unset",
+        )
+        raise
     block = data.get(TARGET_BLOCK) or {}
     return block.get(TARGET_KEY) == TARGET_VALUE
 
@@ -310,7 +342,16 @@ def process_repo(repo: str, pat: str, dry_run: bool) -> str:
     try:
         new_content_b64 = compute_new_content(file_info["content"])
     except json.JSONDecodeError as e:
-        return f"{repo}: malformed {TARGET_PATH} ({e}), skipping"
+        msg = f"{repo}: ERROR -- malformed {TARGET_PATH} ({e})"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"parse {TARGET_PATH} in {repo}",
+            where="tools/fleet_set_permission_mode.py process_repo",
+            cause=f"JSONDecodeError: {e}",
+            consequence="repo counted as error; run will exit 1",
+            repo=repo,
+        )
+        return msg
 
     issue_number = create_issue(
         repo,
@@ -345,27 +386,45 @@ def process_repo(repo: str, pat: str, dry_run: bool) -> str:
 
     final_state = wait_for_mergeable(repo, pr_number, pat)
     if final_state not in ("clean", "unstable"):
-        return (
-            f"{repo}: PR #{pr_number} did not become mergeable "
+        msg = (
+            f"{repo}: ERROR -- PR #{pr_number} did not become mergeable "
             f"(final state: {final_state}). Branch + issue retained for human review."
         )
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"merge permissionMode PR #{pr_number} in {repo}",
+            where="tools/fleet_set_permission_mode.py process_repo",
+            cause=f"PR #{pr_number} did not become mergeable (final state: {final_state})",
+            consequence="PR left unmerged; repo counted as error",
+            repo=repo,
+        )
+        return msg
 
     try:
         merge_sha = merge_pr(repo, pr_number, pat)
     except requests.HTTPError as e:
-        return f"{repo}: PR #{pr_number} merge failed -- {e}"
+        msg = f"{repo}: ERROR -- PR #{pr_number} merge failed -- {e}"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"merge permissionMode PR #{pr_number} in {repo}",
+            where="tools/fleet_set_permission_mode.py process_repo",
+            cause=f"HTTPError: {e}",
+            consequence="PR merge failed; repo counted as error",
+            repo=repo,
+        )
+        return msg
 
     return f"{repo}: PR #{pr_number} merged at {merge_sha[:8]}  OK"
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--dry-run", action="store_true",
                         help="List what would happen; take no action.")
     parser.add_argument("--repos", default="",
                         help="Comma-separated owner-less repo names. "
                              "Defaults to code-search discovery.")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     with classic_pat_session() as pat:
         if args.repos:
@@ -378,9 +437,18 @@ def main() -> int:
             return 0
 
         if len(repos) > MAX_REPOS_PER_RUN:
-            print(f"Refusing: discovered {len(repos)} repos, "
-                  f"safety cap is {MAX_REPOS_PER_RUN}. "
-                  f"Use --repos to process a subset.")
+            msg = (
+                f"Refusing: discovered {len(repos)} repos, "
+                f"safety cap is {MAX_REPOS_PER_RUN}. "
+                f"Use --repos to process a subset."
+            )
+            print(f"ERROR: {msg}", file=sys.stderr)
+            alert.alert_operator(
+                what="enforce safety cap on fleet permissionMode rollout",
+                where="tools/fleet_set_permission_mode.py main",
+                cause=msg,
+                consequence="rollout refused with exit code 1",
+            )
             return 1
 
         print(f"Processing {len(repos)} repo(s){' (DRY-RUN)' if args.dry_run else ''}:")
@@ -390,8 +458,24 @@ def main() -> int:
                 line = process_repo(repo, pat, args.dry_run)
             except requests.HTTPError as e:
                 line = f"{repo}: ERROR -- {e} {getattr(e.response, 'text', '')[:200]}"
+                print(f"ERROR: {line}", file=sys.stderr)
+                alert.alert_operator(
+                    what=f"set permissionMode=auto in {repo}",
+                    where="tools/fleet_set_permission_mode.py main",
+                    cause=line,
+                    consequence="repo failed with HTTP error; run will exit 1",
+                    repo=repo,
+                )
             except Exception as e:  # noqa: BLE001
                 line = f"{repo}: UNEXPECTED ERROR -- {type(e).__name__}: {e}"
+                print(f"ERROR: {line}", file=sys.stderr)
+                alert.alert_operator(
+                    what=f"set permissionMode=auto in {repo}",
+                    where="tools/fleet_set_permission_mode.py main",
+                    cause=f"{type(e).__name__}: {e}",
+                    consequence="repo failed unexpectedly; run will exit 1",
+                    repo=repo,
+                )
             print(line)
             results.append(line)
 
@@ -402,8 +486,40 @@ def main() -> int:
         print()
         print(f"=== Summary === merged: {merged}  skipped: {skipped}  errored: {errors}  would: {would}")
 
+        if errors > 0:
+            print(
+                f"ERROR: fleet_set_permission_mode finished with {errors} error(s)",
+                file=sys.stderr,
+            )
+            alert.alert_operator(
+                what="complete fleet permissionMode=auto rollout",
+                where="tools/fleet_set_permission_mode.py main",
+                cause=f"{errors} repo(s) errored during rollout",
+                consequence="rollout completed with errors; exiting with code 1",
+            )
+            return 1
+
     return 0
 
 
+def _cli_entry(argv: list[str] | None = None) -> int:
+    """Entry-point wrapper that alerts the operator on unhandled exceptions."""
+    try:
+        return main(argv)
+    except Exception as exc:  # noqa: BLE001
+        print(
+            f"ERROR: Unhandled exception in fleet_set_permission_mode: "
+            f"{type(exc).__name__}: {exc}",
+            file=sys.stderr,
+        )
+        alert.alert_operator(
+            what="run fleet_set_permission_mode CLI",
+            where="tools/fleet_set_permission_mode.py _cli_entry",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence="rollout aborted with exit code 1",
+        )
+        return 1
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(_cli_entry())
