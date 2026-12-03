@@ -5,10 +5,13 @@ Issue #534: Spelunking Audits
 
 from __future__ import annotations
 
+import logging
 import re
+import sys
 import time
 from pathlib import Path
 
+from assemblyzero.core.alert import alert_operator
 from assemblyzero.spelunking.models import (
     Claim,
     ClaimType,
@@ -17,6 +20,7 @@ from assemblyzero.spelunking.models import (
     VerificationStatus,
 )
 
+logger = logging.getLogger(__name__)
 
 _ADR_PREFIX_PATTERN = re.compile(r"^(\d{4})-")
 
@@ -32,14 +36,16 @@ def probe_adr_collision(
         adr_dir = repo_root / "docs" / "adrs"
 
     if not adr_dir.exists():
-        elapsed_ms = (time.monotonic() - start) * 1000
-        return ProbeResult(
-            probe_name="adr_collision",
-            findings=[],
-            passed=True,
-            summary="ADR directory not found, skipping",
-            execution_time_ms=round(elapsed_ms, 1),
+        cause = f"ADR directory not found: {adr_dir}"
+        logger.error("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert_operator(
+            what="scan ADR directory for numeric prefix collisions",
+            where="assemblyzero/workflows/janitor/probes/adr_collision.py probe_adr_collision",
+            cause=cause,
+            consequence="ADR collision probe could not run; refusing to pass silently",
         )
+        raise FileNotFoundError(cause)
 
     # Group files by prefix
     prefix_map: dict[str, list[str]] = {}

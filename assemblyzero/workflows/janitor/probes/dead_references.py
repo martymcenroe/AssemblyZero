@@ -5,9 +5,12 @@ Issue #534: Spelunking Audits
 
 from __future__ import annotations
 
+import logging
+import sys
 import time
 from pathlib import Path
 
+from assemblyzero.core.alert import alert_operator
 from assemblyzero.spelunking.extractors import extract_file_reference_claims
 from assemblyzero.spelunking.models import (
     ProbeResult,
@@ -15,6 +18,8 @@ from assemblyzero.spelunking.models import (
     VerificationStatus,
 )
 from assemblyzero.spelunking.verifiers import verify_file_exists
+
+logger = logging.getLogger(__name__)
 
 
 def probe_dead_references(
@@ -32,7 +37,16 @@ def probe_dead_references(
     md_files: list[Path] = []
     for doc_dir in doc_dirs:
         if not doc_dir.exists():
-            continue
+            cause = f"Requested docs directory not found: {doc_dir}"
+            logger.error("%s", cause)
+            print(f"ERROR: {cause}", file=sys.stderr)
+            alert_operator(
+                what="scan docs directory for dead file references",
+                where="assemblyzero/workflows/janitor/probes/dead_references.py probe_dead_references",
+                cause=cause,
+                consequence="dead reference probe could not scan requested directory",
+            )
+            raise FileNotFoundError(cause)
         if doc_dir == repo_root:
             md_files.extend(doc_dir.glob("*.md"))
         else:
@@ -41,12 +55,24 @@ def probe_dead_references(
     findings: list[VerificationResult] = []
 
     for md_file in md_files:
-        content = md_file.read_text(encoding="utf-8", errors="ignore")
+        try:
+            content = md_file.read_text(encoding="utf-8")
+        except UnicodeDecodeError as exc:
+            cause = f"Failed to decode markdown file {md_file} as UTF-8: {exc}"
+            logger.exception("%s", cause)
+            print(f"ERROR: {cause}", file=sys.stderr)
+            alert_operator(
+                what="decode markdown file for dead reference probe",
+                where="assemblyzero/workflows/janitor/probes/dead_references.py probe_dead_references",
+                cause=cause,
+                consequence="refusing to silently drop undecodable bytes",
+            )
+            raise
         claims = extract_file_reference_claims(content, md_file)
 
         for claim in claims:
             result = verify_file_exists(Path(claim.expected_value), repo_root, claim)
-            if result.status == VerificationStatus.MISMATCH:
+            if result.status != VerificationStatus.MATCH:
                 findings.append(result)
 
     elapsed_ms = (time.monotonic() - start) * 1000

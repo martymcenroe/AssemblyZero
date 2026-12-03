@@ -5,9 +5,12 @@ Issue #534: Spelunking Audits
 
 from __future__ import annotations
 
+import logging
+import sys
 import time
 from pathlib import Path
 
+from assemblyzero.core.alert import alert_operator
 from assemblyzero.spelunking.extractors import extract_file_count_claims
 from assemblyzero.spelunking.models import (
     ProbeResult,
@@ -15,6 +18,8 @@ from assemblyzero.spelunking.models import (
     VerificationStatus,
 )
 from assemblyzero.spelunking.verifiers import verify_file_count
+
+logger = logging.getLogger(__name__)
 
 
 def probe_inventory_drift(
@@ -28,14 +33,16 @@ def probe_inventory_drift(
         inventory_path = repo_root / "docs" / "standards" / "0003-file-inventory.md"
 
     if not inventory_path.exists():
-        elapsed_ms = (time.monotonic() - start) * 1000
-        return ProbeResult(
-            probe_name="inventory_drift",
-            findings=[],
-            passed=True,
-            summary="Inventory file not found, skipping",
-            execution_time_ms=round(elapsed_ms, 1),
+        cause = f"Inventory file not found: {inventory_path}"
+        logger.error("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert_operator(
+            what="verify repository file inventory",
+            where="assemblyzero/workflows/janitor/probes/inventory_drift.py probe_inventory_drift",
+            cause=cause,
+            consequence="inventory drift probe could not run; refusing to pass silently",
         )
+        raise FileNotFoundError(cause)
 
     content = inventory_path.read_text(encoding="utf-8")
     claims = extract_file_count_claims(content, inventory_path)

@@ -5,10 +5,13 @@ Issue #534: Spelunking Audits
 
 from __future__ import annotations
 
+import logging
 import re
+import sys
 import time
 from pathlib import Path
 
+from assemblyzero.core.alert import alert_operator
 from assemblyzero.spelunking.models import (
     Claim,
     ClaimType,
@@ -18,6 +21,7 @@ from assemblyzero.spelunking.models import (
 )
 from assemblyzero.spelunking.verifiers import verify_timestamp_freshness
 
+logger = logging.getLogger(__name__)
 
 _TIMESTAMP_PATTERN = re.compile(
     r"[Ll]ast\s+[Uu]pdated:?\s*(\d{4}-\d{2}-\d{2})"
@@ -38,7 +42,16 @@ def probe_stale_timestamps(
     md_files: list[Path] = []
     for doc_dir in doc_dirs:
         if not doc_dir.exists():
-            continue
+            cause = f"Requested docs directory not found: {doc_dir}"
+            logger.error("%s", cause)
+            print(f"ERROR: {cause}", file=sys.stderr)
+            alert_operator(
+                what="scan docs directory for stale timestamps",
+                where="assemblyzero/workflows/janitor/probes/stale_timestamps.py probe_stale_timestamps",
+                cause=cause,
+                consequence="stale timestamps probe could not scan requested directory",
+            )
+            raise FileNotFoundError(cause)
         if doc_dir == repo_root:
             md_files.extend(doc_dir.glob("*.md"))
         else:
@@ -47,7 +60,19 @@ def probe_stale_timestamps(
     findings: list[VerificationResult] = []
 
     for md_file in md_files:
-        content = md_file.read_text(encoding="utf-8", errors="ignore")
+        try:
+            content = md_file.read_text(encoding="utf-8")
+        except UnicodeDecodeError as exc:
+            cause = f"Failed to decode markdown file {md_file} as UTF-8: {exc}"
+            logger.exception("%s", cause)
+            print(f"ERROR: {cause}", file=sys.stderr)
+            alert_operator(
+                what="decode markdown file for stale timestamps probe",
+                where="assemblyzero/workflows/janitor/probes/stale_timestamps.py probe_stale_timestamps",
+                cause=cause,
+                consequence="refusing to silently drop undecodable bytes",
+            )
+            raise
         match = _TIMESTAMP_PATTERN.search(content)
 
         if match is None:
@@ -92,12 +117,24 @@ def probe_stale_timestamps(
         if f.status == VerificationStatus.MISMATCH
         and f.claim.claim_text == "missing timestamp"
     )
+    error_count = sum(
+        1 for f in findings if f.status == VerificationStatus.ERROR
+    )
+    unverifiable_count = sum(
+        1 for f in findings if f.status == VerificationStatus.UNVERIFIABLE
+    )
 
     parts = []
     if stale_count:
         parts.append(f"{stale_count} stale document(s)")
     if missing_count:
         parts.append(f"{missing_count} missing timestamp(s)")
+    if error_count:
+        parts.append(f"{error_count} verification error(s)")
+    if unverifiable_count:
+        parts.append(f"{unverifiable_count} unverifiable timestamp(s)")
+    if not parts and findings:
+        parts.append(f"{len(findings)} timestamp failure(s)")
     summary = ", ".join(parts) if parts else "No stale timestamps found"
 
     return ProbeResult(

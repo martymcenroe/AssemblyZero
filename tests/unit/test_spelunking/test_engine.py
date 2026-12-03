@@ -5,7 +5,9 @@ Issue #534: Spelunking Audits
 
 from __future__ import annotations
 
+from datetime import date
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -14,6 +16,28 @@ from assemblyzero.spelunking.models import (
     SpelunkingCheckpoint,
     VerificationStatus,
 )
+
+
+@pytest.fixture(autouse=True)
+def _fake_ses_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("assemblyzero.core.alert._ses_client", lambda: MagicMock())
+
+
+def _populate_valid_repo(root: Path) -> None:
+    today = date.today().isoformat()
+    (root / "README.md").write_text(
+        f"<!-- Last Updated: {today} -->\n# Demo\n", encoding="utf-8"
+    )
+    standards = root / "docs" / "standards"
+    standards.mkdir(parents=True)
+    (standards / "0003-file-inventory.md").write_text(
+        f"<!-- Last Updated: {today} -->\n# Inventory\n", encoding="utf-8"
+    )
+    (root / "docs" / "adrs").mkdir(parents=True)
+    (root / "docs" / "Dramatis-Personae.md").write_text(
+        f"<!-- Last Updated: {today} -->\n# Dramatis Personae\n\n## Alpha\n\nStatus: active\n",
+        encoding="utf-8",
+    )
 
 
 class TestRunSpelunking:
@@ -110,6 +134,7 @@ class TestRunProbe:
 
     def test_known_probe_runs(self, tmp_path: Path) -> None:
         """Known probe name runs without error."""
+        _populate_valid_repo(tmp_path)
         result = run_probe("inventory_drift", tmp_path)
 
         assert result.probe_name == "inventory_drift"
@@ -117,6 +142,7 @@ class TestRunProbe:
 
     def test_probe_measures_time(self, tmp_path: Path) -> None:
         """Probe execution time is measured."""
+        _populate_valid_repo(tmp_path)
         result = run_probe("dead_references", tmp_path)
 
         assert result.execution_time_ms >= 0.0
@@ -126,7 +152,8 @@ class TestRunAllProbes:
     """Tests for the run_all_probes function."""
 
     def test_T340_all_probes_run(self, tmp_path: Path) -> None:
-        """T340: All 6 probes run without crashing on empty repo."""
+        """T340: All 6 probes run without crashing on a valid repo."""
+        _populate_valid_repo(tmp_path)
         results = run_all_probes(tmp_path)
 
         assert len(results) == 6
@@ -141,16 +168,23 @@ class TestRunAllProbes:
 
     def test_all_probes_have_timing(self, tmp_path: Path) -> None:
         """All probes report execution time."""
+        _populate_valid_repo(tmp_path)
         results = run_all_probes(tmp_path)
 
         for result in results:
             assert result.execution_time_ms >= 0.0
 
-    def test_all_probes_pass_on_empty_repo(self, tmp_path: Path) -> None:
-        """Empty repo produces all passing probes (nothing to flag)."""
+    def test_all_probes_pass_on_valid_minimal_repo(self, tmp_path: Path) -> None:
+        """Valid minimal repo produces all passing probes."""
+        _populate_valid_repo(tmp_path)
         results = run_all_probes(tmp_path)
 
         for result in results:
             assert result.passed is True, (
-                f"Probe {result.probe_name} failed on empty repo: {result.summary}"
+                f"Probe {result.probe_name} failed on valid repo: {result.summary}"
             )
+
+    def test_all_probes_fail_loudly_on_empty_repo(self, tmp_path: Path) -> None:
+        """Empty repo missing required docs fails loudly instead of passing."""
+        with pytest.raises(FileNotFoundError):
+            run_all_probes(tmp_path)
