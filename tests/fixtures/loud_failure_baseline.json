@@ -1,5 +1,5 @@
 {
-  "count": 103,
+  "count": 102,
   "entries": {
     "assemblyzero/metrics/collector.py::count_gemini_verdicts::swallowed_handler::1": {
       "detail": "except Exception neither raises nor calls alert_operator",
@@ -420,12 +420,6 @@
       "issue": 3581,
       "kind": "swallowed_handler",
       "line": 124
-    },
-    "tools/compare_profiles.py::_read_jsonl::fail_open_tag::1": {
-      "detail": "# fail-open: a truncated line (a roll killed mid-write) is skipped",
-      "issue": 3581,
-      "kind": "fail_open_tag",
-      "line": 103
     },
     "tools/dependabot_review.py::main::swallowed_handler::1": {
       "detail": "except BaseException neither raises nor calls alert_operator",

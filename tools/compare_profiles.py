@@ -47,6 +47,8 @@ AZ_ROOT = Path(__file__).resolve().parents[1]
 if str(AZ_ROOT) not in sys.path:
     sys.path.insert(0, str(AZ_ROOT))
 
+from assemblyzero.core import alert
+
 ANSWER_KEY = AZ_ROOT / "docs" / "audits" / "0907-answer-key-audit-boostgauge-2026-09-03.md"
 COMPARISONS = Path("data") / "speedrun" / "comparisons"
 CALL_ROOTS = ("docs", "data")
@@ -88,48 +90,52 @@ def issue_of(run_tag: str) -> int | None:
 
 
 def _read_jsonl(path: Path) -> list[dict]:
+    """Read a JSONL file strictly; raise on missing/unreadable file or corrupt line (#4035)."""
     rows: list[dict] = []
     try:
-        text = path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return rows
-    for line in text.splitlines():
-        line = line.strip()
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise RuntimeError(f"cannot read JSONL file {path}: {type(exc).__name__}: {exc}") from exc
+    for lineno, raw_line in enumerate(text.splitlines(), 1):
+        line = raw_line.strip()
         if not line:
             continue
         try:
             row = json.loads(line)
-        except ValueError:
-            # fail-open: a truncated line (a roll killed mid-write) is skipped
-            # rather than failing the table; the table is read, not enforced.
-            continue
-        if isinstance(row, dict):
-            rows.append(row)
+        except ValueError as exc:
+            raise ValueError(f"malformed JSONL at {path}:{lineno}: {exc}") from exc
+        if not isinstance(row, dict):
+            raise TypeError(f"non-object JSONL row at {path}:{lineno}: {type(row).__name__}")
+        rows.append(row)
     return rows
 
 
-def _ts(value: str) -> datetime | None:
+def _ts(value: str) -> datetime:
+    """Parse UTC timestamp; raise ValueError on unparseable value (#4035)."""
     try:
         return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
-    except (TypeError, ValueError):
-        return None
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"unparseable timestamp {value!r}") from exc
 
 
-def _verdict(response: str) -> str:
+def _verdict(response: str, *, context: str = "") -> str:
+    """Extract uppercase review verdict from JSON response; log ERROR if not JSON (#4035)."""
     try:
         parsed = json.loads(response or "")
-    except ValueError:
+    except ValueError as exc:
+        loc = f" ({context})" if context else ""
+        print(f"ERROR: review response is not valid JSON{loc}: {exc}", file=sys.stderr)
         return ""
     return str(parsed.get("verdict", "")).upper() if isinstance(parsed, dict) else ""
 
 
 def answer_key_issues(path: Path = ANSWER_KEY) -> set[int]:
-    """Issue numbers the answer-key audit's verdict table names."""
+    """Issue numbers the answer-key audit's verdict table names; raises if unreadable (#4035)."""
     issues: set[int] = set()
     try:
         text = path.read_text(encoding="utf-8")
-    except OSError:
-        return issues
+    except OSError as exc:
+        raise RuntimeError(f"cannot read answer-key audit {path}: {type(exc).__name__}: {exc}") from exc
     for line in text.splitlines():
         cells = [c.strip() for c in line.split("|")]
         if len(cells) > 2 and cells[1].startswith("#") and cells[1][1:].isdigit():
@@ -175,7 +181,7 @@ def collect(repo: Path) -> dict[str, ProfileStats]:
         if not base.is_dir():
             continue
         for path in sorted(base.rglob("calls.jsonl")):
-            for row in _read_jsonl(path):
+            for lineno, row in enumerate(_read_jsonl(path), 1):
                 profile = str(row.get("profile") or "(unrecorded)")
                 s = stats[profile]
                 seat = str(row.get("seat") or "(no seat)")
@@ -183,7 +189,10 @@ def collect(repo: Path) -> dict[str, ProfileStats]:
                 run_tag = str(row.get("run_tag", "")) or str(path.parent)
                 s.drafter_calls[seat][run_tag] += 1
                 if seat.endswith(".review"):
-                    verdict = _verdict(str(row.get("response", "")))
+                    verdict = _verdict(
+                        str(row.get("response", "")),
+                        context=f"{path}:row {lineno} seat={seat} run_tag={run_tag}",
+                    )
                     if verdict == "APPROVED":
                         s.approved += 1
                     elif verdict == "BLOCKED":
@@ -258,25 +267,36 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    repo = Path(args.repo).resolve()
-    profiles = [p.strip() for p in args.profiles.split(",") if p.strip()] or None
-    stats = collect(repo)
-    table = render(stats, profiles, answer_key_issues())
+    try:
+        repo = Path(args.repo).resolve()
+        profiles = [p.strip() for p in args.profiles.split(",") if p.strip()] or None
+        stats = collect(repo)
+        table = render(stats, profiles, answer_key_issues())
 
-    header = (
-        f"# Profile comparison: {repo.name}\n\n"
-        f"Generated {datetime.now().strftime('%Y-%m-%d %H:%M:%S')} by "
-        "`tools/compare_profiles.py` from the repo's convergence records and "
-        "`calls.jsonl` files.\n\n"
-    )
-    out = Path(args.out) if args.out else repo / COMPARISONS / (
-        datetime.now().strftime("%Y-%m-%dT%H-%M-%S") + ".md"
-    )
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(header + table, encoding="utf-8")
-    print(table, end="")
-    print(f"\nwritten: {out}")
-    return 0
+        header = (
+            f"# Profile comparison: {repo.name}\n\n"
+            f"Generated {datetime.now().strftime('%Y-%m-%d %H:%M:%S')} by "
+            "`tools/compare_profiles.py` from the repo's convergence records and "
+            "`calls.jsonl` files.\n\n"
+        )
+        out = Path(args.out) if args.out else repo / COMPARISONS / (
+            datetime.now().strftime("%Y-%m-%dT%H-%M-%S") + ".md"
+        )
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(header + table, encoding="utf-8")
+        print(table, end="")
+        print(f"\nwritten: {out}")
+        return 0
+    except Exception as exc:  # noqa: BLE001
+        cause = f"{type(exc).__name__}: {exc}"
+        print(f"ERROR: compare_profiles failed: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="compare_profiles failed",
+            where="tools/compare_profiles.py:main",
+            cause=cause,
+            consequence="profile comparison aborted with exit 1",
+        )
+        return 1
 
 
 if __name__ == "__main__":

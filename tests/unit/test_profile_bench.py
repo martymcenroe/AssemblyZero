@@ -15,10 +15,10 @@ TOOLS = REPO / "tools"
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
-import compare_profiles  # noqa: E402
-import speedrun_roll  # noqa: E402
+import compare_profiles
+import speedrun_roll
 
-from assemblyzero.core.seats import builtin_path, load_profile, set_run_profile  # noqa: E402
+from assemblyzero.core.seats import builtin_path, load_profile, set_run_profile
 
 
 def _help(tool: str) -> str:
@@ -33,7 +33,7 @@ def _help(tool: str) -> str:
     env = {**os.environ, "PYTHONIOENCODING": "utf-8", "ASSEMBLYZERO_TELEMETRY": "0"}
     result = subprocess.run(
         [sys.executable, str(TOOLS / tool), "--help"],
-        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        check=False, capture_output=True, text=True, encoding="utf-8", errors="replace",
         cwd=str(REPO), timeout=120, env=env,
     )
     assert result.returncode == 0, result.stderr
@@ -128,9 +128,10 @@ class TestResumeSafety:
 def _roll_spec_graph(target: Path, profile_name: str, run_tag: str, monkeypatch) -> None:
     """The real spec graph, streamed under a profile, as test_mock_roll drives it."""
     from assemblyzero.core.scripted_provider import ScriptedProvider, set_active
-    from assemblyzero.workflows.implementation_spec.graph import create_implementation_spec_graph
-
     from assemblyzero.speedrun.convergence import record_stage_enter, record_terminal
+    from assemblyzero.workflows.implementation_spec.graph import (
+        create_implementation_spec_graph,
+    )
 
     monkeypatch.setenv("SPEEDRUN_RUN_TAG", run_tag)
     set_run_profile(load_profile(builtin_path(profile_name)))
@@ -209,7 +210,10 @@ class TestTheComparison:
         assert out.read_text(encoding="utf-8").count("\n| ") >= 3
 
     def test_the_default_output_lands_under_the_repo(self, tmp_path, capsys):
-        compare_profiles.main(["--repo", str(tmp_path)])
+        records = tmp_path / "data" / "speedrun" / "telemetry" / "run-records.jsonl"
+        records.parent.mkdir(parents=True, exist_ok=True)
+        records.write_text("", encoding="utf-8")
+        assert compare_profiles.main(["--repo", str(tmp_path)]) == 0
         written = list((tmp_path / "data" / "speedrun" / "comparisons").glob("*.md"))
         assert len(written) == 1
 

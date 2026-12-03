@@ -11,7 +11,6 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent.parent
 _GATE_SCRIPT = _PROJECT_ROOT / "tools" / "test-gate.py"
 
@@ -158,7 +157,7 @@ class TestIntegrationBypass:
         result = main(["tests/", "--skip-gate-bypass", "Emergency hotfix for #500"])
         assert result == 0
         captured = capsys.readouterr()
-        assert "WARNING" in captured.err
+        assert "ERROR" in captured.err
         assert "Emergency hotfix" in captured.err
 
     @patch("tools.test_gate.parser.run_pytest")
