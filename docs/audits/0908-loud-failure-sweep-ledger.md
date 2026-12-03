@@ -1899,13 +1899,13 @@ A file is marked read only after every line of it has been read. Each finding is
 | `tools/collect-cross-project-metrics.py:151` | every repo failed | ERROR, return 2 | alerts | call alert_operator |
 | `tools/collect-cross-project-metrics.py:189` | some repos failed | exit 1 after partial snapshot and markdown already written | stops, alerts | write nothing on partial failure and alert |
 | `tools/collect-cross-project-metrics.py:194` | unhandled exceptions (write_snapshot, cache) | traceback, no alert | alerts | wrap main with an alert_operator handler |
-| `tools/compare_profiles.py:94` | records file unreadable/missing | returns []; empty table written, exit 0 | loud, logged, stops, alerts | raise with path and cause |
-| `tools/compare_profiles.py:102` | malformed JSONL line | skipped silently | loud, logged, stops, alerts | raise or exit non-zero with file:line |
-| `tools/compare_profiles.py:103` | fail-open tag | withdrawn convention present | loud, logged, stops, alerts | remove tag and fail loudly |
-| `tools/compare_profiles.py:114` | timestamp unparseable | returns None; stage time silently dropped | loud, logged, stops | raise with the bad value |
-| `tools/compare_profiles.py:121` | review response not JSON | returns ""; counted as "unparsed" in table | loud, logged | ERROR naming the call row |
-| `tools/compare_profiles.py:131` | answer-key audit unreadable | empty set; coverage reported as 0 | loud, logged, stops, alerts | raise |
-| `tools/compare_profiles.py:279` | any of the above degraded reads | exit 0 regardless | stops, alerts | exit non-zero when any read failed |
+| `tools/compare_profiles.py:94` | records file unreadable/missing | returns []; empty table written, exit 0 | loud, logged, stops, alerts | FIXED (#4035): raise with path and cause (`test_94_unreadable_or_missing_records_file_raises`) |
+| `tools/compare_profiles.py:102` | malformed JSONL line | skipped silently | loud, logged, stops, alerts | FIXED (#4035): raise with file:line (`test_102_malformed_jsonl_line_raises_with_file_and_line`) |
+| `tools/compare_profiles.py:103` | fail-open tag | withdrawn convention present | loud, logged, stops, alerts | FIXED (#4035): remove tag and fail loudly (`test_103_no_withdrawn_fail_open_comment_in_source`) |
+| `tools/compare_profiles.py:114` | timestamp unparseable | returns None; stage time silently dropped | loud, logged, stops | FIXED (#4035): raise with bad value (`test_114_unparseable_timestamp_raises_with_value`) |
+| `tools/compare_profiles.py:121` | review response not JSON | returns ""; counted as "unparsed" in table | loud, logged | FIXED (#4035): ERROR naming call row (`test_121_non_json_review_response_logs_error_naming_row`) |
+| `tools/compare_profiles.py:131` | answer-key audit unreadable | empty set; coverage reported as 0 | loud, logged, stops, alerts | FIXED (#4035): raise (`test_131_unreadable_answer_key_audit_raises`) |
+| `tools/compare_profiles.py:279` | any of the above degraded reads | exit 0 regardless | stops, alerts | FIXED (#4035): exit non-zero and alert (`test_279_main_exits_1_and_alerts_on_degraded_read`) |
 | `tools/dependabot_morning_status.py:57` | scheduled-task log missing | stdout note, exit 0 | loud, stops, alerts | ERROR and exit non-zero |
 | `tools/dependabot_morning_status.py:64` | log empty | stdout note, exit 0 | loud, stops, alerts | ERROR and exit non-zero |
 | `tools/dependabot_morning_status.py:76` | nightly run exited non-zero | stdout verdict only, exit 0 | loud, stops, alerts | exit non-zero and alert_operator |
@@ -1968,11 +1968,11 @@ A file is marked read only after every line of it has been read. Each finding is
 | `tools/deploy_boostgauge_landing_workflow.py:246` | Contents PUT fails (branch already created) | HTTPError traceback, partial state | alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
 | `tools/deploy_boostgauge_landing_workflow.py:261` | PR create fails | HTTPError traceback | alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
 | `tools/deploy_boostgauge_landing_workflow.py:320` | any exception | traceback, no alert | alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
-| `tools/enable_wikis.py:57` | gh repo list fails | CalledProcessError traceback; captured stderr never shown | logged, alerts | catch, log stderr at ERROR, alert, re-raise |
-| `tools/enable_wikis.py:63` | unexpected gh output line | ValueError traceback | logged, alerts | raise with the offending line |
-| `tools/enable_wikis.py:70` | network exception mid-fleet | unhandled, loop aborts, partial run, no summary | logged, alerts | catch per repo, ERROR, alert, exit non-zero |
-| `tools/enable_wikis.py:78` | PATCH non-200 | (False, detail) printed FAILED on stdout | loud, alerts | ERROR to stderr and alert_operator |
-| `tools/enable_wikis.py:119` | any repo failed | exit 1, no alert | alerts | call alert_operator |
+| `tools/enable_wikis.py:57` | gh repo list fails | CalledProcessError traceback; captured stderr never shown | logged, alerts | FIXED (#4047): catch, log stderr at ERROR, alert, re-raise (`test_57_gh_repo_list_failure_logs_stderr_alerts_and_reraises`) |
+| `tools/enable_wikis.py:63` | unexpected gh output line | ValueError traceback | logged, alerts | FIXED (#4047): raise with offending line (`test_63_unexpected_gh_output_line_raises_with_line`) |
+| `tools/enable_wikis.py:70` | network exception mid-fleet | unhandled, loop aborts, partial run, no summary | logged, alerts | FIXED (#4047): catch per repo, ERROR, alert, exit non-zero (`test_70_network_exception_caught_per_repo_alerts_and_exits_1`) |
+| `tools/enable_wikis.py:78` | PATCH non-200 | (False, detail) printed FAILED on stdout | loud, alerts | FIXED (#4047): ERROR to stderr and alert_operator (`test_78_patch_non_200_logs_stderr_and_alerts`) |
+| `tools/enable_wikis.py:119` | any repo failed | exit 1, no alert | alerts | FIXED (#4047): call alert_operator (`test_119_any_repo_failure_alerts_and_exits_1`) |
 | `tools/fix_gemini_ack.py:72` | gh auth token fails | CalledProcessError traceback, stderr hidden | logged, alerts | log stderr at ERROR and alert |
 | `tools/fix_gemini_ack.py:104` | GEMINI.md GET fails | HTTPError aborts discovery or fix | alerts | entry handler calls alert_operator |
 | `tools/fix_gemini_ack.py:120` | repo listing page fails | HTTPError traceback | alerts | entry handler calls alert_operator |
@@ -2041,15 +2041,15 @@ A file is marked read only after every line of it has been read. Each finding is
 | `tools/land_aletheia_ci_oidc.py:231` | sentinel missing from payload | stdout ERROR, exit 1 | loud, alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
 | `tools/land_aletheia_ci_oidc.py:258` | PR not mergeable | stdout, exit 1 | loud, alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
 | `tools/land_aletheia_ci_oidc.py:269` | any exception | traceback, no alert | alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
-| `tools/model_scorecard.py:45` | model has no known pricing | invented default price used silently | loud, logged, stops | raise on an unknown model |
-| `tools/model_scorecard.py:56` | raw_response has no token counts | zeros reported as real counts | loud, logged, stops | raise or mark the entry unmeasured |
-| `tools/model_scorecard.py:98` | logs directory missing | no entries; "No data found", exit 0 | loud, stops, alerts | raise when the directory is missing |
-| `tools/model_scorecard.py:105` | malformed log line | skipped silently | loud, logged, stops | raise with file and line |
-| `tools/model_scorecard.py:108` | record lacks timestamp | defaults to year 2000 | loud, logged, stops | raise on missing timestamp |
-| `tools/model_scorecard.py:146` | audit file missing | returns [], workflow stats empty | loud, stops | raise when the file is missing |
-| `tools/model_scorecard.py:155` | malformed audit line | skipped silently | loud, logged, stops | raise with file and line |
-| `tools/model_scorecard.py:238` | no data | stdout, exit 0 | stops, alerts | exit non-zero when inputs were missing |
-| `tools/model_scorecard.py:309` | any exception | traceback, no alert; otherwise always exit 0 | stops, alerts | return an exit code and wrap with an alert_operator handler |
+| `tools/model_scorecard.py:45` | model has no known pricing | invented default price used silently | loud, logged, stops | FIXED (#4081): raise on unknown model (`test_45_unknown_model_raises`) |
+| `tools/model_scorecard.py:56` | raw_response has no token counts | zeros reported as real counts | loud, logged, stops | FIXED (#4081): mark entry unmeasured (`test_56_raw_response_without_tokens_marked_unmeasured`) |
+| `tools/model_scorecard.py:98` | logs directory missing | no entries; "No data found", exit 0 | loud, stops, alerts | FIXED (#4081): raise when directory missing (`test_98_missing_logs_dir_raises`) |
+| `tools/model_scorecard.py:105` | malformed log line | skipped silently | loud, logged, stops | FIXED (#4081): raise with file and line (`test_105_malformed_review_log_line_raises_with_file_and_line`) |
+| `tools/model_scorecard.py:108` | record lacks timestamp | defaults to year 2000 | loud, logged, stops | FIXED (#4081): raise on missing timestamp (`test_108_missing_timestamp_in_review_log_raises`) |
+| `tools/model_scorecard.py:146` | audit file missing | returns [], workflow stats empty | loud, stops | FIXED (#4081): raise when file missing (`test_146_missing_audit_file_raises`) |
+| `tools/model_scorecard.py:155` | malformed audit line | skipped silently | loud, logged, stops | FIXED (#4081): raise with file and line (`test_155_malformed_audit_line_raises_with_file_and_line`) |
+| `tools/model_scorecard.py:238` | no data | stdout, exit 0 | stops, alerts | FIXED (#4081): exit non-zero and alert (`test_238_no_data_exits_1_and_alerts`) |
+| `tools/model_scorecard.py:309` | any exception | traceback, no alert; otherwise always exit 0 | stops, alerts | FIXED (#4081): return exit code and alert handler (`test_309_unhandled_exception_alerts_and_returns_1`) |
 | `tools/prompt_failure_report.py:15` | documented policy | exit 0 even when the telemetry file cannot be found | stops, alerts | exit non-zero when the file is missing |
 | `tools/prompt_failure_report.py:54` | telemetry file missing (e.g. wrong --repo) | stdout note, exit 0 | loud, stops, alerts | ERROR and exit non-zero |
 | `tools/prove_idle_timeout.py:131` | a proof half fails | FAIL lines on stdout, exit 1 | loud, alerts | ERROR to stderr and alert_operator |
@@ -2680,12 +2680,12 @@ A file is marked read only after every line of it has been read. Each finding is
 | `tools/stash_audit.py:99` | the stash has no third parent | returns [] | compliant | none |
 | `tools/stash_audit.py:116` | git show fails | None; on the stash side classify raises AuditError; on the ref side it becomes ABSENT, so "DO NOT DROP" and exit 1 | compliant | none |
 | `tools/stash_audit.py:236` | the audit cannot run | ERROR on stderr, exit 2 | alerts | FIXED (#4111): calls alert_operator on AuditError before returning EXIT_ERROR; test_236_audit_error_alerts_and_exits_2 in tests/unit/test_helper_tools_loud_failure_4637.py |
-| `tools/test-gate.py:57` | bad argument | ERROR on stderr, exit 2 | alerts | alert_operator |
-| `tools/test-gate.py:116` | the skip parser matched nothing (format change or crashed pytest) | read as "no skips"; returns pytest's code and the gate passes | loud, logged, alerts | confirm pytest produced a summary before concluding there are no skips |
-| `tools/test-gate.py:123` | the skip gate is bypassed | WARNING; returns pytest's exit code, so the gate is skipped | loud, stops, alerts | log at ERROR and alert on every bypass |
-| `tools/test-gate.py:141` | no audit block | stderr, exit 1 | alerts | alert_operator |
-| `tools/test-gate.py:178` | unaudited skips | stderr, exit 1 | alerts | alert_operator |
-| `tools/test-gate.py:200` | unverified critical skips | stderr, exit 1 | alerts | alert_operator |
+| `tools/test-gate.py:57` | bad argument | ERROR on stderr, exit 2 | alerts | FIXED (#4112): alert_operator (`test_57_bad_argument_alerts_and_exits_2`) |
+| `tools/test-gate.py:116` | the skip parser matched nothing (format change or crashed pytest) | read as "no skips"; returns pytest's code and the gate passes | loud, logged, alerts | FIXED (#4112): confirm pytest produced summary before passing (`test_116_missing_pytest_summary_refuses_pass_and_alerts`) |
+| `tools/test-gate.py:123` | the skip gate is bypassed | WARNING; returns pytest's exit code, so the gate is skipped | loud, stops, alerts | FIXED (#4112): log ERROR and alert on bypass (`test_123_skip_gate_bypass_logs_error_and_alerts`) |
+| `tools/test-gate.py:141` | no audit block | stderr, exit 1 | alerts | FIXED (#4112): alert_operator (`test_141_no_audit_block_alerts_and_returns_1`) |
+| `tools/test-gate.py:178` | unaudited skips | stderr, exit 1 | alerts | FIXED (#4112): alert_operator (`test_178_unaudited_skips_alerts_and_returns_1`) |
+| `tools/test-gate.py:200` | unverified critical skips | stderr, exit 1 | alerts | FIXED (#4112): alert_operator (`test_200_unverified_critical_skips_alerts_and_returns_1`) |
 | `tools/test_gate/parser.py:62` | pytest times out | returns (1, "", message); the caller prints it to stderr and exits 1 | loud, alerts | raise with an ERROR log, or have the caller alert |
 | `tools/test_gate/parser.py:72` | pytest cannot be found | returns (1, "", message) | loud, alerts | raise with an ERROR log and alert |
 | `tools/update_clio_repo_metadata.py:104` | network error (ConnectionError/Timeout is not caught) | unhandled traceback | loud, logged, alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |

@@ -14,6 +14,7 @@ Examples:
 
 from __future__ import annotations
 
+import re
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -23,6 +24,7 @@ _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
+from assemblyzero.core import alert
 from tools.test_gate.auditor import find_audit_block, validate_audit
 from tools.test_gate.parser import (
     DEFAULT_PYTEST_TIMEOUT,
@@ -32,16 +34,30 @@ from tools.test_gate.parser import (
     run_pytest,
 )
 
+_PYTEST_SUMMARY_RE = re.compile(
+    r"={2,}\s+.*(?:passed|failed|error|errors|skipped|xfailed|xpassed|deselected|no tests ran)",
+    re.IGNORECASE,
+)
+
+
+def _bad_arg(cause: str) -> None:
+    print(f"ERROR: {cause}", file=sys.stderr)
+    alert.alert_operator(
+        what="test-gate rejected invalid CLI argument",
+        where="tools/test-gate.py:_parse_gate_args",
+        cause=cause,
+        consequence="test gate aborted with exit 2",
+    )
+    sys.exit(2)
+
 
 def _parse_timeout_value(raw: str) -> int:
     try:
         value = int(raw)
     except ValueError:
-        print(f"ERROR: --timeout must be a non-negative integer, got {raw!r}", file=sys.stderr)
-        sys.exit(2)
+        _bad_arg(f"--timeout must be a non-negative integer, got {raw!r}")
     if value < 0:
-        print(f"ERROR: --timeout must be >= 0 (0 disables timeout), got {value}", file=sys.stderr)
-        sys.exit(2)
+        _bad_arg(f"--timeout must be >= 0 (0 disables timeout), got {value}")
     return value
 
 
@@ -67,9 +83,7 @@ def _parse_gate_args(
                 audit_file = Path(args[i + 1])
                 i += 2
                 continue
-            else:
-                print("ERROR: --audit-file requires a path argument", file=sys.stderr)
-                sys.exit(2)
+            _bad_arg("--audit-file requires a path argument")
 
         elif arg == "--strict":
             strict = True
@@ -81,21 +95,14 @@ def _parse_gate_args(
                 bypass_reason = args[i + 1]
                 i += 2
                 continue
-            else:
-                print(
-                    "ERROR: --skip-gate-bypass requires a justification string",
-                    file=sys.stderr,
-                )
-                sys.exit(2)
+            _bad_arg("--skip-gate-bypass requires a justification string")
 
         elif arg == "--timeout":
             if i + 1 < len(args):
                 timeout = _parse_timeout_value(args[i + 1])
                 i += 2
                 continue
-            else:
-                print("ERROR: --timeout requires a non-negative integer (seconds)", file=sys.stderr)
-                sys.exit(2)
+            _bad_arg("--timeout requires a non-negative integer (seconds)")
 
         elif arg.startswith("--timeout="):
             timeout = _parse_timeout_value(arg.split("=", 1)[1])
@@ -117,9 +124,13 @@ def main(args: list[str] | None = None) -> int:
 
     # Validate bypass reason if provided
     if bypass_reason is not None and not bypass_reason.strip():
-        print(
-            "ERROR: --skip-gate-bypass requires a non-empty justification string",
-            file=sys.stderr,
+        cause = "--skip-gate-bypass requires a non-empty justification string"
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="test-gate rejected empty bypass reason",
+            where="tools/test-gate.py:main",
+            cause=cause,
+            consequence="test gate aborted with exit 2",
         )
         return 2
 
@@ -139,24 +150,32 @@ def main(args: list[str] | None = None) -> int:
     skipped = parse_skipped_tests(stdout)
     skipped = detect_critical_tests(skipped)
 
-    # If no skips, return pytest exit code directly
+    # If no skips, confirm pytest actually emitted a summary line before passing (#4112)
     if not skipped:
+        if exit_code == 0 and not _PYTEST_SUMMARY_RE.search(stdout or ""):
+            cause = "pytest exited 0 without a recognizable summary line; skip parser cannot confirm zero skips"
+            print(f"ERROR: {cause}", file=sys.stderr)
+            alert.alert_operator(
+                what="test-gate saw pytest output without summary line",
+                where="tools/test-gate.py:main",
+                cause=cause,
+                consequence="test gate refused to pass and returned exit 1",
+            )
+            return 1
         return exit_code
 
-    # Handle bypass
+    # Handle bypass (#4112: log at ERROR and alert on every bypass)
     if bypass_reason is not None:
         timestamp = datetime.now(UTC).isoformat()
-        print(
-            f"\nWARNING: Test gate bypassed at {timestamp}",
-            file=sys.stderr,
-        )
-        print(
-            f"WARNING: Bypass reason: {bypass_reason}",
-            file=sys.stderr,
-        )
-        print(
-            f"WARNING: {len(skipped)} skipped test(s) were NOT audited",
-            file=sys.stderr,
+        cause = f"Test gate bypassed at {timestamp}: {bypass_reason} ({len(skipped)} skipped test(s) NOT audited)"
+        print(f"\nERROR: Test gate bypassed at {timestamp}", file=sys.stderr)
+        print(f"ERROR: Bypass reason: {bypass_reason}", file=sys.stderr)
+        print(f"ERROR: {len(skipped)} skipped test(s) were NOT audited", file=sys.stderr)
+        alert.alert_operator(
+            what="test-gate skip audit bypassed",
+            where="tools/test-gate.py:main",
+            cause=cause,
+            consequence=f"skip audit bypassed; returning pytest exit {exit_code}",
         )
         return exit_code
 
@@ -195,6 +214,12 @@ def main(args: list[str] | None = None) -> int:
             "\nOr use --skip-gate-bypass \"reason\" for emergencies.",
             file=sys.stderr,
         )
+        alert.alert_operator(
+            what="test-gate failed: no SKIPPED TEST AUDIT block found",
+            where="tools/test-gate.py:main",
+            cause=f"{len(skipped)} skipped test(s) with no audit block",
+            consequence="test gate exited 1",
+        )
         return 1
 
     # Validate audit
@@ -219,6 +244,12 @@ def main(args: list[str] | None = None) -> int:
             "\nAdd entries to your audit block for these tests.",
             file=sys.stderr,
         )
+        alert.alert_operator(
+            what="test-gate failed: unaudited skipped tests",
+            where="tools/test-gate.py:main",
+            cause=", ".join(t["name"] for t in unaudited[:10]),
+            consequence="test gate exited 1",
+        )
         return 1
 
     if unverified:
@@ -238,6 +269,12 @@ def main(args: list[str] | None = None) -> int:
         print(
             "\nChange status to VERIFIED or EXPECTED after review.",
             file=sys.stderr,
+        )
+        alert.alert_operator(
+            what="test-gate failed: unverified critical skipped tests",
+            where="tools/test-gate.py:main",
+            cause=", ".join(t["name"] for t in unverified[:10]),
+            consequence="test gate exited 1",
         )
         return 1
 

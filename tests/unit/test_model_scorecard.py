@@ -1,25 +1,27 @@
 """Unit tests for tools/model_scorecard.py."""
 
 import json
-import pytest
-from datetime import datetime, timezone
-from pathlib import Path
 
 # Import under test — add tools/ to path since it's not a package
 import sys
+from datetime import UTC, datetime
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
 sys.path.insert(0, str(Path(__file__).parent.parent.parent / "tools"))
+
 from model_scorecard import (
     MODEL_PRICING,
-    extract_tokens_from_raw,
-    estimate_cost,
-    parse_review_logs,
-    parse_workflow_audit,
     aggregate_by_model,
     aggregate_workflow_stats,
+    estimate_cost,
+    extract_tokens_from_raw,
+    parse_review_logs,
     parse_timestamp,
+    parse_workflow_audit,
 )
-
-from unittest.mock import patch
 
 from assemblyzero.core.config import FORBIDDEN_MODELS, REVIEWER_MODEL
 from assemblyzero.core.gemini_client import GeminiClient
@@ -107,10 +109,9 @@ class TestEstimateCost:
         cost = estimate_cost("claude:sonnet", 1_000_000, 1_000_000)
         assert cost == pytest.approx(18.00)
 
-    def test_unknown_model_uses_default(self):
-        cost = estimate_cost("unknown-model", 1_000_000, 1_000_000)
-        # Default: $5/M input, $25/M output
-        assert cost == pytest.approx(30.00)
+    def test_unknown_model_raises(self):
+        with pytest.raises(ValueError, match="unknown model"):
+            estimate_cost("unknown-model", 1_000_000, 1_000_000)
 
     def test_zero_tokens(self):
         assert estimate_cost(FIXTURE_MODEL, 0, 0) == 0.0
@@ -169,11 +170,11 @@ class TestParseReviewLogs:
     def test_since_filter(self, tmp_path):
         logs_dir = self._write_log(tmp_path, [
             {"timestamp": "2026-01-15T10:00:00+00:00", "node": "review_lld",
-             "model": "m1", "verdict": "BLOCK", "issue_id": 1, "duration_ms": 100, "raw_response": ""},
+             "model": FIXTURE_MODEL, "verdict": "BLOCK", "issue_id": 1, "duration_ms": 100, "raw_response": ""},
             {"timestamp": "2026-02-15T10:00:00+00:00", "node": "review_lld",
-             "model": "m1", "verdict": "APPROVED", "issue_id": 2, "duration_ms": 200, "raw_response": ""},
+             "model": FIXTURE_MODEL, "verdict": "APPROVED", "issue_id": 2, "duration_ms": 200, "raw_response": ""},
         ])
-        since = datetime(2026, 2, 1, tzinfo=timezone.utc)
+        since = datetime(2026, 2, 1, tzinfo=UTC)
         entries = parse_review_logs(logs_dir, since=since)
         assert len(entries) == 1
         assert entries[0]["issue_id"] == 2
@@ -181,21 +182,21 @@ class TestParseReviewLogs:
     def test_node_filter(self, tmp_path):
         logs_dir = self._write_log(tmp_path, [
             {"timestamp": "2026-02-01T10:00:00+00:00", "node": "design_lld",
-             "model": "m1", "verdict": "DRAFTED", "issue_id": 1, "duration_ms": 100, "raw_response": ""},
+             "model": FIXTURE_MODEL, "verdict": "DRAFTED", "issue_id": 1, "duration_ms": 100, "raw_response": ""},
             {"timestamp": "2026-02-01T11:00:00+00:00", "node": "review_lld",
-             "model": "m1", "verdict": "APPROVED", "issue_id": 1, "duration_ms": 200, "raw_response": ""},
+             "model": FIXTURE_MODEL, "verdict": "APPROVED", "issue_id": 1, "duration_ms": 200, "raw_response": ""},
         ])
         entries = parse_review_logs(logs_dir, node_filter="review_lld")
         assert len(entries) == 1
         assert entries[0]["node"] == "review_lld"
 
-    def test_malformed_json_skipped(self, tmp_path):
+    def test_malformed_json_raises(self, tmp_path):
         logs_dir = tmp_path / "logs"
         logs_dir.mkdir()
         log_file = logs_dir / "bad.jsonl"
         log_file.write_text("not json\n{bad\n", encoding="utf-8")
-        entries = parse_review_logs(logs_dir)
-        assert entries == []
+        with pytest.raises(ValueError, match="bad.jsonl:1"):
+            parse_review_logs(logs_dir)
 
 
 class TestAggregateByModel:
@@ -265,9 +266,9 @@ class TestParseWorkflowAudit:
         assert len(events) == 1
         assert events[0]["event"] == "complete"
 
-    def test_missing_file(self, tmp_path):
-        events = parse_workflow_audit(tmp_path / "nonexistent.jsonl")
-        assert events == []
+    def test_missing_file_raises(self, tmp_path):
+        with pytest.raises(FileNotFoundError, match="workflow audit file not found"):
+            parse_workflow_audit(tmp_path / "nonexistent.jsonl")
 
 
 class TestAggregateWorkflowStats:
@@ -283,7 +284,7 @@ class TestAggregateWorkflowStats:
         for i, e in enumerate(events):
             e["issue_number"] = i
             e["workflow_type"] = "lld"
-            e["timestamp"] = datetime(2026, 2, 1, tzinfo=timezone.utc)
+            e["timestamp"] = datetime(2026, 2, 1, tzinfo=UTC)
 
         stats = aggregate_workflow_stats(events)
         assert stats["completions"] == 3
