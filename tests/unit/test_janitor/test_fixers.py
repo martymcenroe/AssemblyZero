@@ -6,6 +6,8 @@ Test IDs: T110-T140, T230-T260
 
 from unittest.mock import MagicMock, call, patch
 
+import pytest
+
 from assemblyzero.workflows.janitor.fixers import (
     create_fix_commit,
     fix_broken_links,
@@ -13,6 +15,11 @@ from assemblyzero.workflows.janitor.fixers import (
     generate_commit_message,
 )
 from assemblyzero.workflows.janitor.state import Finding
+
+
+@pytest.fixture(autouse=True)
+def _fake_ses_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("assemblyzero.core.alert._ses_client", lambda: MagicMock())
 
 
 class TestFixBrokenLinks:
@@ -145,7 +152,7 @@ class TestFixBrokenLinks:
         assert actions == []
 
     def test_fix_broken_links_nonexistent_file(self, tmp_path):
-        """fix_broken_links handles missing source file gracefully."""
+        """fix_broken_links raises loudly on missing source file."""
         findings = [
             Finding(
                 probe="links",
@@ -158,8 +165,8 @@ class TestFixBrokenLinks:
                 fix_data={"old_link": "./old.md", "new_link": "./new.md"},
             )
         ]
-        actions = fix_broken_links(findings, str(tmp_path), dry_run=False)
-        assert actions == []
+        with pytest.raises(FileNotFoundError):
+            fix_broken_links(findings, str(tmp_path), dry_run=False)
 
 
 class TestFixStaleWorktrees:
@@ -253,7 +260,7 @@ class TestFixStaleWorktrees:
             )
         ]
 
-        with patch("assemblyzero.workflows.janitor.fixers.run_command") as mock_run:
+        with patch("assemblyzero.workflows.janitor.fixers.run_command"):
             actions = fix_stale_worktrees(findings, "/home/user/repo", dry_run=True)
 
         assert "Would prune" in actions[0].description

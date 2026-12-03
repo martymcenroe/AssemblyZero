@@ -2,8 +2,8 @@
   "_comment": "Undeclared fail-open sites known at the time this was written (#2475). CI fails on any key not listed here. To clear one, either make the site fail closed or write '# fail-open: <reason>' on it, then regenerate with tools/audit_fail_open.py --write-baseline. Do not add keys by hand: the point is that each removal is a decision somebody made in the code.",
   "measured_against": {
     "files_scanned": 320,
-    "sites_examined": 11508,
-    "findings_total": 136
+    "sites_examined": 11506,
+    "findings_total": 124
   },
   "undeclared": [
     "assemblyzero/core/capacity.py::parse_reset_time::except_handler::0",
@@ -49,19 +49,7 @@
     "assemblyzero/workflows/implementation_spec/nodes/validate_completeness.py::check_call_signatures_match::except_handler::0",
     "assemblyzero/workflows/implementation_spec/nodes/validate_completeness.py::check_pattern_references_valid::except_handler::0",
     "assemblyzero/workflows/implementation_spec/nodes/validate_completeness.py::check_spec_test_functions_have_assertions::except_handler::0",
-    "assemblyzero/workflows/janitor/fixers.py::create_fix_pr::except_handler::0",
-    "assemblyzero/workflows/janitor/fixers.py::fix_broken_links::except_handler::0",
-    "assemblyzero/workflows/janitor/probes/__init__.py::run_probe_safe::except_handler::0",
-    "assemblyzero/workflows/janitor/probes/drift.py::probe_drift::except_handler::0",
-    "assemblyzero/workflows/janitor/probes/harvest.py::probe_harvest::except_handler::0",
-    "assemblyzero/workflows/janitor/probes/harvest.py::probe_harvest::except_handler::1",
-    "assemblyzero/workflows/janitor/probes/links.py::extract_internal_links::except_handler::0",
     "assemblyzero/workflows/janitor/probes/links.py::resolve_link::except_handler::0",
-    "assemblyzero/workflows/janitor/probes/todo.py::extract_todos::except_handler::0",
-    "assemblyzero/workflows/janitor/probes/todo.py::get_line_date::except_handler::0",
-    "assemblyzero/workflows/janitor/probes/worktrees.py::get_branch_last_commit_date::except_handler::0",
-    "assemblyzero/workflows/janitor/reporter.py::GitHubReporter.find_existing_report::except_handler::0",
-    "assemblyzero/workflows/janitor/reporter.py::GitHubReporter.find_existing_report::except_handler::1",
     "assemblyzero/workflows/narration.py::_gate_is_off::except_handler::0",
     "assemblyzero/workflows/orchestrator/graph.py::_write_run_record::except_handler::0",
     "assemblyzero/workflows/orchestrator/graph.py::orchestrate::except_handler::0",

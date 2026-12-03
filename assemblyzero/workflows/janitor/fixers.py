@@ -5,11 +5,17 @@ Issue #94: Lu-Tze: The Janitor
 
 from __future__ import annotations
 
-from assemblyzero.utils.shell import run_command
+import logging
 import os
+import subprocess
+import sys
 from collections import defaultdict
 
+from assemblyzero.core.alert import alert_operator
+from assemblyzero.utils.shell import run_command
 from assemblyzero.workflows.janitor.state import Finding, FixAction
+
+logger = logging.getLogger(__name__)
 
 # Deterministic commit message templates — no LLM usage
 COMMIT_TEMPLATES: dict[str, str] = {
@@ -46,8 +52,16 @@ def fix_broken_links(
         try:
             with open(abs_path, encoding="utf-8") as fh:
                 content = fh.read()
-        except OSError:
-            continue
+        except OSError as exc:
+            logger.exception("Failed to read %s while fixing broken links", abs_path)
+            print(f"ERROR: Failed to read {abs_path}: {exc}", file=sys.stderr)
+            alert_operator(
+                what="read markdown file to fix broken links",
+                where="assemblyzero/workflows/janitor/fixers.py fix_broken_links",
+                cause=f"OSError reading {abs_path}: {exc}",
+                consequence="broken link auto-fix aborted",
+            )
+            raise
 
         original_content = content
         for finding in file_findings:
@@ -97,12 +111,27 @@ def fix_stale_worktrees(
         branch = finding.fix_data.get("branch", "unknown")
 
         if not dry_run:
-            run_command(
+            result = run_command(
                 ["git", "worktree", "remove", wt_path],
                 cwd=repo_root,
                 capture_output=True,
                 text=True,
             )
+            if result.returncode != 0:
+                stderr = (result.stderr or "").strip()
+                cause = (
+                    f"git worktree remove {wt_path} failed "
+                    f"(rc={result.returncode}): {stderr or 'no stderr'}"
+                )
+                logger.error("%s", cause)
+                print(f"ERROR: {cause}", file=sys.stderr)
+                alert_operator(
+                    what="remove stale git worktree",
+                    where="assemblyzero/workflows/janitor/fixers.py fix_stale_worktrees",
+                    cause=cause,
+                    consequence="stale worktree auto-fix aborted",
+                )
+                raise RuntimeError(cause)
 
         actions.append(
             FixAction(
@@ -133,15 +162,41 @@ def create_fix_commit(
     if not files:
         return
 
-    run_command(["git", "add"] + files, cwd=repo_root, check=True)
+    try:
+        run_command(["git", "add"] + files, cwd=repo_root, check=True)
+    except (subprocess.CalledProcessError, OSError) as exc:
+        cause = f"git add failed in {repo_root} for {files}: {exc}"
+        logger.exception("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert_operator(
+            what="stage janitor auto-fix files with git add",
+            where="assemblyzero/workflows/janitor/fixers.py create_fix_commit",
+            cause=cause,
+            consequence="janitor fix commit aborted",
+        )
+        raise
+
     result = run_command(
         ["git", "commit", "-m", message],
         cwd=repo_root,
         capture_output=True,
         text=True,
     )
-    # Ignore "nothing to commit" errors
+    # Tolerate "nothing to commit" as a legitimate idempotent state
     if result.returncode != 0 and "nothing to commit" not in result.stdout:
+        detail = (result.stderr or result.stdout or "").strip()
+        cause = (
+            f"git commit failed in {repo_root} for category={category} "
+            f"(rc={result.returncode}): {detail or 'no output'}"
+        )
+        logger.error("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert_operator(
+            what="commit janitor auto-fix changes",
+            where="assemblyzero/workflows/janitor/fixers.py create_fix_commit",
+            cause=cause,
+            consequence="janitor fix commit aborted",
+        )
         result.check_returncode()
 
 
@@ -160,11 +215,11 @@ def generate_commit_message(
 
 def create_fix_pr(
     repo_root: str, branch_name: str, commit_message: str
-) -> str | None:
+) -> str:
     """Create a PR from the current fix branch.
 
     Creates a new branch, pushes, and uses `gh pr create`.
-    Returns the PR URL or None if creation fails.
+    Raises loudly and alerts operator if any step fails.
     """
     try:
         run_command(
@@ -197,8 +252,45 @@ def create_fix_pr(
             capture_output=True,
             text=True,
         )
-        if result.returncode == 0:
-            return result.stdout.strip()
-        return None
-    except Exception:
-        return None
+    except Exception as exc:
+        cause = f"Failed to create janitor fix PR for branch {branch_name}: {exc}"
+        logger.exception("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert_operator(
+            what="create janitor auto-fix PR",
+            where="assemblyzero/workflows/janitor/fixers.py create_fix_pr",
+            cause=cause,
+            consequence="janitor auto-fix PR not created",
+        )
+        raise
+
+    if result.returncode != 0:
+        stderr = (result.stderr or "").strip()
+        cause = (
+            f"gh pr create failed for branch {branch_name} "
+            f"(rc={result.returncode}): {stderr or 'no stderr'}"
+        )
+        logger.error("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert_operator(
+            what="create janitor auto-fix PR via gh pr create",
+            where="assemblyzero/workflows/janitor/fixers.py create_fix_pr",
+            cause=cause,
+            consequence="janitor auto-fix PR not created",
+        )
+        raise RuntimeError(cause)
+
+    pr_url = (result.stdout or "").strip()
+    if not pr_url:
+        cause = f"gh pr create succeeded but returned empty PR URL for branch {branch_name}"
+        logger.error("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert_operator(
+            what="verify janitor auto-fix PR URL",
+            where="assemblyzero/workflows/janitor/fixers.py create_fix_pr",
+            cause=cause,
+            consequence="janitor auto-fix PR URL unavailable",
+        )
+        raise RuntimeError(cause)
+
+    return pr_url

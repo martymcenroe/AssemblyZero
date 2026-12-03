@@ -5,11 +5,15 @@ Issue #94: Lu-Tze: The Janitor
 
 from __future__ import annotations
 
+import logging
+import sys
+from datetime import UTC, datetime
+
 from assemblyzero.utils.git import parse_branch_names
 from assemblyzero.utils.shell import run_command
-from datetime import datetime, timezone
-
 from assemblyzero.workflows.janitor.state import Finding, ProbeResult
+
+logger = logging.getLogger(__name__)
 
 # Worktrees with no commits in this many days AND branch merged are considered stale
 STALE_DAYS_THRESHOLD = 14
@@ -60,10 +64,8 @@ def probe_worktrees(repo_root: str) -> ProbeResult:
         short_branch = branch.replace("refs/heads/", "")
 
         last_commit = get_branch_last_commit_date(repo_root, short_branch)
-        if last_commit is None:
-            continue
 
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         age_days = (now - last_commit).days
 
         if age_days >= STALE_DAYS_THRESHOLD and is_branch_merged(
@@ -105,7 +107,14 @@ def list_worktrees(repo_root: str) -> list[dict]:
         text=True,
     )
     if result.returncode != 0:
-        return []
+        stderr = (result.stderr or "").strip()
+        cause = (
+            f"git worktree list --porcelain failed in {repo_root} "
+            f"(rc={result.returncode}): {stderr or 'no stderr'}"
+        )
+        logger.error("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        raise RuntimeError(cause)
 
     worktrees: list[dict] = []
     current: dict = {}
@@ -142,10 +151,11 @@ def list_worktrees(repo_root: str) -> list[dict]:
 
 def get_branch_last_commit_date(
     repo_root: str, branch: str
-) -> datetime | None:
+) -> datetime:
     """Get the date of the most recent commit on a branch.
 
-    Returns None if the branch doesn't exist.
+    Raises RuntimeError on git log failure and ValueError if the commit date
+    is empty or invalid ISO 8601.
     """
     result = run_command(
         ["git", "log", "-1", "--format=%aI", branch],
@@ -154,16 +164,29 @@ def get_branch_last_commit_date(
         text=True,
     )
     if result.returncode != 0:
-        return None
+        stderr = (result.stderr or "").strip()
+        cause = (
+            f"git log failed for branch {branch!r} in {repo_root} "
+            f"(rc={result.returncode}): {stderr or 'no stderr'}"
+        )
+        logger.error("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        raise RuntimeError(cause)
 
     date_str = result.stdout.strip()
     if not date_str:
-        return None
+        cause = f"git log returned empty commit date for branch {branch!r} in {repo_root}"
+        logger.error("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        raise ValueError(cause)
 
     try:
         return datetime.fromisoformat(date_str)
-    except ValueError:
-        return None
+    except ValueError as exc:
+        cause = f"Invalid ISO 8601 commit date {date_str!r} for branch {branch!r}"
+        logger.exception("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        raise ValueError(cause) from exc
 
 
 def is_branch_merged(
@@ -182,6 +205,13 @@ def is_branch_merged(
         text=True,
     )
     if result.returncode != 0:
-        return False
+        stderr = (result.stderr or "").strip()
+        cause = (
+            f"git branch --merged {target!r} failed in {repo_root} "
+            f"(rc={result.returncode}): {stderr or 'no stderr'}"
+        )
+        logger.error("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        raise RuntimeError(cause)
 
     return branch in parse_branch_names(result.stdout)

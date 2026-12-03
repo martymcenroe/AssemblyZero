@@ -25,6 +25,11 @@ from assemblyzero.workflows.janitor.state import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _fake_ses_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("assemblyzero.core.alert._ses_client", lambda: MagicMock())
+
+
 class TestLocalFileReporter:
     """Test LocalFileReporter. T150-T170, T270-T290, T380."""
 
@@ -67,7 +72,7 @@ class TestLocalFileReporter:
 
     def test_creates_janitor_reports_dir(self, tmp_path):
         """LocalFileReporter creates janitor-reports/ directory on init."""
-        reporter = LocalFileReporter(str(tmp_path))
+        LocalFileReporter(str(tmp_path))
         assert (tmp_path / "janitor-reports").is_dir()
 
     def test_create_report_filename_format(self, tmp_path):
@@ -233,28 +238,26 @@ class TestGitHubReporter:
                 )
 
     def test_find_existing_report_gh_failure(self):
-        """find_existing_report returns None when gh CLI fails."""
+        """find_existing_report raises RuntimeError when gh CLI fails."""
         with patch("subprocess.run") as mock_run:
             mock_run.side_effect = [
                 MagicMock(returncode=0),  # auth
-                MagicMock(returncode=1, stdout=""),  # list fails
+                MagicMock(returncode=1, stdout="", stderr="API error"),  # list fails
             ]
             reporter = GitHubReporter("/repo")
-            result = reporter.find_existing_report()
-
-        assert result is None
+            with pytest.raises(RuntimeError, match="gh issue list failed"):
+                reporter.find_existing_report()
 
     def test_find_existing_report_invalid_json(self):
-        """find_existing_report returns None on invalid JSON response."""
+        """find_existing_report raises ValueError on invalid JSON response."""
         with patch("subprocess.run") as mock_run:
             mock_run.side_effect = [
                 MagicMock(returncode=0),  # auth
                 MagicMock(returncode=0, stdout="not valid json"),  # bad json
             ]
             reporter = GitHubReporter("/repo")
-            result = reporter.find_existing_report()
-
-        assert result is None
+            with pytest.raises(ValueError, match="Failed to parse gh issue list"):
+                reporter.find_existing_report()
 
     def test_update_report_extracts_issue_number_from_url(self):
         """update_report correctly extracts issue number from various URL formats."""

@@ -6,8 +6,7 @@ Issue #94: Lu-Tze: The Janitor
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Literal, TypedDict
-
+from typing import Literal, NotRequired, TypedDict
 
 # --- Type aliases ---
 Severity = Literal["info", "warning", "critical"]
@@ -72,3 +71,6 @@ class JanitorState(TypedDict):
     # Reporter results (populated by N2_Reporter)
     report_url: str | None
     exit_code: int
+
+    # Halt reason (populated on loud failure, routed to HALT)
+    halt_reason: NotRequired[str | None]

@@ -7,7 +7,9 @@ Runs drift analysis and returns probe-compatible result.
 from __future__ import annotations
 
 import logging
+import sys
 
+from assemblyzero.core.alert import alert_operator
 from assemblyzero.workflows.death.drift_scorer import build_drift_report
 from assemblyzero.workflows.janitor.state import Finding, ProbeResult
 
@@ -48,10 +50,13 @@ def probe_drift(codebase_root: str) -> ProbeResult:
             findings=findings,
         )
     except Exception as exc:
-        logger.error("Drift probe failed: %s", exc)
-        return ProbeResult(
-            probe="drift",
-            status="error",
-            findings=[],
-            error_message=f"{type(exc).__name__}: {exc}",
+        cause = f"{type(exc).__name__}: {exc}"
+        logger.exception("Drift probe failed for %s: %s", codebase_root, cause)
+        print(f"ERROR: Drift probe failed for {codebase_root}: {cause}", file=sys.stderr)
+        alert_operator(
+            what="run janitor drift probe",
+            where="assemblyzero/workflows/janitor/probes/drift.py probe_drift",
+            cause=cause,
+            consequence="drift probe failed loudly; janitor run must halt",
         )
+        raise

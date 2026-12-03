@@ -7,12 +7,16 @@ Issue #94: Lu-Tze: The Janitor
 
 from __future__ import annotations
 
-from assemblyzero.utils.shell import run_command
+import logging
 import os
 import re
-from datetime import datetime, timedelta, timezone
+import sys
+from datetime import UTC, datetime, timedelta
 
+from assemblyzero.utils.shell import run_command
 from assemblyzero.workflows.janitor.state import Finding, ProbeResult
+
+logger = logging.getLogger(__name__)
 
 # TODOs older than this many days are flagged
 STALE_TODO_DAYS = 30
@@ -30,17 +34,15 @@ def probe_todo(repo_root: str) -> ProbeResult:
     """
     source_files = find_source_files(repo_root)
     findings: list[Finding] = []
-    cutoff = datetime.now(timezone.utc) - timedelta(days=STALE_TODO_DAYS)
+    cutoff = datetime.now(UTC) - timedelta(days=STALE_TODO_DAYS)
 
     for rel_path in source_files:
         abs_path = os.path.join(repo_root, rel_path)
         todos = extract_todos(abs_path)
         for line_number, comment_text in todos:
             line_date = get_line_date(repo_root, rel_path, line_number)
-            if line_date is None:
-                continue
             if line_date < cutoff:
-                age_days = (datetime.now(timezone.utc) - line_date).days
+                age_days = (datetime.now(UTC) - line_date).days
                 findings.append(
                     Finding(
                         probe="todo",
@@ -73,7 +75,14 @@ def find_source_files(repo_root: str) -> list[str]:
         text=True,
     )
     if result.returncode != 0:
-        return []
+        stderr = (result.stderr or "").strip()
+        cause = (
+            f"git ls-files failed in {repo_root} "
+            f"(rc={result.returncode}): {stderr or 'no stderr'}"
+        )
+        logger.error("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        raise RuntimeError(cause)
     return [f for f in result.stdout.strip().splitlines() if f]
 
 
@@ -89,17 +98,23 @@ def extract_todos(file_path: str) -> list[tuple[int, str]]:
                 match = _TODO_PATTERN.search(line)
                 if match:
                     results.append((line_num, match.group(0)))
-    except OSError:
-        pass
+    except OSError as exc:
+        logger.exception("Failed to read source file %s for TODO scan", file_path)
+        print(
+            f"ERROR: Failed to read source file {file_path}: {exc}",
+            file=sys.stderr,
+        )
+        raise
     return results
 
 
 def get_line_date(
     repo_root: str, file_path: str, line_number: int
-) -> datetime | None:
+) -> datetime:
     """Use git blame to determine when a specific line was last modified.
 
-    Returns None if file is not tracked or blame fails.
+    Raises RuntimeError on git blame failure and ValueError if author-time
+    is missing or unparseable.
     """
     result = run_command(
         [
@@ -115,14 +130,32 @@ def get_line_date(
         text=True,
     )
     if result.returncode != 0:
-        return None
+        stderr = (result.stderr or "").strip()
+        cause = (
+            f"git blame failed for {file_path}:{line_number} in {repo_root} "
+            f"(rc={result.returncode}): {stderr or 'no stderr'}"
+        )
+        logger.error("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        raise RuntimeError(cause)
 
     for line in result.stdout.splitlines():
         if line.startswith("author-time "):
             try:
                 timestamp = int(line[len("author-time ") :])
-                return datetime.fromtimestamp(timestamp, tz=timezone.utc)
-            except (ValueError, OSError):
-                return None
+                return datetime.fromtimestamp(timestamp, tz=UTC)
+            except (ValueError, OSError) as exc:
+                cause = (
+                    f"Failed to parse git blame author-time for "
+                    f"{file_path}:{line_number}: {line!r}"
+                )
+                logger.exception("%s", cause)
+                print(f"ERROR: {cause}", file=sys.stderr)
+                raise ValueError(cause) from exc
 
-    return None
+    cause = (
+        f"git blame output for {file_path}:{line_number} missing 'author-time' line"
+    )
+    logger.error("%s", cause)
+    print(f"ERROR: {cause}", file=sys.stderr)
+    raise ValueError(cause)
