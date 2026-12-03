@@ -70,7 +70,7 @@ def completed(returncode: int = 0, stdout: str = "", stderr: str = "") -> subpro
     )
 
 
-def run_with_real_git_init(cmd, cwd=None, check=True):
+def run_with_real_git_init(cmd, cwd=None, check=True, **_kwargs):
     """A run_command stand-in that really runs `git init`, and nothing else.
 
     A full local run now exits 1 when any local check fails (#4136). The
@@ -2253,7 +2253,8 @@ def test_a_wsl_project_root_writes_windows_paths_in_windows_form(tmp_path, monke
         Path("/mnt/c/Users/dev/Projects/newthing"), "newthing", "u")
 
     assert content["variables"]["PROJECT_ROOT_WINDOWS"] == r"C:\Users\dev\Projects\newthing"
-    assert content["inherit_from"] == r"C:\Users\dev\Projects\AssemblyZero"
+    # #4806: tracked project.json never holds an absolute location for AssemblyZero.
+    assert content["inherit_from"] == "AssemblyZero"
     assert content["variables"]["PROJECT_ROOT"] == "/mnt/c/Users/dev/Projects/newthing"
     assert content["unix_paths_from"] == "linux"
 

@@ -97,7 +97,7 @@ def test_the_worker_approves_with_its_own_secrets_not_the_per_repo_ones():
 # ---------------------------------------------------------------------------
 
 
-def _ok(cmd, cwd=None, check=True):
+def _ok(cmd, cwd=None, check=True, **_kwargs):
     if cmd[:2] == ["git", "init"]:
         subprocess.run(["git", "init", "-q"], cwd=cwd, check=True)
     return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="", stderr="")

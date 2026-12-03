@@ -37,7 +37,7 @@ def _projects_roots_are_temporary(temporary_projects_roots):
     return temporary_projects_roots
 
 
-def _ok(cmd, cwd=None, check=True):
+def _ok(cmd, cwd=None, check=True, **_kwargs):
     if cmd[:2] == ["git", "init"]:
         subprocess.run(["git", "init", "-q"], cwd=cwd, check=True)
     elif cmd[:2] == ["poetry", "init"] and cwd is not None:
