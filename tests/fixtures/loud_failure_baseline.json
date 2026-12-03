@@ -1,5 +1,5 @@
 {
-  "count": 83,
+  "count": 80,
   "entries": {
     "assemblyzero/metrics/collector.py::count_gemini_verdicts::swallowed_handler::1": {
       "detail": "except Exception neither raises nor calls alert_operator",
@@ -372,24 +372,6 @@
       "issue": 3581,
       "kind": "swallowed_handler",
       "line": 534
-    },
-    "tools/new_repo.py::_create_repo::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 3874
-    },
-    "tools/new_repo.py::_create_repo::swallowed_handler::2": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 3883
-    },
-    "tools/new_repo.py::run_post_create_hooks::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 2914
     },
     "tools/speedrun_roll.py::_archive_successful_run::swallowed_handler::1": {
       "detail": "except Exception neither raises nor calls alert_operator",

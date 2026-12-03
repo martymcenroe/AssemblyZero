@@ -40,7 +40,13 @@ from typing import Any
 # Every Projects root the fleet keeps (#4773). A new repository's name is
 # refused when any root already holds it, and --audit looks under each root
 # (#4765, #4778). Called through the module, so a test's roots take effect.
+from assemblyzero.core import alert as _alert
 from assemblyzero.core import projects_root as fleet_roots
+
+
+def alert_operator(*args: Any, **kwargs: Any) -> Any:
+    """Dispatch operator alerts through assemblyzero.core.alert (#4083)."""
+    return _alert.alert_operator(*args, **kwargs)
 
 # Import AssemblyZero config for path resolution
 try:
@@ -81,7 +87,8 @@ except ImportError:
 # same-user processes); the PAT now lives only in the Python heap via
 # classic_pat_session(). gh repo create --source . --push still reads
 # GH_TOKEN for the workflow-scoped initial push — tracked in #1000.
-import requests  # noqa: E402
+import requests
+
 try:
     from _pat_session import (
         DEFAULT_PAT_PATH,
@@ -109,7 +116,6 @@ except ImportError:
 
 class SchemaValidationError(Exception):
     """Raised when schema structure is invalid."""
-    pass
 
 
 # ---------------------------------------------------------------------------
@@ -249,7 +255,7 @@ def validate_paths_no_traversal(schema: dict) -> None:
             raise SchemaValidationError(
                 f"Path traversal detected in schema path: '{p}'"
             )
-        if p.startswith("/") or p.startswith("\\"):
+        if p.startswith(("/", "\\")):
             raise SchemaValidationError(
                 f"Absolute path detected in schema path: '{p}'"
             )
@@ -433,14 +439,26 @@ def detach_stdin() -> bool:
     if hasattr(os, "ttyname") and os.isatty(fd):
         try:
             os.environ["GPG_TTY"] = os.ttyname(fd)
-        except OSError:
-            pass
+        except OSError as e:
+            print(
+                f"ERROR: could not determine controlling tty for GPG_TTY: {e}",
+                file=sys.stderr,
+            )
 
     try:
         with open(os.devnull, "rb") as devnull:
             os.dup2(devnull.fileno(), fd)
-    except OSError:
-        return False
+    except OSError as e:
+        msg = f"failed to detach stdin (security requirement #1806): {e}"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert_operator(
+            what="detach stdin before pinentry",
+            where="tools/new_repo.py, detach_stdin",
+            cause=msg,
+            consequence="stopped startup; refusing to run while stdin could capture passphrase keystrokes",
+            repo="AssemblyZero",
+        )
+        raise RuntimeError(msg) from e
     return True
 
 
@@ -484,6 +502,7 @@ def check_remote_repo_exists(github_user: str, name: str) -> dict[str, Any] | No
         result = subprocess.run(
             ["gh", "api", f"repos/{github_user}/{name}"],
             capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL,
+            check=False,
         )
     except FileNotFoundError as e:
         raise RuntimeError("`gh` CLI not found on PATH") from e
@@ -1661,6 +1680,19 @@ def create_python_project(
     package_name = name.lower().replace("_", "-")
     module_name = name.lower().replace("-", "_")
 
+    def _bootstrap_fail(step: str, cause: str, *, stdout_msg: str | None = None) -> bool:
+        if stdout_msg:
+            print(stdout_msg)
+        print(f"  ERROR: Python bootstrap ({step}): {cause}", file=sys.stderr)
+        alert_operator(
+            what=f"bootstrap Python project {name} ({step})",
+            where="tools/new_repo.py, create_python_project",
+            cause=cause,
+            consequence="Python bootstrap aborted; repository setup will fail",
+            repo=name,
+        )
+        return False
+
     # Step 1: poetry init
     init_cmd = [
         "poetry", "init",
@@ -1675,11 +1707,10 @@ def create_python_project(
     try:
         r = run_command(init_cmd, cwd=project_path, check=False)
         if r.returncode != 0:
-            print(f"  WARNING: poetry init failed: {(r.stderr or '').strip()}")
-            return False
+            detail = (r.stderr or r.stdout or f"exit {r.returncode}").strip()
+            return _bootstrap_fail("poetry init", detail)
     except (subprocess.TimeoutExpired, OSError) as e:
-        print(f"  WARNING: poetry init errored: {e}")
-        return False
+        return _bootstrap_fail("poetry init", f"{type(e).__name__}: {e}")
 
     # Step 1b: normalize requires-python and license before poetry add so the
     # lock file matches the normalized pyproject.toml and poetry prints no
@@ -1692,8 +1723,7 @@ def create_python_project(
             if fixed != current:
                 pyproject.write_text(fixed, encoding="utf-8")
         except OSError as e:
-            print(f"  WARNING: could not normalize pyproject.toml: {e}")
-            return False
+            return _bootstrap_fail("normalize pyproject.toml", str(e))
 
     # Step 2: poetry add dev deps (also generates poetry.lock).
     # Uses POETRY_ADD_TIMEOUT_SECONDS (not run_command's 60s default) so a cold
@@ -1704,19 +1734,21 @@ def create_python_project(
             add_cmd, cwd=project_path, check=False, timeout=POETRY_ADD_TIMEOUT_SECONDS,
         )
         if r.returncode != 0:
-            print(f"  WARNING: poetry add dev deps failed: "
-                  f"{(r.stderr or '').strip()}")
-            return False
+            detail = (r.stderr or r.stdout or f"exit {r.returncode}").strip()
+            return _bootstrap_fail("poetry add dev deps", detail)
     except subprocess.TimeoutExpired:
-        print(
-            f"  WARNING: poetry add timed out after {POETRY_ADD_TIMEOUT_SECONDS}s "
+        timeout_msg = (
+            f"  ERROR: poetry add timed out after {POETRY_ADD_TIMEOUT_SECONDS}s "
             f"(limit: {POETRY_ADD_TIMEOUT_SECONDS}s); scaffold preserved — run "
             f"`poetry --directory '{project_path.resolve()}' add --group dev pytest pytest-cov` manually"
         )
-        return False
+        return _bootstrap_fail(
+            "poetry add dev deps",
+            f"timed out after {POETRY_ADD_TIMEOUT_SECONDS}s",
+            stdout_msg=timeout_msg,
+        )
     except OSError as e:
-        print(f"  WARNING: poetry add errored: {e}")
-        return False
+        return _bootstrap_fail("poetry add dev deps", f"{type(e).__name__}: {e}")
 
     # Step 3: append pytest config
     if pyproject.exists():
@@ -1728,8 +1760,7 @@ def create_python_project(
                     encoding="utf-8",
                 )
         except OSError as e:
-            print(f"  WARNING: could not append pytest config: {e}")
-            return False
+            return _bootstrap_fail("append pytest config", str(e))
 
     # Step 3b: normalize requires-python to valid PEP 440 (#1573) and rewrite
     # deprecated [project.license] table to SPDX string + license-files (#4818).
@@ -1741,8 +1772,7 @@ def create_python_project(
                 pyproject.write_text(fixed, encoding="utf-8")
                 print("  Normalized requires-python and license in pyproject.toml")
         except OSError as e:
-            print(f"  WARNING: could not normalize pyproject.toml: {e}")
-            return False
+            return _bootstrap_fail("normalize pyproject.toml", str(e))
 
     # Step 4: tests/conftest.py
     conftest = project_path / "tests" / "conftest.py"
@@ -1751,8 +1781,7 @@ def create_python_project(
         if not conftest.exists():
             conftest.write_text(_CONFTEST_BODY, encoding="utf-8")
     except OSError as e:
-        print(f"  WARNING: could not write tests/conftest.py: {e}")
-        return False
+        return _bootstrap_fail("write tests/conftest.py", str(e))
 
     # Steps 5–6 are the PyPI publishing scaffold (#1074). They are
     # opt-out: --no-pypi skips them entirely. Without them, repos
@@ -1779,8 +1808,7 @@ def create_python_project(
                 encoding="utf-8",
             )
     except OSError as e:
-        print(f"  WARNING: could not write src/{module_name}/ skeleton: {e}")
-        return False
+        return _bootstrap_fail(f"write src/{module_name}/ skeleton", str(e))
 
     # Step 6: inject packages directive + append PyPI blocks. Three
     # mutations to the freshly-poetry-init'd pyproject.toml:
@@ -1809,12 +1837,10 @@ def create_python_project(
                 flags=re.MULTILINE,
             )
             if n_subs == 0:
-                print(
-                    "  WARNING: could not find description line to "
-                    "anchor packages directive — pyproject.toml may "
-                    "have an unusual layout"
+                return _bootstrap_fail(
+                    "inject packages directive",
+                    "could not find description line in pyproject.toml to anchor packages directive",
                 )
-                return False
             current = new_text
 
         # (b) + (c) Append scripts + urls blocks.
@@ -1828,8 +1854,7 @@ def create_python_project(
 
         pyproject.write_text(current, encoding="utf-8")
     except OSError as e:
-        print(f"  WARNING: could not write PyPI pyproject.toml additions: {e}")
-        return False
+        return _bootstrap_fail("write PyPI pyproject.toml additions", str(e))
 
     return True
 
@@ -2083,6 +2108,15 @@ def warn_npm_dirs_without_test_script(project_path: Path) -> list[str]:
         "harvest. Add a real `test` script to each. `npm init`'s "
         "\"no test specified\" placeholder does not count."
     )
+    cause = f"npm directories lack runnable test script: {', '.join(missing)}"
+    print(f"  ERROR: {cause}", file=sys.stderr)
+    alert_operator(
+        what=f"validate npm test scripts in {project_path.name}",
+        where="tools/new_repo.py, warn_npm_dirs_without_test_script",
+        cause=cause,
+        consequence="Dependabot npm PRs for these directories will defer on every harvest until a runnable test script is added",
+        repo=project_path.name,
+    )
     return missing
 
 
@@ -2168,14 +2202,24 @@ def create_settings_json(project_path: Path) -> str:
     try:
         existing = json.loads(raw)
         if not isinstance(existing, dict):
-            raise ValueError("settings.json is not a JSON object")
-    except (json.JSONDecodeError, ValueError):
+            raise TypeError("settings.json is not a JSON object")
+    except (json.JSONDecodeError, TypeError, ValueError) as e:
         backup = settings_path.with_suffix(settings_path.suffix + ".bak")
         backup.write_text(raw, encoding='utf-8')
         settings_path.write_text(
             json.dumps(canonical, indent=2) + "\n", encoding='utf-8')
-        print(f"  WARNING: {settings_path} did not parse as JSON; original "
-              f"preserved at {backup.name} and canonical settings written")
+        msg = (
+            f"{settings_path} did not parse as a JSON object ({e}); "
+            f"original preserved at {backup.name} and canonical settings written"
+        )
+        print(f"  ERROR: {msg}", file=sys.stderr)
+        alert_operator(
+            what=f"parse .claude/settings.json for {project_path.name}",
+            where="tools/new_repo.py, create_settings_json",
+            cause=msg,
+            consequence=f"existing settings backed up to {backup.name} and replaced with canonical settings",
+            repo=project_path.name,
+        )
         return "replaced-unparseable"
 
     cleaned = _strip_stale_guard(existing)
@@ -2199,7 +2243,7 @@ try:
     from _gh_retry import request_with_retry as _request_with_retry
 except ImportError:
     sys.path.insert(0, str(Path(__file__).parent))
-    from _gh_retry import request_with_retry as _request_with_retry  # noqa: F401
+    from _gh_retry import request_with_retry as _request_with_retry
 
 
 def configure_branch_protection(github_user: str, repo_name: str, pat: str) -> bool:
@@ -2220,21 +2264,44 @@ def configure_branch_protection(github_user: str, repo_name: str, pat: str) -> b
         pat: Classic PAT obtained via classic_pat_session().
 
     Returns:
-        True if protection was configured, False if it failed.
+        True if protection was configured.
+
+    Raises:
+        RuntimeError: On branch-check error, missing main branch, HTTP >= 300,
+            or network failure (Standard 0034, #4083).
     """
+    full_repo = f"{github_user}/{repo_name}"
     # Branch protection requires at least one commit on main.
     # Verify remote branch exists before attempting. Read-only — no classic PAT needed.
     try:
         check = subprocess.run(
-            ["gh", "api", f"/repos/{github_user}/{repo_name}/branches/main"],
+            ["gh", "api", f"/repos/{full_repo}/branches/main"],
             capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL,
+            check=False,
         )
-        if check.returncode != 0:
-            print("    Remote branch 'main' not found — skipping branch protection.")
-            print("    Push to main first, then configure branch protection manually.")
-            return False
-    except (subprocess.TimeoutExpired, FileNotFoundError):
-        return False
+    except (subprocess.TimeoutExpired, FileNotFoundError, OSError) as e:
+        msg = f"branch-protection pre-check failed for {full_repo}: {type(e).__name__}: {e}"
+        print(f"  ERROR: {msg}", file=sys.stderr)
+        alert_operator(
+            what=f"verify main branch before protection on {full_repo}",
+            where="tools/new_repo.py, configure_branch_protection",
+            cause=msg,
+            consequence="branch protection was not configured; stopped setup",
+            repo=full_repo,
+        )
+        raise RuntimeError(msg) from e
+    if check.returncode != 0:
+        detail = (check.stderr or check.stdout or f"exit {check.returncode}").strip()
+        msg = f"remote branch 'main' check failed for {full_repo}: {detail}"
+        print(f"  ERROR: {msg}", file=sys.stderr)
+        alert_operator(
+            what=f"verify main branch before protection on {full_repo}",
+            where="tools/new_repo.py, configure_branch_protection",
+            cause=msg,
+            consequence="branch protection was not configured; stopped setup",
+            repo=full_repo,
+        )
+        raise RuntimeError(msg)
 
     body = {
         "required_status_checks": {
@@ -2254,13 +2321,36 @@ def configure_branch_protection(github_user: str, repo_name: str, pat: str) -> b
     try:
         resp = _request_with_retry(
             "PUT",
-            f"{_GH_API}/repos/{github_user}/{repo_name}/branches/main/protection",
+            f"{_GH_API}/repos/{full_repo}/branches/main/protection",
             pat,
             json=body,
         )
-        return resp.status_code < 300
-    except requests.RequestException:
-        return False
+    except requests.RequestException as e:
+        msg = f"branch protection PUT network error for {full_repo}: {type(e).__name__}: {e}"
+        print(f"  ERROR: {msg}", file=sys.stderr)
+        alert_operator(
+            what=f"configure branch protection on {full_repo}",
+            where="tools/new_repo.py, configure_branch_protection",
+            cause=msg,
+            consequence="main branch left unprotected; stopped setup",
+            repo=full_repo,
+        )
+        raise RuntimeError(msg) from e
+    if resp.status_code >= 300:
+        msg = (
+            f"branch protection PUT rejected for {full_repo}: "
+            f"HTTP {resp.status_code}: {resp.text[:300]}"
+        )
+        print(f"  ERROR: {msg}", file=sys.stderr)
+        alert_operator(
+            what=f"configure branch protection on {full_repo}",
+            where="tools/new_repo.py, configure_branch_protection",
+            cause=msg,
+            consequence="main branch left unprotected; stopped setup",
+            repo=full_repo,
+        )
+        raise RuntimeError(msg)
+    return True
 
 
 def configure_repo_settings(github_user: str, repo_name: str, pat: str) -> bool:
@@ -2276,8 +2366,12 @@ def configure_repo_settings(github_user: str, repo_name: str, pat: str) -> bool:
         pat: Classic PAT obtained via classic_pat_session().
 
     Returns:
-        True if settings were applied, False if it failed.
+        True if settings were applied.
+
+    Raises:
+        RuntimeError: On HTTP >= 300 or network failure (Standard 0034, #4083).
     """
+    full_repo = f"{github_user}/{repo_name}"
     body = {
         "has_wiki": False,
         "has_projects": False,
@@ -2288,13 +2382,36 @@ def configure_repo_settings(github_user: str, repo_name: str, pat: str) -> bool:
     try:
         resp = _request_with_retry(
             "PATCH",
-            f"{_GH_API}/repos/{github_user}/{repo_name}",
+            f"{_GH_API}/repos/{full_repo}",
             pat,
             json=body,
         )
-        return resp.status_code < 300
-    except requests.RequestException:
-        return False
+    except requests.RequestException as e:
+        msg = f"repo settings PATCH network error for {full_repo}: {type(e).__name__}: {e}"
+        print(f"  ERROR: {msg}", file=sys.stderr)
+        alert_operator(
+            what=f"configure repo settings on {full_repo}",
+            where="tools/new_repo.py, configure_repo_settings",
+            cause=msg,
+            consequence="repository settings not applied; stopped setup",
+            repo=full_repo,
+        )
+        raise RuntimeError(msg) from e
+    if resp.status_code >= 300:
+        msg = (
+            f"repo settings PATCH rejected for {full_repo}: "
+            f"HTTP {resp.status_code}: {resp.text[:300]}"
+        )
+        print(f"  ERROR: {msg}", file=sys.stderr)
+        alert_operator(
+            what=f"configure repo settings on {full_repo}",
+            where="tools/new_repo.py, configure_repo_settings",
+            cause=msg,
+            consequence="repository settings not applied; stopped setup",
+            repo=full_repo,
+        )
+        raise RuntimeError(msg)
+    return True
 
 
 def _deploy_workflows_via_contents_api(
@@ -2351,11 +2468,30 @@ def _deploy_workflows_via_contents_api(
                 json=payload,
             )
         except requests.RequestException as e:
-            print(f"  Contents API PUT errored for {rel_path}: {e}")
-            return False, uploaded
+            msg = f"Contents API PUT errored for {rel_path}: {type(e).__name__}: {e}"
+            print(f"  ERROR: {msg}", file=sys.stderr)
+            alert_operator(
+                what=f"upload workflow {rel_path} to {github_user}/{repo_name}",
+                where="tools/new_repo.py, _deploy_workflows_via_contents_api",
+                cause=msg,
+                consequence=f"stopped workflow upload after {uploaded} file(s)",
+                repo=f"{github_user}/{repo_name}",
+            )
+            raise RuntimeError(msg) from e
         if resp.status_code >= 300:
-            print(f"  Contents API PUT failed for {rel_path}: HTTP {resp.status_code} — {resp.text[:200]}")
-            return False, uploaded
+            msg = (
+                f"Contents API PUT failed for {rel_path}: "
+                f"HTTP {resp.status_code} — {resp.text[:200]}"
+            )
+            print(f"  ERROR: {msg}", file=sys.stderr)
+            alert_operator(
+                what=f"upload workflow {rel_path} to {github_user}/{repo_name}",
+                where="tools/new_repo.py, _deploy_workflows_via_contents_api",
+                cause=msg,
+                consequence=f"stopped workflow upload after {uploaded} file(s)",
+                repo=f"{github_user}/{repo_name}",
+            )
+            raise RuntimeError(msg)
         uploaded += 1
     return True, uploaded
 
@@ -2402,10 +2538,27 @@ def create_canonical_labels(github_user: str, repo_name: str) -> tuple[int, int]
             if r.returncode == 0:
                 created += 1
             else:
-                print(f"  WARNING: failed to create label '{name}': "
-                      f"{(r.stderr or '').strip()}")
+                detail = (r.stderr or r.stdout or f"exit {r.returncode}").strip()
+                print(f"  WARNING: failed to create label '{name}': {detail}")
+                print(f"  ERROR: failed to create label '{name}' on {repo}: {detail}", file=sys.stderr)
+                alert_operator(
+                    what=f"create canonical label '{name}' on {repo}",
+                    where="tools/new_repo.py, create_canonical_labels",
+                    cause=detail,
+                    consequence="canonical labels incomplete; repository setup will fail",
+                    repo=repo,
+                )
         except (subprocess.TimeoutExpired, OSError) as e:
-            print(f"  WARNING: error creating label '{name}': {e}")
+            msg = f"error creating label '{name}' on {repo}: {type(e).__name__}: {e}"
+            print(f"  ERROR: {msg}", file=sys.stderr)
+            alert_operator(
+                what=f"create canonical label '{name}' on {repo}",
+                where="tools/new_repo.py, create_canonical_labels",
+                cause=msg,
+                consequence="stopped canonical label creation; repository setup failed",
+                repo=repo,
+            )
+            raise RuntimeError(msg) from e
     return created, len(_CANONICAL_LABELS)
 
 
@@ -2911,8 +3064,17 @@ def run_post_create_hooks(
         try:
             status = hook.module.post_create(owner=owner, repo=repo, pat=pat)
             results.append((hook.path, str(status)))
-        except Exception as e:  # a hook's failure must not abort repo creation
-            results.append((hook.path, f"FAILED: {type(e).__name__}: {e}"))
+        except Exception as e:  # noqa: BLE001 — record failure, alert, and run remaining hooks (#4136, #4083)
+            cause = f"{type(e).__name__}: {e}"
+            print(f"  ERROR: post-create hook {hook.path} failed: {cause}", file=sys.stderr)
+            alert_operator(
+                what=f"run post-create hook {hook.path.name} for {owner}/{repo}",
+                where="tools/new_repo.py, run_post_create_hooks",
+                cause=cause,
+                consequence="hook recorded as FAILED; repository setup will exit non-zero",
+                repo=f"{owner}/{repo}",
+            )
+            results.append((hook.path, f"FAILED: {cause}"))
     return results
 
 
@@ -3021,14 +3183,26 @@ def main():
     # Detach stdin before anything else (#1806). A run prompts for a GPG
     # passphrase via pinentry; if pinentry loses the focus race, keystrokes
     # meant for it land on this terminal. From here on they go nowhere.
-    detach_stdin()
+    try:
+        detach_stdin()
+    except RuntimeError as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        sys.exit(1)
 
     parser = build_parser()
     args = parser.parse_args()
 
     # --pypi and --no-pypi are mutually exclusive (#1269)
     if args.pypi and args.no_pypi:
-        print("ERROR: --pypi and --no-pypi are mutually exclusive.")
+        msg = "--pypi and --no-pypi are mutually exclusive."
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert_operator(
+            what=f"parse arguments for new repository {args.name}",
+            where="tools/new_repo.py, main",
+            cause=msg,
+            consequence="exited without creating repository",
+            repo=args.name,
+        )
         sys.exit(1)
 
     # --no-pypi is now the default; emit deprecation notice if it's used
@@ -3047,7 +3221,15 @@ def main():
     # Validate name
     valid, error = validate_name(args.name)
     if not valid:
-        print(f"ERROR: Invalid repository name: {error}")
+        msg = f"Invalid repository name '{args.name}': {error}"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert_operator(
+            what=f"validate repository name {args.name}",
+            where="tools/new_repo.py, main",
+            cause=msg,
+            consequence="exited without creating repository",
+            repo=args.name,
+        )
         sys.exit(1)
 
     # Resolve project path
@@ -3055,6 +3237,13 @@ def main():
         project_path = resolve_project_path(args.name)
     except ValueError as e:
         print(f"ERROR: {e}", file=sys.stderr)
+        alert_operator(
+            what=f"resolve project path for {args.name}",
+            where="tools/new_repo.py, main",
+            cause=str(e),
+            consequence="exited without creating repository",
+            repo=args.name,
+        )
         sys.exit(1)
 
     # The fleet's Projects roots (#4765, #4778): where a name is looked for,
@@ -3065,6 +3254,13 @@ def main():
     except RuntimeError as e:
         print(f"ERROR: the Projects roots could not be read: {e}", file=sys.stderr)
         print("ERROR: nothing was created or audited.", file=sys.stderr)
+        alert_operator(
+            what=f"read Projects roots for {args.name}",
+            where="tools/new_repo.py, main",
+            cause=str(e),
+            consequence="nothing was created or audited",
+            repo=args.name,
+        )
         sys.exit(1)
     searched = roots_to_search(project_path.parent, roots, listed_in)
 
@@ -3087,8 +3283,16 @@ def main():
 
     # Check if directory already exists
     if project_path.exists():
-        print(f"ERROR: Directory already exists: {project_path}")
-        print("Use --audit to check an existing project's structure")
+        msg = f"Directory already exists: {project_path}"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        print("Use --audit to check an existing project's structure", file=sys.stderr)
+        alert_operator(
+            what=f"create repository directory for {args.name}",
+            where="tools/new_repo.py, main",
+            cause=msg,
+            consequence="refused to overwrite existing directory",
+            repo=args.name,
+        )
         sys.exit(1)
 
     # No other root may hold the name either (#4765 R2).
@@ -3104,9 +3308,23 @@ def main():
         try:
             github_user = get_github_username()
             print(f"GitHub user: {github_user}")
-        except subprocess.CalledProcessError:
-            print("ERROR: Could not get GitHub username. Is gh CLI authenticated?")
-            print("Run: gh auth login")
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as e:
+            detail = ""
+            if isinstance(e, subprocess.CalledProcessError):
+                stderr_text = (e.stderr or "").strip()
+                detail = f": {stderr_text}" if stderr_text else f" (exit {e.returncode})"
+            else:
+                detail = f": {type(e).__name__}: {e}"
+            msg = f"Could not get GitHub username via `gh api user`{detail}"
+            print(f"ERROR: {msg}", file=sys.stderr)
+            print("ERROR: Is gh CLI authenticated? Run: gh auth login", file=sys.stderr)
+            alert_operator(
+                what=f"authenticate GitHub user before creating {args.name}",
+                where="tools/new_repo.py, main",
+                cause=msg,
+                consequence="exited before scaffolding or creating repository",
+                repo=args.name,
+            )
             sys.exit(1)
 
     print(f"\nCreating repository: {args.name}")
@@ -3117,14 +3335,12 @@ def main():
     # Wrap in try/except for cleanup on failure
     try:
         _create_repo(project_path, args, github_user)
-    except Exception as e:
-        print(f"\n{'=' * 60}")
-        print(f"[ERROR] Repository creation failed: {e}")
-        print(f"{'=' * 60}")
-        print(f"\nPartial state may exist at: {project_path}")
-        print("Review and clean up manually if needed.")
-        from assemblyzero.core.alert import alert_operator
-
+    except Exception as e:  # noqa: BLE001 — entry-point loud-failure handler (#4136, #4083)
+        print(f"\n{'=' * 60}", file=sys.stderr)
+        print(f"[ERROR] Repository creation failed: {e}", file=sys.stderr)
+        print(f"{'=' * 60}", file=sys.stderr)
+        print(f"\nPartial state may exist at: {project_path}", file=sys.stderr)
+        print("Review and clean up manually if needed.", file=sys.stderr)
         alert_operator(
             what=f"new repository {args.name}",
             where="tools/new_repo.py, main",
@@ -3363,18 +3579,13 @@ def validate_scaffold(project_path: Path) -> tuple[list[str], list[str]]:
                             f"[project].requires-python is not valid PEP 440: "
                             f"{rp!r} ({e})"
                         )
-                except ImportError:
-                    # packaging unavailable: fall back to the known-bad forms.
-                    if rp.lstrip().startswith(("^", "~")):
-                        blocking.append(
-                            f"[project].requires-python uses non-PEP-440 "
-                            f"syntax: {rp!r}"
-                        )
-                    else:
-                        advisory.append(
-                            "packaging unavailable; requires-python only "
-                            "shallow-checked"
-                        )
+                except ImportError as e:
+                    msg = (
+                        f"packaging unavailable ({e}); cannot validate "
+                        "[project].requires-python as PEP 440"
+                    )
+                    print(f"  ERROR: {msg}", file=sys.stderr)
+                    blocking.append(msg)
 
     # .github/dependabot.yml: must be valid YAML (the #1334 file).
     db = project_path / ".github" / "dependabot.yml"
@@ -3385,8 +3596,10 @@ def validate_scaffold(project_path: Path) -> tuple[list[str], list[str]]:
                 yaml.safe_load(db.read_text(encoding="utf-8"))
             except yaml.YAMLError as e:
                 blocking.append(f".github/dependabot.yml is not valid YAML: {e}")
-        except ImportError:
-            advisory.append("PyYAML unavailable; dependabot.yml not validated")
+        except ImportError as e:
+            msg = f"PyYAML unavailable ({e}); cannot validate .github/dependabot.yml"
+            print(f"  ERROR: {msg}", file=sys.stderr)
+            blocking.append(msg)
 
     # JSON config files must parse.
     for rel in (".claude/project.json", ".claude/settings.json", ".unleashed.json"):
@@ -3417,6 +3630,17 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
             print(f"  {line}")
         print()
         print("No local files written, no GitHub repo created. Resolve the collision and re-run.")
+        print(
+            f"ERROR: target path already exists ({kind}): {project_path}",
+            file=sys.stderr,
+        )
+        alert_operator(
+            what=f"pre-flight target path for {args.name}",
+            where="tools/new_repo.py, _create_repo",
+            cause=f"target path already exists ({kind}): {project_path}",
+            consequence="refused to scaffold; no local files written and no GitHub repo created",
+            repo=args.name,
+        )
         sys.exit(1)
 
     # Pre-flight: refuse to proceed if the GitHub repo already exists (#1805).
@@ -3442,6 +3666,15 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
             print("to scaffold locally only.")
             print()
             print("No local files written, no GitHub state changed.")
+            msg = f"Cannot determine whether {github_user}/{args.name} exists: {e}"
+            print(f"ERROR: {msg}", file=sys.stderr)
+            alert_operator(
+                what=f"pre-flight remote existence check for {github_user}/{args.name}",
+                where="tools/new_repo.py, _create_repo",
+                cause=msg,
+                consequence="refused to scaffold on unverified repository name",
+                repo=f"{github_user}/{args.name}",
+            )
             sys.exit(1)
 
         if existing is not None:
@@ -3492,7 +3725,12 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
     # centrally by the machine-wide managed settings, so the repo gets no hook
     # of its own (#4137); the old step 5b, which copied one, is gone.
     print("\n5. Creating .claude/settings.json...")
-    create_settings_json(project_path)
+    settings_outcome = create_settings_json(project_path)
+    if settings_outcome == "replaced-unparseable":
+        raise RuntimeError(
+            f"existing .claude/settings.json in {project_path} was unparseable JSON; "
+            "backed up and stopped repository creation"
+        )
     print("  Created settings.json (security hooks are registered centrally)")
 
     # Step 6: Create CLAUDE.md
@@ -3564,7 +3802,12 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
             print("  Created pyproject.toml, poetry.lock, dev deps "
                   "(pytest, pytest-cov), tests/conftest.py" + tail)
         else:
-            print("  WARNING: Python bootstrap incomplete. Run manually:")
+            print(
+                "  ERROR: Python bootstrap incomplete (poetry init/add failed). "
+                "Stopping before any GitHub repository is created.",
+                file=sys.stderr,
+            )
+            print("  ERROR: Python bootstrap incomplete. Run manually:")
             print(f"    cd {project_path}")
             print("    poetry init --no-interaction")
             print("    poetry add --group dev pytest pytest-cov")
@@ -3710,18 +3953,34 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
     data_dl_readme = project_path / "data-dl" / "README.md"
     probe = project_path / "data-dl" / ".ignore-probe"
     dl_ok = False
+    dl_error: str | None = None
     if data_dl_readme.exists():
         try:
             probe.write_text("", encoding="utf-8")
-            ignored = subprocess.run(
+            probe_res = subprocess.run(
                 ["git", "check-ignore", "-q", "data-dl/.ignore-probe"],
-                cwd=project_path, capture_output=True,
-            ).returncode == 0
-            readme_ignored = subprocess.run(
+                cwd=project_path, capture_output=True, text=True, check=False,
+            )
+            readme_res = subprocess.run(
                 ["git", "check-ignore", "-q", "data-dl/README.md"],
-                cwd=project_path, capture_output=True,
-            ).returncode == 0
-            dl_ok = ignored and not readme_ignored
+                cwd=project_path, capture_output=True, text=True, check=False,
+            )
+            if probe_res.returncode not in (0, 1):
+                detail = (probe_res.stderr or probe_res.stdout or "").strip()
+                dl_error = (
+                    f"git check-ignore failed on data-dl/.ignore-probe "
+                    f"(exit {probe_res.returncode}): {detail}"
+                )
+                print(f"  ERROR: {dl_error}", file=sys.stderr)
+            elif readme_res.returncode not in (0, 1):
+                detail = (readme_res.stderr or readme_res.stdout or "").strip()
+                dl_error = (
+                    f"git check-ignore failed on data-dl/README.md "
+                    f"(exit {readme_res.returncode}): {detail}"
+                )
+                print(f"  ERROR: {dl_error}", file=sys.stderr)
+            else:
+                dl_ok = (probe_res.returncode == 0) and (readme_res.returncode == 1)
         finally:
             if probe.exists():
                 probe.unlink()
@@ -3730,6 +3989,8 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
         checks_passed += 1
     elif not data_dl_readme.exists():
         print("  [FAIL] data-dl/README.md missing")
+    elif dl_error:
+        print(f"  [FAIL] data-dl/ ignore verification errored: {dl_error}")
     else:
         print("  [FAIL] data-dl/ ignore rule wrong (contents must be ignored, README must not)")
 
@@ -3748,26 +4009,82 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
     print(f"\nLocal verification: {checks_passed}/{checks_total} checks passed")
 
     if checks_passed < checks_total:
-        print("\nWARNING: Some local checks failed. Review and fix before starting work!")
+        print(
+            f"\nERROR: Local verification failed ({checks_passed}/{checks_total} checks passed).",
+            file=sys.stderr,
+        )
 
-    # Scaffold validation gate (#1575). Structural validity is checked on local
-    # files BEFORE any GitHub state exists, so a malformed scaffold aborts with
-    # nothing to roll back. Blocking failures abort; advisory ones only warn.
+    # Scaffold validation gate (#1575, #4083). Structural validity is checked on local
+    # files BEFORE any GitHub state exists, so a malformed scaffold or an unavailable
+    # validator aborts with nothing to roll back.
     print("\n" + "=" * 60)
     print("SCAFFOLD VALIDATION GATE")
     print("=" * 60)
     gate_blocking, gate_advisory = validate_scaffold(project_path)
-    for msg in gate_advisory:
-        print(f"  [WARN] {msg}")
-    if gate_blocking:
-        print("\n  BLOCKING -- scaffold is structurally invalid:")
-        for msg in gate_blocking:
-            print(f"    [FAIL] {msg}")
-        print("\n  Aborting BEFORE any GitHub repo is created. Nothing was pushed.")
-        print(f"  Local scaffold left for inspection at: {project_path}")
-        print("  Fix the scaffolder defect, delete that directory, then re-run.")
+    gate_failures = list(gate_blocking) + [
+        f"validation could not run: {msg}" for msg in gate_advisory
+    ]
+    if gate_failures:
+        print("\n  ERROR: scaffold validation gate failed:", file=sys.stderr)
+        for msg in gate_failures:
+            print(f"    [FAIL] {msg}", file=sys.stderr)
+        print(
+            "\n  ERROR: Aborting BEFORE any GitHub repo is created. Nothing was pushed.",
+            file=sys.stderr,
+        )
+        print(f"  Local scaffold left for inspection at: {project_path}", file=sys.stderr)
+        print(
+            "  Fix the scaffolder defect, delete that directory, then re-run.",
+            file=sys.stderr,
+        )
+        alert_operator(
+            what=f"validate scaffold for {args.name}",
+            where="tools/new_repo.py, _create_repo",
+            cause="; ".join(gate_failures),
+            consequence="aborted before any GitHub repository was created",
+            repo=args.name,
+        )
         sys.exit(1)
     print("  [PASS] Scaffold structurally valid.")
+
+    if not args.no_github and (checks_passed < checks_total or not python_ok):
+        print(
+            "\nERROR: Aborting BEFORE any GitHub repo is created because local "
+            "verification or Python bootstrap failed.",
+            file=sys.stderr,
+        )
+        failed = _emit_summary_and_failed(
+            args=args,
+            project_path=project_path,
+            github_user=github_user,
+            checks_passed=checks_passed,
+            checks_total=checks_total,
+            python_ok=python_ok,
+            github_created=github_created,
+            push_succeeded=push_succeeded,
+            workflows_deployed=workflows_deployed,
+            repo_settings_ok=repo_settings_ok,
+            protection_ok=protection_ok,
+            labels_counts=labels_counts,
+            dependabot_ok=dependabot_ok,
+            dependabot_error=dependabot_error,
+            hook_results=hook_results,
+            hook_list_missing=hook_list_missing,
+            pr_sentinel_result=pr_sentinel_result,
+            gh_checks_passed=gh_checks_passed,
+            gh_checks_total=gh_checks_total,
+            gh_checks_declined=gh_checks_declined,
+            pat_failure=pat_failure,
+            body_exception=body_exception,
+        )
+        alert_operator(
+            what=f"new repository {args.name}",
+            where="tools/new_repo.py, _create_repo",
+            cause=f"local scaffold failed before GitHub creation: {', '.join(failed)}",
+            consequence=f"stopped before creating GitHub repo; failed: {', '.join(failed)}",
+            repo=args.name,
+        )
+        sys.exit(1)
 
     if not args.no_github:
         # Closes #1533: the GitHub repo name preserves the operator's input
@@ -3846,11 +4163,19 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
                         print("  Proceeding in rerun mode against existing repo.")
                         github_created = True
                     else:
-                        print("  ERROR: 422 from POST /user/repos but repo not found")
-                        print(f"  Response: {create_resp.text[:300]}")
+                        msg = (
+                            "422 from POST /user/repos but repository not found: "
+                            f"{create_resp.text[:300]}"
+                        )
+                        print(f"  ERROR: {msg}", file=sys.stderr)
+                        raise RuntimeError(msg)
                 else:
-                    print(f"  ERROR: POST /user/repos returned {create_resp.status_code}")
-                    print(f"  Response: {create_resp.text[:400]}")
+                    msg = (
+                        f"POST /user/repos returned HTTP {create_resp.status_code}: "
+                        f"{create_resp.text[:400]}"
+                    )
+                    print(f"  ERROR: {msg}", file=sys.stderr)
+                    raise RuntimeError(msg)
 
                 # Step 13b: Set remote + push the initial (non-workflow) commit.
                 # The initial commit excludes .github/workflows (step 12), so
@@ -3863,6 +4188,7 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
                         ["git", "remote", "get-url", "origin"],
                         cwd=str(project_path),
                         capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                        check=False,
                     )
                     if remote_check.returncode != 0:
                         try:
@@ -3872,7 +4198,9 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
                                 cwd=project_path,
                             )
                         except Exception as e:
-                            print(f"  WARNING: git remote add failed: {e}")
+                            msg = f"git remote add origin failed: {e}"
+                            print(f"  ERROR: {msg}", file=sys.stderr)
+                            raise RuntimeError(msg) from e
                     try:
                         run_command(
                             ["git", "push", "-u", "origin", "main"],
@@ -3881,15 +4209,18 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
                         push_succeeded = True
                         print("  Pushed initial commit (workflows uploaded separately via Contents API).")
                     except Exception as e:
-                        print(f"  WARNING: git push failed: {e}")
-                        print("  Diagnose: `gh auth status` + `git remote -v`.")
+                        msg = f"git push -u origin main failed: {e}"
+                        print(f"  ERROR: {msg}", file=sys.stderr)
+                        print("  Diagnose: `gh auth status` + `git remote -v`.", file=sys.stderr)
                         print(
                             "  Note: a second run of new_repo.py stops on the existing local "
                             "directory and GitHub repo (it does not resume); push manually "
-                            "with `git push -u origin main` once diagnosed."
+                            "with `git push -u origin main` once diagnosed.",
+                            file=sys.stderr,
                         )
+                        raise RuntimeError(msg) from e
 
-                # Step 14: Star the repo (non-fatal, uses pat via REST).
+                # Step 14: Star the repo (uses pat via REST).
                 if github_created:
                     print("\n14. Starring repository...")
                     star_resp = requests.put(
@@ -3899,7 +4230,12 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
                     if star_resp.status_code in (204, 304):
                         print("  Starred repository")
                     else:
-                        print(f"  (star non-fatal: {star_resp.status_code})")
+                        msg = (
+                            f"starring repository failed: HTTP {star_resp.status_code} — "
+                            f"{star_resp.text[:200]}"
+                        )
+                        print(f"  ERROR: {msg}", file=sys.stderr)
+                        raise RuntimeError(msg)
 
                 # Step 15: Upload workflow files via Contents API.
                 if github_created and push_succeeded:
@@ -3914,24 +4250,48 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
                         else:
                             print("  No workflow files to upload (skipped)")
                     else:
-                        print("  WARNING: Workflow upload failed.")
+                        msg = "workflow upload via Contents API failed"
+                        print(f"  ERROR: {msg}", file=sys.stderr)
+                        raise RuntimeError(msg)
 
                     # Step 16: Sync local repo with the Contents API commits.
+                    # Fetch before moving local workflows aside, and restore on pull failure (#4083).
                     if workflows_deployed and count > 0:
                         print("\n16. Syncing local repo with remote workflow commits...")
-                        import shutil as _shutil
+                        fetch = subprocess.run(
+                            ["git", "fetch", "origin", "main"],
+                            cwd=str(project_path), capture_output=True, text=True,
+                            timeout=60, stdin=subprocess.DEVNULL, check=False,
+                        )
+                        if fetch.returncode != 0:
+                            detail = (fetch.stderr or fetch.stdout or f"exit {fetch.returncode}").strip()
+                            msg = f"git fetch origin main failed before workflow sync: {detail}"
+                            print(f"  ERROR: {msg}", file=sys.stderr)
+                            raise RuntimeError(msg)
                         workflows_dir = project_path / ".github" / "workflows"
+                        staging_dir = project_path / ".github" / ".workflows-pre-pull"
+                        moved_aside = False
                         if workflows_dir.exists():
-                            _shutil.rmtree(workflows_dir)
+                            workflows_dir.rename(staging_dir)
+                            moved_aside = True
                         pull = subprocess.run(
                             ["git", "pull", "--rebase", "origin", "main"],
-                            cwd=str(project_path), capture_output=True, text=True, timeout=60,
-                            stdin=subprocess.DEVNULL,
+                            cwd=str(project_path), capture_output=True, text=True,
+                            timeout=60, stdin=subprocess.DEVNULL, check=False,
                         )
                         if pull.returncode == 0:
+                            if moved_aside and staging_dir.exists():
+                                for stale in sorted(staging_dir.iterdir()):
+                                    stale.unlink()
+                                staging_dir.rmdir()
                             print("  Synced -- local is now at remote HEAD with workflows tracked.")
                         else:
-                            print(f"  WARNING: git pull failed: {pull.stderr.strip()}")
+                            if moved_aside and staging_dir.exists() and not workflows_dir.exists():
+                                staging_dir.rename(workflows_dir)
+                            detail = (pull.stderr or pull.stdout or f"exit {pull.returncode}").strip()
+                            msg = f"git pull --rebase origin main failed: {detail}"
+                            print(f"  ERROR: {msg}", file=sys.stderr)
+                            raise RuntimeError(msg)
 
                     # Step 17: Configure repo settings.
                     print("\n17. Configuring repo settings...")
@@ -3943,7 +4303,9 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
                         print("    - Delete branch on merge: enabled")
                         repo_settings_ok = True
                     else:
-                        print("  WARNING: Could not configure repo settings.")
+                        msg = "could not configure repo settings"
+                        print(f"  ERROR: {msg}", file=sys.stderr)
+                        raise RuntimeError(msg)
 
                     # Step 18: Configure branch protection.
                     print("\n18. Configuring branch protection...")
@@ -3957,7 +4319,9 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
                         print("    - strict: false")
                         protection_ok = True
                     else:
-                        print("  WARNING: Could not configure branch protection.")
+                        msg = "could not configure branch protection"
+                        print(f"  ERROR: {msg}", file=sys.stderr)
+                        raise RuntimeError(msg)
 
                     # Step 19: Create canonical AZ workflow labels (#1061).
                     print("\n19. Creating canonical labels...")
@@ -3967,6 +4331,10 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
                     labels_counts = (created, total)
                     print(f"  {created}/{total} labels created or updated "
                           f"({', '.join(n for n, _, _ in _CANONICAL_LABELS)})")
+                    if created < total:
+                        msg = f"only {created}/{total} canonical labels created"
+                        print(f"  ERROR: {msg}", file=sys.stderr)
+                        raise RuntimeError(msg)
 
                     # Step 20: Enable Dependabot (#1331).
                     # Private repos default to Dependabot DISABLED at the
@@ -3988,10 +4356,13 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
                             if str(st).lower().startswith(("error", "fail"))
                         ]
                         dependabot_error = "; ".join(bad_eps) or "enablement errors"
-                        print("  WARNING: Dependabot enablement had errors. "
-                              "Re-run `tools/enable_dependabot.py --repo "
-                              f"{github_user}/{args.name} --apply` "
-                              "after diagnosing.")
+                        msg = (
+                            f"Dependabot enablement failed ({dependabot_error}). "
+                            "Re-run `tools/enable_dependabot.py --repo "
+                            f"{github_user}/{args.name} --apply` after diagnosing."
+                        )
+                        print(f"  ERROR: {msg}", file=sys.stderr)
+                        raise RuntimeError(msg)
 
                 # Post-create hooks (#3588). Same with-block, so they share
                 # `pat` in-process; a hook that needs its own secret decrypts
@@ -4133,8 +4504,6 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
                 body_exception=body_exception,
             )
             # Standard 0034: alert directly in the handler and exit non-zero (#4136, #4805).
-            from assemblyzero.core.alert import alert_operator
-
             alert_operator(
                 what=f"new repository {args.name}",
                 where="tools/new_repo.py, _create_repo",
@@ -4170,8 +4539,6 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
     )
     if failed:
         # Standard 0034: an incomplete run exits non-zero and alerts (#4136).
-        from assemblyzero.core.alert import alert_operator
-
         alert_operator(
             what=f"new repository {args.name}",
             where="tools/new_repo.py, _create_repo",
