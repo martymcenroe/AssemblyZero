@@ -215,7 +215,7 @@ def test_the_lld_stage_fails_when_the_lld_did_not_land(tmp_path):
     lld_file.write_text("# LLD\n\nAPPROVED")
     result = {
         "final_lld_path": str(lld_file),
-        "final_verdict": "APPROVED",
+        "lld_status": "APPROVED",
         "commit_error": "Failed to land 2-lld: AZ_MERGE_DRIVER is not set",
     }
 

@@ -297,22 +297,32 @@ def _build_recommendation(
     if error_type == "capacity_exhausted":
         return (
             "Transient error: Gemini is overloaded (503/529). "
-            "Wait 15 minutes and retry, or try --reviewer claude:opus."
+            "Wait 15 minutes and retry."
         )
     elif error_type == "quota_exhausted":
         # #2441: this used to send the operator to
         # ~/.assemblyzero/gemini-rotation-state.json for reset times. That file
         # belonged to the API-key rotation retired in the agy migration
-        # (#1595/#1605), so it is stale or absent -- and this sentence is read
-        # at the moment something has already failed, which is the worst
-        # moment to be sent somewhere useless. The governance model now runs on
-        # the subscription CLI, where there are no credentials to rotate and no
-        # per-key reset to look up: the limit is the subscription's own, and
-        # the two things that actually help are waiting for it or reviewing on
-        # the other provider.
+        # (#1595/#1605). #4291: never advise seating Claude (#3615).
         return (
             "Transient error: the Gemini subscription is out of quota. "
-            "Wait for its limit to reset, or rerun with --reviewer claude:opus."
+            "Wait for its limit to reset and retry."
+        )
+    elif error_type == "transport_missing":
+        # #4290: missing agy binary is non-transient; waiting does not help.
+        return (
+            "Non-transient: the agy CLI is not installed where the client looks "
+            "(~/.local/bin/agy, then PATH, on Linux; inside WSL on Windows). "
+            "Install agy or put it on PATH before retrying — nothing is gained "
+            "by waiting."
+        )
+    elif error_type == "transport_error":
+        # #4290: transport probe failure (logged out, refused model, probe
+        # raised, or empty answer) is non-transient transport breakage.
+        return (
+            "Non-transient: the agy transport preflight probe failed. "
+            "Verify that agy is signed in and answering probes before retrying; "
+            f"detail: {error_message[:300]}"
         )
     elif error_type == "stagnation":
         # #2321: this is the pipeline's last word before a human picks the run

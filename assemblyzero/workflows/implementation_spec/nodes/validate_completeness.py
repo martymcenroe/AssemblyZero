@@ -26,17 +26,50 @@ draft is revised. Absence that is a legitimate answer (no Modify files, no
 pattern references, no pyproject) stays quiet and says so in its details.
 """
 
+import abc
+import argparse
 import ast
-import importlib
+import builtins
+import cmd
+import collections
+import collections.abc
+import configparser
+import contextlib
+import ctypes
+import dataclasses
+import datetime
+import decimal
+import enum
+import fractions
+import functools
+import html
+import html.parser
+import http
+import http.client
+import http.server
+import io
+import ipaddress
 import itertools
 import json
+import logging
+import numbers
+import pathlib
+import queue
 import re
 import shutil
+import socketserver
+import sqlite3
+import string
 import subprocess
 import sys
 import textwrap
+import threading
 import tomllib
 import types
+import typing
+import unittest
+import uuid
+import xml.etree.ElementTree
 from pathlib import Path
 from typing import Any, Callable, NamedTuple
 
@@ -4037,28 +4070,76 @@ class _BaseResolutionFailure(NamedTuple):
     cause: str
 
 
+#: Closed allow-list of side-effect-free standard-library root modules whose
+#: classes `_resolve_stdlib_class` may inspect without ever executing an import
+#: on model-supplied names (#4254).
+_SAFE_STDLIB_BASE_MODULES: dict[str, types.ModuleType] = {
+    "abc": abc,
+    "argparse": argparse,
+    "ast": ast,
+    "builtins": builtins,
+    "cmd": cmd,
+    "collections": collections,
+    "configparser": configparser,
+    "contextlib": contextlib,
+    "ctypes": ctypes,
+    "dataclasses": dataclasses,
+    "datetime": datetime,
+    "decimal": decimal,
+    "enum": enum,
+    "fractions": fractions,
+    "functools": functools,
+    "html": html,
+    "http": http,
+    "io": io,
+    "ipaddress": ipaddress,
+    "itertools": itertools,
+    "json": json,
+    "logging": logging,
+    "numbers": numbers,
+    "pathlib": pathlib,
+    "queue": queue,
+    "re": re,
+    "socketserver": socketserver,
+    "sqlite3": sqlite3,
+    "string": string,
+    "threading": threading,
+    "types": types,
+    "typing": typing,
+    "unittest": unittest,
+    "uuid": uuid,
+    "xml": xml,
+}
+
+
 def _resolve_stdlib_class(dotted: str) -> type | _BaseResolutionFailure | None:
-    """The standard-library class a dotted name denotes (#2839).
+    """The standard-library class a dotted name denotes (#2839, #4254).
 
-    Only standard-library modules are ever imported here: they are already
-    loaded or loadable without side effects, and ``sys.stdlib_module_names``
-    is a closed set. A third-party base (pydantic, Pillow) is never imported
-    and resolves to None, which the caller reads as "cannot say", not "wrong".
+    Never imports a module to answer a completeness question (#4254): model-
+    supplied names could trigger import side effects (such as ``antigravity``
+    opening a browser or ``this`` writing to stdout). Instead, only modules in
+    the closed side-effect-free allow-list ``_SAFE_STDLIB_BASE_MODULES`` are
+    inspected statically.
 
-    A name rooted in the standard library that this host cannot import, or
-    that names no class, returns a ``_BaseResolutionFailure`` with the cause
-    (#3585). It used to return None, so the abstention left no trace. It may
-    be a platform module (``winreg`` on Linux) or a submodule never imported,
-    so it is not called a hallucination either.
+    A third-party base (not in ``sys.stdlib_module_names``) resolves to None,
+    which the caller reads as "foreign base, cannot say". A standard-library
+    name whose module is outside the allow-list, or that names no class,
+    returns a ``_BaseResolutionFailure`` with the cause (#3585, #4254).
     """
     root, *rest = dotted.split(".")
     if root not in _STDLIB_MODULE_NAMES:
         return None
+    obj: Any = _SAFE_STDLIB_BASE_MODULES.get(root)
+    if obj is None:
+        return _BaseResolutionFailure(
+            dotted,
+            f"module {root!r} is not in the side-effect-free standard-library "
+            f"allow-list; it will not be imported",
+        )
     try:
-        obj: Any = importlib.import_module(root)
         for part in rest:
             obj = getattr(obj, part)
-    except (ImportError, AttributeError, ValueError) as exc:
+    except (AttributeError, ValueError) as exc:
         return _BaseResolutionFailure(dotted, f"{type(exc).__name__}: {exc}")
     if not isinstance(obj, type) and callable(getattr(obj, "__mro_entries__", None)):
         # #4690: `typing.TypedDict` and `typing.NamedTuple` are functions that

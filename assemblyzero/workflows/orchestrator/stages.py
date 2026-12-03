@@ -23,8 +23,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import NamedTuple
 
+from assemblyzero.core import alert as _alert_mod
 from assemblyzero.core import settlement as settlement_mod
-from assemblyzero.core.alert import alert_operator
 from assemblyzero.core.llm_provider import get_provider
 from assemblyzero.core.retry_mode import RESUMED
 from assemblyzero.utils.git import GitBranchError, current_branch
@@ -43,6 +43,11 @@ from assemblyzero.workflows.provisioning import ProvisioningError, provision_wor
 from assemblyzero.workflows.testing.checkpoints import Measurement, read_measurement
 
 _stages_logger = logging.getLogger(__name__)
+
+
+def alert_operator(*args, **kwargs):
+    """Forward to assemblyzero.core.alert.alert_operator at call time."""
+    return _alert_mod.alert_operator(*args, **kwargs)
 
 #: Stages a mock run must never enter (#2288). They exist to reach outward --
 #: pushing a branch, opening a PR, merging the LLD PR per ADR 0221 -- and none
@@ -658,6 +663,30 @@ def run_triage_stage(state: OrchestrationState) -> OrchestrationState:
     return update_stage_result(state, stage, result)
 
 
+#: State key the requirements workflow carries its LLD verdict under (#4261).
+LLD_VERDICT_STATE_KEY = "lld_status"
+
+
+class MissingLLDVerdictError(ValueError):
+    """The requirements sub-graph produced an LLD with no verdict key (#4261)."""
+
+
+def _extract_lld_verdict(sub_result: dict) -> str:
+    """Read the LLD verdict from the requirements sub-graph result (#4261).
+
+    Raises ``MissingLLDVerdictError`` (a ``ValueError`` subclass) naming the
+    key it looked for when absent or empty, rather than silently classifying
+    an APPROVED LLD as blocked or unapproved.
+    """
+    verdict = sub_result.get(LLD_VERDICT_STATE_KEY, "")
+    if not isinstance(verdict, str) or not verdict.strip():
+        raise MissingLLDVerdictError(
+            f"requirements sub-graph result is missing non-empty verdict under "
+            f"key {LLD_VERDICT_STATE_KEY!r}; got keys {sorted(sub_result)}"
+        )
+    return verdict.strip()
+
+
 def run_lld_stage(state: OrchestrationState) -> OrchestrationState:
     """Execute LLD generation and review workflow.
 
@@ -725,21 +754,13 @@ def run_lld_stage(state: OrchestrationState) -> OrchestrationState:
             "previous_verdict_text": previous_verdict_text,
         }, stage="lld")
 
-        # The requirements workflow's finalize node writes the saved LLD
-        # path as `final_lld_path` and the verdict as `final_verdict`
-        # (see assemblyzero/workflows/requirements/nodes/finalize.py
-        # lines 340, 368). The orchestrator previously read `lld_path` /
-        # `review_verdict` which were never set — every reviewer-APPROVED
-        # run was misclassified as `status="failed"` and retried 3/3.
-        # Fall back to the legacy names for mock_mode and any future
-        # alternate writers.
+        # #4261: the requirements workflow writes the saved LLD path under
+        # `final_lld_path` and its verdict under `lld_status`
+        # (LLD_VERDICT_STATE_KEY). It previously read `final_verdict` /
+        # `review_verdict`, neither of which is in RequirementsWorkflowState.
         lld_path = (
             sub_result.get("final_lld_path", "")
             or sub_result.get("lld_path", "")
-        )
-        review_verdict = (
-            sub_result.get("final_verdict", "")
-            or sub_result.get("review_verdict", "")
         )
 
         # #1443: Capture this attempt's outputs onto orchestrator state so
@@ -777,6 +798,7 @@ def run_lld_stage(state: OrchestrationState) -> OrchestrationState:
                 transient=False,
             )
         elif lld_path and Path(lld_path).is_file():
+            review_verdict = _extract_lld_verdict(sub_result)
             # #4602: any non-APPROVED verdict fails the LLD stage even when
             # the manual gate is off.
             if review_verdict.upper() == "APPROVED":
@@ -791,7 +813,7 @@ def run_lld_stage(state: OrchestrationState) -> OrchestrationState:
                 settle_stage(state, stage, lld_path, review_verdict)
             else:
                 verdict_msg = (
-                    f"LLD review verdict: {review_verdict or 'NONE'}. "
+                    f"LLD review verdict: {review_verdict}. "
                     "Manual intervention needed."
                 )
                 _stages_logger.error("%s", verdict_msg)
@@ -826,6 +848,17 @@ def run_lld_stage(state: OrchestrationState) -> OrchestrationState:
                 attempts=1,
                 transient=_classify_halt_transience(sub_result),
             )
+    except MissingLLDVerdictError as exc:
+        cause = f"LLD stage error: {exc}"
+        _stages_logger.error("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert_operator(
+            what=f"verify LLD review verdict for issue #{issue_number}",
+            where="assemblyzero/workflows/orchestrator/stages.py run_lld_stage",
+            cause=cause,
+            consequence="LLD stage aborted because sub-graph returned no verdict",
+        )
+        raise
     except Exception as exc:
         cause = f"LLD stage error: {exc}"
         _stages_logger.exception("%s", cause)

@@ -186,7 +186,7 @@ def test_lld_stage_captures_lld_pr_url(tmp_path):
 
     result = {
         "final_lld_path": str(lld_file),
-        "final_verdict": "APPROVED",
+        "lld_status": "APPROVED",
         "final_lld_pr_url": "https://github.com/o/r/pull/9",
     }
 

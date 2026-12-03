@@ -113,7 +113,25 @@ def classify_error(error_message: str) -> str:
     if any(p in msg_lower for p in ("[budget]", "cost budget")):
         return "budget"
     if "preflight" in msg_lower:
-        if "unavailable" in msg_lower or "exhausted" in msg_lower:
+        # #4290: distinguish missing agy and other transport preflight failures
+        # from genuine quota or rate-limit halts.
+        if "agy cli was not found" in msg_lower or "agy was not found" in msg_lower:
+            return "transport_missing"
+        if any(
+            p in msg_lower
+            for p in (
+                "quota exhausted",
+                "out of quota",
+                "rate limit",
+                "429",
+                "all credentials exhausted",
+                "exhausted",
+            )
+        ):
+            return "quota_exhausted"
+        if "transport:" in msg_lower:
+            return "transport_error"
+        if "unavailable" in msg_lower:
             return "quota_exhausted"
         return "preflight"
 
