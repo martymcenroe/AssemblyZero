@@ -32,12 +32,17 @@ import re
 import sys
 from pathlib import Path
 
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from assemblyzero.core import alert
 
 SCOPE_RE = re.compile(r"^scope:\s*(\w+)", re.MULTILINE)
 
 
 class Finding:
-    __slots__ = ("rule", "line", "col", "message")
+    __slots__ = ("col", "line", "message", "rule")
 
     def __init__(self, rule: str, line: int, col: int, message: str):
         self.rule = rule
@@ -120,9 +125,12 @@ def validate(path: Path) -> tuple[bool, list[Finding]]:
     try:
         raw = path.read_text(encoding="utf-8")
     except OSError as e:
-        return False, [Finding("E000", 0, 0, f"could not read file: {e}")]
+        raise OSError(f"could not read file {path}: {e}") from e
     except UnicodeDecodeError as e:
-        return False, [Finding("E000", 0, 0, f"file is not valid UTF-8: {e}")]
+        raise UnicodeDecodeError(
+            e.encoding, e.object, e.start, e.end,
+            f"file {path} is not valid UTF-8: {e.reason}",
+        ) from e
 
     lines = raw.split("\n")
     findings = []
@@ -133,20 +141,40 @@ def validate(path: Path) -> tuple[bool, list[Finding]]:
     return len(findings) == 0, findings
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Validate slash-command skill .md files.")
     parser.add_argument("files", nargs="+", help="One or more .md files to validate.")
     parser.add_argument("--quiet", action="store_true", help="Only print failures, not OK lines.")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     any_fail = False
+    any_invocation_error = False
     for arg in args.files:
         path = Path(arg)
         if not path.is_file():
-            print(f"ERROR: {arg}: not a file", file=sys.stderr)
-            any_fail = True
+            cause = f"{arg}: not a file"
+            print(f"ERROR: {cause}", file=sys.stderr)
+            alert.alert_operator(
+                what="skill validator target is not a file",
+                where="tools/validate_skill.py:main",
+                cause=cause,
+                consequence="exiting 2 (invocation error)",
+            )
+            any_invocation_error = True
             continue
-        ok, findings = validate(path)
+        try:
+            ok, findings = validate(path)
+        except (OSError, UnicodeDecodeError) as exc:
+            cause = f"{path}: {type(exc).__name__}: {exc}"
+            print(f"ERROR: {cause}", file=sys.stderr)
+            alert.alert_operator(
+                what="skill validator could not read or decode file",
+                where="tools/validate_skill.py:main",
+                cause=cause,
+                consequence="exiting 2 (invocation error)",
+            )
+            any_invocation_error = True
+            continue
         if ok:
             if not args.quiet:
                 print(f"OK    {path}")
@@ -156,6 +184,8 @@ def main() -> int:
             for f in findings:
                 print(f"  {f}")
 
+    if any_invocation_error:
+        return 2
     return 1 if any_fail else 0
 
 

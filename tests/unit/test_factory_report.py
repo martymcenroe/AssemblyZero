@@ -415,9 +415,9 @@ class TestRenderReport:
 
 
 class TestCli:
-    def test_missing_repo_is_not_an_error(self, tmp_path, capsys):
-        assert cli.main(["--repo", str(tmp_path / "nope")]) == 0
-        assert "No such repository" in capsys.readouterr().out
+    def test_missing_repo_is_an_error(self, tmp_path, capsys):
+        assert cli.main(["--repo", str(tmp_path / "nope")]) == 1
+        assert "No such repository" in capsys.readouterr().err
 
     def test_runs_and_prints(self, seeded_repo, capsys):
         assert cli.main(["--repo", str(seeded_repo)]) == 0

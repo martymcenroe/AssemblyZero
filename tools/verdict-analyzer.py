@@ -11,19 +11,24 @@ from pathlib import Path
 # Add tools directory to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from assemblyzero.core import alert
 from tools.verdict_analyzer import (
     VerdictDatabase,
-    parse_verdict,
-    find_registry,
-    parse_template_sections,
-    generate_recommendations,
     atomic_write_template,
+    find_registry,
+    generate_recommendations,
+    parse_template_sections,
+    parse_verdict,
     validate_template_path,
 )
 from tools.verdict_analyzer.parser import compute_content_hash
 from tools.verdict_analyzer.template_updater import format_stats
 
 logger = logging.getLogger(__name__)
+
+
+class _AlertedVerdictError(RuntimeError):
+    """Raised after logging and alerting so main() exits 1 without double-alerting."""
 
 
 def configure_logging(verbosity: int) -> None:
@@ -46,7 +51,7 @@ def configure_logging(verbosity: int) -> None:
 
 def cmd_scan(args: argparse.Namespace) -> int:
     """Scan repositories and populate database."""
-    from tools.verdict_analyzer.scanner import load_registry, discover_verdicts
+    from tools.verdict_analyzer.scanner import discover_verdicts, load_registry
 
     db_path = Path(args.db)
     db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -64,8 +69,15 @@ def cmd_scan(args: argparse.Namespace) -> int:
                 registry_path = find_registry(Path.cwd())
 
             if registry_path is None:
-                print("No project-registry.json found. Scanning current directory.")
-                repos = [Path.cwd()]
+                cause = "No project-registry.json found and no --repos specified"
+                print(f"ERROR: {cause}", file=sys.stderr)
+                alert.alert_operator(
+                    what="verdict-analyzer missing project registry and --repos",
+                    where="tools/verdict-analyzer.py:cmd_scan",
+                    cause=cause,
+                    consequence="scan aborted with exit 1",
+                )
+                return 1
             else:
                 print(f"Using registry: {registry_path}")
                 repos = load_registry(registry_path)
@@ -86,7 +98,16 @@ def cmd_scan(args: argparse.Namespace) -> int:
                     else:
                         logger.debug(f"Skipping (unchanged): {verdict_path}")
                 except Exception as e:
-                    logger.error(f"Error parsing {verdict_path}: {e}")
+                    cause = f"error parsing or storing {verdict_path}: {type(e).__name__}: {e}"
+                    logger.error(cause)
+                    print(f"ERROR: {cause}", file=sys.stderr)
+                    alert.alert_operator(
+                        what="verdict-analyzer failed to parse or store verdict",
+                        where="tools/verdict-analyzer.py:cmd_scan",
+                        cause=cause,
+                        consequence="raising exception; scan aborted",
+                    )
+                    raise _AlertedVerdictError(cause) from e
 
         print(f"Processed {count} verdict(s)")
         return 0
@@ -116,7 +137,15 @@ def cmd_recommend(args: argparse.Namespace) -> int:
         template_path = Path(args.template)
         
         if not template_path.exists():
-            logger.error(f"Template not found: {template_path}")
+            cause = f"Template not found: {template_path}"
+            logger.error(cause)
+            print(f"ERROR: {cause}", file=sys.stderr)
+            alert.alert_operator(
+                what="verdict-analyzer template file missing",
+                where="tools/verdict-analyzer.py:cmd_recommend",
+                cause=cause,
+                consequence="recommend aborted with exit 1",
+            )
             return 1
         
         content = template_path.read_text(encoding="utf-8")
@@ -250,8 +279,21 @@ def main(argv: list[str] | None = None) -> int:
     
     args = parser.parse_args(argv)
     configure_logging(args.verbose)
-    
-    return args.func(args)
+
+    try:
+        return args.func(args)
+    except _AlertedVerdictError:
+        return 1
+    except Exception as exc:  # noqa: BLE001
+        cause = f"{type(exc).__name__}: {exc}"
+        print(f"ERROR: verdict-analyzer failed: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="verdict-analyzer failed",
+            where="tools/verdict-analyzer.py:main",
+            cause=cause,
+            consequence="exited 1",
+        )
+        return 1
 
 
 if __name__ == "__main__":

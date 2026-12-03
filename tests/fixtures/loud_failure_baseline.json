@@ -1,5 +1,5 @@
 {
-  "count": 113,
+  "count": 109,
   "entries": {
     "assemblyzero/metrics/collector.py::count_gemini_verdicts::swallowed_handler::1": {
       "detail": "except Exception neither raises nor calls alert_operator",
@@ -197,31 +197,31 @@
       "detail": "# fail-open: a stage must not fail to run because its diagnostic could",
       "issue": 3581,
       "kind": "fail_open_tag",
-      "line": 101
+      "line": 110
     },
     "assemblyzero/workflows/orchestrator/graph.py::_record_stage_entry::swallowed_handler::1": {
       "detail": "except Exception neither raises nor calls alert_operator",
       "issue": 3581,
       "kind": "swallowed_handler",
-      "line": 100
+      "line": 109
     },
     "assemblyzero/workflows/orchestrator/graph.py::_record_terminal::fail_open_tag::1": {
       "detail": "# fail-open: the console banner and the resume state already carry the",
       "issue": 3581,
       "kind": "fail_open_tag",
-      "line": 504
+      "line": 521
     },
     "assemblyzero/workflows/orchestrator/graph.py::_record_terminal::swallowed_handler::1": {
       "detail": "except Exception neither raises nor calls alert_operator",
       "issue": 3581,
       "kind": "swallowed_handler",
-      "line": 503
+      "line": 520
     },
     "assemblyzero/workflows/orchestrator/resume.py::live_orchestrator_pid::fail_open_tag::1": {
       "detail": "# fail-open: a lock nobody can read is not evidence of a live run. The",
       "issue": 3581,
       "kind": "fail_open_tag",
-      "line": 194
+      "line": 204
     },
     "assemblyzero/workflows/orchestrator/stages.py::_record_spec_convergence_failure::swallowed_handler::1": {
       "detail": "except Exception neither raises nor calls alert_operator",
@@ -463,17 +463,11 @@
       "kind": "fail_open_tag",
       "line": 103
     },
-    "tools/consolidate_logs.py::main::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 174
-    },
     "tools/dependabot_review.py::main::swallowed_handler::1": {
       "detail": "except BaseException neither raises nor calls alert_operator",
       "issue": 3581,
       "kind": "swallowed_handler",
-      "line": 2302
+      "line": 3041
     },
     "tools/fix_gemini_ack.py::main::swallowed_handler::1": {
       "detail": "except Exception neither raises nor calls alert_operator",
@@ -509,25 +503,19 @@
       "detail": "except Exception neither raises nor calls alert_operator",
       "issue": 3581,
       "kind": "swallowed_handler",
-      "line": 3554
+      "line": 3874
     },
     "tools/new_repo.py::_create_repo::swallowed_handler::2": {
       "detail": "except Exception neither raises nor calls alert_operator",
       "issue": 3581,
       "kind": "swallowed_handler",
-      "line": 3563
+      "line": 3883
     },
     "tools/new_repo.py::run_post_create_hooks::swallowed_handler::1": {
       "detail": "except Exception neither raises nor calls alert_operator",
       "issue": 3581,
       "kind": "swallowed_handler",
-      "line": 2696
-    },
-    "tools/replay_run.py::replay_spec_stage::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 232
+      "line": 2914
     },
     "tools/run_audit.py::main::swallowed_handler::1": {
       "detail": "except Exception neither raises nor calls alert_operator",
@@ -545,7 +533,7 @@
       "detail": "except Exception neither raises nor calls alert_operator",
       "issue": 3581,
       "kind": "swallowed_handler",
-      "line": 3468
+      "line": 3450
     },
     "tools/speedrun_roll.py::_dispose_after_kill::fail_open_tag::1": {
       "detail": "# fail-open: the operator's order -- stop the roll -- is already",
@@ -593,25 +581,25 @@
       "detail": "except Exception neither raises nor calls alert_operator",
       "issue": 3581,
       "kind": "swallowed_handler",
-      "line": 4121
+      "line": 4096
     },
     "tools/speedrun_roll.py::main::swallowed_handler::2": {
       "detail": "except Exception neither raises nor calls alert_operator",
       "issue": 3581,
       "kind": "swallowed_handler",
-      "line": 4158
+      "line": 4133
     },
     "tools/speedrun_roll.py::main::swallowed_handler::3": {
       "detail": "except Exception neither raises nor calls alert_operator",
       "issue": 3581,
       "kind": "swallowed_handler",
-      "line": 4170
+      "line": 4145
     },
     "tools/speedrun_roll.py::main::swallowed_handler::4": {
       "detail": "except Exception neither raises nor calls alert_operator",
       "issue": 3581,
       "kind": "swallowed_handler",
-      "line": 4211
+      "line": 4186
     },
     "tools/speedrun_roll.py::persisted_profile_name::fail_open_tag::1": {
       "detail": "# fail-open: no readable state means nothing to resume, so nothing",
@@ -655,12 +643,6 @@
       "kind": "swallowed_handler",
       "line": 158
     },
-    "tools/verdict-analyzer.py::cmd_scan::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 88
-    },
     "tools/verdict_analyzer/scanner.py::scan_repos::swallowed_handler::1": {
       "detail": "except Exception neither raises nor calls alert_operator",
       "issue": 3581,
@@ -671,13 +653,7 @@
       "detail": "except Exception neither raises nor calls alert_operator",
       "issue": 3581,
       "kind": "swallowed_handler",
-      "line": 133
-    },
-    "tools/view_audit.py::watch_live::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 171
+      "line": 157
     }
   },
   "issue": 3581

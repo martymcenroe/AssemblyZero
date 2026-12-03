@@ -11,6 +11,7 @@ Examples:
 """
 
 import argparse
+import json
 import sys
 import time
 from datetime import datetime
@@ -19,14 +20,15 @@ from pathlib import Path
 # Add project root to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from assemblyzero.core.audit import GovernanceAuditLog, GovernanceLogEntry
+from assemblyzero.core import alert
+from assemblyzero.core.audit import ReviewAuditLog, ReviewLogEntry
 from assemblyzero.core.config import DEFAULT_AUDIT_LOG_PATH
 
 
 def format_timestamp(iso_timestamp: str) -> str:
     """Format ISO timestamp to human-readable format."""
     try:
-        dt = datetime.fromisoformat(iso_timestamp.replace("Z", "+00:00"))
+        dt = datetime.fromisoformat(iso_timestamp)
         return dt.strftime("%Y-%m-%d %H:%M:%S")
     except (ValueError, TypeError):
         return iso_timestamp[:19] if iso_timestamp else "N/A"
@@ -36,11 +38,12 @@ def format_verdict(verdict: str) -> str:
     """Format verdict with visual indicator."""
     if verdict == "APPROVED":
         return "APPROVED"
-    else:
+    if verdict in ("BLOCK", "BLOCKED"):
         return "BLOCKED"
+    return "UNKNOWN" if not verdict or verdict == "UNKNOWN" else f"UNKNOWN({verdict})"
 
 
-def print_entry(entry: GovernanceLogEntry, verbose: bool = False) -> None:
+def print_entry(entry: ReviewLogEntry, verbose: bool = False) -> None:
     """Print a single log entry in formatted table row."""
     timestamp = format_timestamp(entry.get("timestamp", ""))
     verdict = format_verdict(entry.get("verdict", "UNKNOWN"))
@@ -80,7 +83,7 @@ def print_header() -> None:
     print("-" * 100)
 
 
-def print_table(entries: list[GovernanceLogEntry], verbose: bool = False) -> None:
+def print_table(entries: list[ReviewLogEntry], verbose: bool = False) -> None:
     """Print entries as formatted table."""
     if not entries:
         print("No governance log entries found.")
@@ -91,6 +94,35 @@ def print_table(entries: list[GovernanceLogEntry], verbose: bool = False) -> Non
         print_entry(entry, verbose)
     print("=" * 100)
     print(f"Total: {len(entries)} entries")
+
+
+def _parse_live_entry(line: str, log_path: Path, line_no: int) -> dict:
+    """Parse one live JSONL line or raise ValueError loudly (#4128)."""
+    try:
+        entry = json.loads(line)
+    except ValueError as exc:
+        cause = f"unparseable JSON in {log_path} at line {line_no}: {exc}"
+        print(f"ERROR: {cause}", file=sys.stderr)
+        raise ValueError(cause) from exc
+    if not isinstance(entry, dict):
+        cause = f"non-object JSON entry in {log_path} at line {line_no}: {type(entry).__name__}"
+        print(f"ERROR: {cause}", file=sys.stderr)
+        raise ValueError(cause)  # noqa: TRY004
+    return entry
+
+
+def _read_new_lines(log_path: Path, last_position: int, verbose: bool) -> int:
+    """Read and print new JSONL entries appended after last_position."""
+    if not log_path.exists():
+        return last_position
+    with open(log_path, encoding="utf-8") as f:
+        f.seek(last_position)
+        for offset, raw_line in enumerate(f, start=1):
+            stripped = raw_line.strip()
+            if stripped:
+                entry = _parse_live_entry(stripped, log_path, offset)
+                print_entry(entry, verbose)
+        return f.tell()
 
 
 def watch_live(log_path: Path, verbose: bool = False) -> None:
@@ -109,6 +141,7 @@ def watch_live(log_path: Path, verbose: bool = False) -> None:
         class LogHandler(FileSystemEventHandler):
             def __init__(self):
                 self.last_position = 0
+                self.error: Exception | None = None
                 if log_path.exists():
                     self.last_position = log_path.stat().st_size
 
@@ -117,22 +150,12 @@ def watch_live(log_path: Path, verbose: bool = False) -> None:
                     self._read_new_entries()
 
             def _read_new_entries(self):
-                if not log_path.exists():
-                    return
-
-                with open(log_path, encoding="utf-8") as f:
-                    f.seek(self.last_position)
-                    for line in f:
-                        line = line.strip()
-                        if line:
-                            try:
-                                import json
-
-                                entry = json.loads(line)
-                                print_entry(entry, verbose)
-                            except Exception:
-                                pass
-                    self.last_position = f.tell()
+                try:
+                    self.last_position = _read_new_lines(
+                        log_path, self.last_position, verbose,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    self.error = exc
 
         handler = LogHandler()
         observer = Observer()
@@ -140,11 +163,15 @@ def watch_live(log_path: Path, verbose: bool = False) -> None:
         observer.start()
 
         try:
-            while True:
+            while handler.error is None:
                 time.sleep(0.5)
         except KeyboardInterrupt:
             observer.stop()
+        else:
+            observer.stop()
         observer.join()
+        if handler.error is not None:
+            raise handler.error
 
     except ImportError:
         # Fallback to polling
@@ -158,19 +185,9 @@ def watch_live(log_path: Path, verbose: bool = False) -> None:
                 if log_path.exists():
                     current_size = log_path.stat().st_size
                     if current_size > last_position:
-                        with open(log_path, encoding="utf-8") as f:
-                            f.seek(last_position)
-                            for line in f:
-                                line = line.strip()
-                                if line:
-                                    try:
-                                        import json
-
-                                        entry = json.loads(line)
-                                        print_entry(entry, verbose)
-                                    except Exception:
-                                        pass
-                            last_position = f.tell()
+                        last_position = _read_new_lines(
+                            log_path, last_position, verbose,
+                        )
                 time.sleep(0.5)
         except KeyboardInterrupt:
             pass
@@ -178,7 +195,7 @@ def watch_live(log_path: Path, verbose: bool = False) -> None:
     print("\nStopped watching.")
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> int:
     """CLI entry point for audit viewer."""
     parser = argparse.ArgumentParser(
         description="View AssemblyZero governance audit log",
@@ -219,22 +236,45 @@ Examples:
         help=f"Path to audit log file (default: {DEFAULT_AUDIT_LOG_PATH})",
     )
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
-    audit_log = GovernanceAuditLog(log_path=args.log_path)
+    if not args.log_path.is_file():
+        cause = f"governance audit log missing or not a file: {args.log_path}"
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="governance audit log missing",
+            where="tools/view_audit.py:main",
+            cause=cause,
+            consequence="audit viewer aborted with exit 1",
+        )
+        return 1
 
-    if args.live:
-        # Show recent entries first, then watch
-        entries = audit_log.tail(args.tail)
-        if entries:
-            print(f"Recent {len(entries)} entries:")
+    try:
+        audit_log = ReviewAuditLog(log_path=args.log_path)
+
+        if args.live:
+            # Show recent entries first, then watch
+            entries = audit_log.tail(args.tail)
+            if entries:
+                print(f"Recent {len(entries)} entries:")
+                print_table(entries, args.verbose)
+                print()
+            watch_live(args.log_path, args.verbose)
+        else:
+            entries = audit_log.tail(args.tail)
             print_table(entries, args.verbose)
-            print()
-        watch_live(args.log_path, args.verbose)
-    else:
-        entries = audit_log.tail(args.tail)
-        print_table(entries, args.verbose)
+        return 0
+    except Exception as exc:  # noqa: BLE001
+        cause = f"{type(exc).__name__}: {exc}"
+        print(f"ERROR: audit viewer failed: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="governance audit viewer failed",
+            where="tools/view_audit.py:main",
+            cause=cause,
+            consequence="audit viewer aborted with exit 1",
+        )
+        return 1
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

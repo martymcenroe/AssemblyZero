@@ -94,9 +94,8 @@ class TestTheSwitch:
             assert suppress_if_inert(["gh", "issue", "list"], log=lambda _: None) is None
 
     def test_blank_reason_is_refused(self):
-        with pytest.raises(ValueError):
-            with inert_github_writes("  "):
-                pass
+        with pytest.raises(ValueError), inert_github_writes("  "):
+            pass
 
 
 class TestRunCommand:
@@ -252,7 +251,7 @@ class TestTheReplayRunner:
         ])
         assert observed == ["replay"]
         assert inert_reason() == ""
-        assert rc == 0
+        assert rc == 1  # #4093: zero replayed with skipped runs fails loudly
 
     def test_the_graph_is_streamed_under_inert(self):
         """Pinned at the source: the stream loop sits inside the context, so a
