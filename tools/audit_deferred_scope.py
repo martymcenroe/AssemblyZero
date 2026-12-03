@@ -41,10 +41,11 @@ import time
 from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
 
 REPO = "martymcenroe/AssemblyZero"
 TODAY = datetime.now().strftime("%Y-%m-%d")
+CORPUS_FETCH_LIMIT = 2000
+STATE_INDEX_FETCH_LIMIT = 5000
 
 
 class AuditFailed(RuntimeError):
@@ -80,20 +81,20 @@ _STOP_TOKENS = frozenset({
 
 # Regex patterns flagging potential deferred scope. Case-insensitive.
 DEFERRAL_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    ("deferred", re.compile(r"\bdeferr(?:ed|al)(?:\s+(?:scope|to|for|until))?\b", re.I)),
-    ("out_of_scope", re.compile(r"\bout[- ]of[- ]scope\b", re.I)),
-    ("follow_up", re.compile(r"\bfollow[- ]?up(?:\s+(?:issue|PR|work|ticket))?\b", re.I)),
-    ("future_work", re.compile(r"\bfuture work\b", re.I)),
-    ("not_in_this", re.compile(r"\bnot in this (?:PR|issue|change|scope|pass)\b", re.I)),
-    ("good_enough", re.compile(r"\bgood enough for now\b", re.I)),
-    ("phase_n", re.compile(r"\bphase [2-9]\b", re.I)),
-    ("next_iter", re.compile(r"\bnext (?:iteration|sprint|round|phase|session)\b", re.I)),
-    ("tracked_separately", re.compile(r"\btracked separately\b", re.I)),
-    ("separate_issue", re.compile(r"\b(?:separate|new) (?:issue|PR|ticket)\b", re.I)),
-    ("todo_in_close", re.compile(r"\bTODO\b", re.I)),
+    ("deferred", re.compile(r"\bdeferr(?:ed|al)(?:\s+(?:scope|to|for|until))?\b", re.IGNORECASE)),
+    ("out_of_scope", re.compile(r"\bout[- ]of[- ]scope\b", re.IGNORECASE)),
+    ("follow_up", re.compile(r"\bfollow[- ]?up(?:\s+(?:issue|PR|work|ticket))?\b", re.IGNORECASE)),
+    ("future_work", re.compile(r"\bfuture work\b", re.IGNORECASE)),
+    ("not_in_this", re.compile(r"\bnot in this (?:PR|issue|change|scope|pass)\b", re.IGNORECASE)),
+    ("good_enough", re.compile(r"\bgood enough for now\b", re.IGNORECASE)),
+    ("phase_n", re.compile(r"\bphase [2-9]\b", re.IGNORECASE)),
+    ("next_iter", re.compile(r"\bnext (?:iteration|sprint|round|phase|session)\b", re.IGNORECASE)),
+    ("tracked_separately", re.compile(r"\btracked separately\b", re.IGNORECASE)),
+    ("separate_issue", re.compile(r"\b(?:separate|new) (?:issue|PR|ticket)\b", re.IGNORECASE)),
+    ("todo_in_close", re.compile(r"\bTODO\b", re.IGNORECASE)),
     ("will_file_followup", re.compile(
         r"\bwill (?:file|track|cover|land) (?:as|in|via|with)?\s*"
-        r"(?:a |an )?(?:separate|follow[- ]?up|new)\b", re.I)),
+        r"(?:a |an )?(?:separate|follow[- ]?up|new)\b", re.IGNORECASE)),
 ]
 
 # Window of context to grab around each match.
@@ -119,7 +120,7 @@ class IssueRecord:
     number: int
     title: str
     state: str
-    closedAt: Optional[str]
+    closedAt: str | None
     body: str
     labels: list[str]
     comments: list[dict] = field(default_factory=list)
@@ -129,7 +130,7 @@ class IssueRecord:
 class Candidate:
     issue_number: int
     issue_title: str
-    closed_at: Optional[str]
+    closed_at: str | None
     labels: list[str]
     keyword: str
     location: str  # "body" | "comment:<author>"
@@ -137,7 +138,7 @@ class Candidate:
 
     def cache_key(self) -> str:
         h = hashlib.sha1(
-            f"{PROMPT_VERSION}|{self.issue_number}|{self.keyword}|{self.location}|{self.context}".encode("utf-8")
+            f"{PROMPT_VERSION}|{self.issue_number}|{self.keyword}|{self.location}|{self.context}".encode()
         ).hexdigest()
         return h
 
@@ -146,10 +147,10 @@ class Candidate:
 class Classification:
     is_deferral: bool
     summary: str
-    addressed_in: Optional[str]
-    addressed_status: Optional[str]
+    addressed_in: str | None
+    addressed_status: str | None
     new_repo_related: bool
-    still_relevant: Optional[bool]
+    still_relevant: bool | None
     rationale: str
 
 
@@ -157,7 +158,7 @@ class Classification:
 # Subprocess wrapper
 # ---------------------------------------------------------------------------
 
-def _run(cmd: list[str], timeout: int = 60, env: Optional[dict] = None) -> subprocess.CompletedProcess[str]:
+def _run(cmd: list[str], timeout: int = 60, env: dict | None = None) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         cmd,
         capture_output=True,
@@ -178,13 +179,12 @@ def gh_with_backoff(cmd: list[str], timeout: int = 60) -> subprocess.CompletedPr
         if r.returncode == 0:
             return r
         msg = (r.stderr + r.stdout).lower()
-        if "rate limit" in msg or "429" in msg or "abuse" in msg:
-            if attempt < GH_MAX_RETRIES:
-                wait = min(backoff, GH_MAX_BACKOFF)
-                print(f"  gh rate-limited; sleeping {wait}s")
-                time.sleep(wait)
-                backoff *= 2
-                continue
+        if ("rate limit" in msg or "429" in msg or "abuse" in msg) and attempt < GH_MAX_RETRIES:
+            wait = min(backoff, GH_MAX_BACKOFF)
+            print(f"  gh rate-limited; sleeping {wait}s")
+            time.sleep(wait)
+            backoff *= 2
+            continue
         return r
     return r
 
@@ -205,12 +205,17 @@ def fetch_corpus(refresh: bool = False) -> list[IssueRecord]:
         "gh", "issue", "list",
         "--repo", REPO,
         "--state", "closed",
-        "--limit", "2000",
+        "--limit", str(CORPUS_FETCH_LIMIT),
         "--json", "number,title,state,closedAt,body,labels",
     ], timeout=120)
     if r.returncode != 0:
         raise AuditFailed(f"gh issue list failed (exit {r.returncode}): {r.stderr.strip()}")
     issues_raw = json.loads(r.stdout)
+    if len(issues_raw) >= CORPUS_FETCH_LIMIT:
+        raise AuditFailed(
+            f"gh issue list returned {len(issues_raw)} issues, hitting limit "
+            f"{CORPUS_FETCH_LIMIT}; corpus would be silently truncated"
+        )
     print(f"  {len(issues_raw)} closed issues found")
 
     records: list[IssueRecord] = []
@@ -285,7 +290,7 @@ def fetch_state_index(refresh: bool = False) -> dict[int, dict]:
         "gh", "issue", "list",
         "--repo", REPO,
         "--state", "all",
-        "--limit", "5000",
+        "--limit", str(STATE_INDEX_FETCH_LIMIT),
         "--json", "number,state,title",
     ], timeout=120)
     # #3584: without the index the prompts lose the open/closed annotations
@@ -296,11 +301,16 @@ def fetch_state_index(refresh: bool = False) -> dict[int, dict]:
         items = json.loads(r.stdout)
     except json.JSONDecodeError as exc:
         raise AuditFailed(f"the state index from gh is not JSON: {exc}") from exc
+    if len(items) >= STATE_INDEX_FETCH_LIMIT:
+        raise AuditFailed(
+            f"gh issue list (state index) returned {len(items)} items, hitting limit "
+            f"{STATE_INDEX_FETCH_LIMIT}; state index would be silently truncated"
+        )
     idx: dict[int, dict] = {}
     for it in items:
         num = it.get("number")
-        if not isinstance(num, int):
-            continue
+        if not isinstance(num, int) or isinstance(num, bool):
+            raise AuditFailed(f"malformed state-index item has no integer number: {it!r}")
         idx[num] = {
             "state": (it.get("state") or "").lower(),
             "title": it.get("title") or "",
@@ -556,7 +566,7 @@ def build_prompt(
     )
 
 
-def parse_json_response(text: str) -> Optional[dict]:
+def parse_json_response(text: str) -> dict | None:
     text = text.strip()
     # Strip markdown fences
     if text.startswith("```"):
@@ -653,14 +663,36 @@ def classify_candidate(
         raise AuditFailed(
             f"#{c.issue_number}: classifier {seat.spec} answered without parseable JSON: {text[:200]!r}"
         )
+    if "is_deferral" not in parsed or not isinstance(parsed["is_deferral"], bool):
+        raise AuditFailed(
+            f"#{c.issue_number}: classifier JSON missing or mistyped required key 'is_deferral': {parsed!r}"
+        )
+    if "summary" not in parsed or not isinstance(parsed["summary"], str):
+        raise AuditFailed(
+            f"#{c.issue_number}: classifier JSON missing or mistyped required key 'summary': {parsed!r}"
+        )
+    if "new_repo_related" in parsed and not isinstance(parsed["new_repo_related"], bool):
+        raise AuditFailed(
+            f"#{c.issue_number}: classifier JSON mistyped key 'new_repo_related': {parsed!r}"
+        )
+    if "still_relevant" in parsed and parsed["still_relevant"] is not None and not isinstance(
+        parsed["still_relevant"], bool
+    ):
+        raise AuditFailed(
+            f"#{c.issue_number}: classifier JSON mistyped key 'still_relevant': {parsed!r}"
+        )
+    if "rationale" in parsed and not isinstance(parsed["rationale"], str):
+        raise AuditFailed(
+            f"#{c.issue_number}: classifier JSON mistyped key 'rationale': {parsed!r}"
+        )
     cls = Classification(
-        is_deferral=bool(parsed.get("is_deferral", False)),
-        summary=str(parsed.get("summary", ""))[:300],
+        is_deferral=parsed["is_deferral"],
+        summary=parsed["summary"][:300],
         addressed_in=(parsed.get("addressed_in") or None),
         addressed_status=(parsed.get("addressed_status") or None),
-        new_repo_related=bool(parsed.get("new_repo_related", False)),
+        new_repo_related=parsed.get("new_repo_related", False),
         still_relevant=parsed.get("still_relevant"),
-        rationale=str(parsed.get("rationale", ""))[:400],
+        rationale=parsed.get("rationale", "")[:400],
     )
     cache[key] = asdict(cls)
     save_llm_cache(cache)
@@ -765,11 +797,11 @@ def render_report(
 def main() -> int:
     # Force UTF-8 stdout so we can print issue content with non-ASCII (em-dashes,
     # arrows, smart quotes) on Windows where the default codec is cp1252.
-    try:
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
-    except (AttributeError, ValueError):
-        pass  # Older Python or non-TTY; tolerate.
+    repo_root = Path(__file__).resolve().parents[1]
+    if str(repo_root) not in sys.path:
+        sys.path.insert(0, str(repo_root))
+    from assemblyzero.core import alert
+    from assemblyzero.core.utf8_console import install as _install_utf8_console
 
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--no-llm", action="store_true",
@@ -781,14 +813,13 @@ def main() -> int:
     args = parser.parse_args()
 
     try:
+        _install_utf8_console()
         return _run_audit(args)
     except Exception as exc:  # noqa: BLE001 - every failure alerts and exits 1 (ADR 0236)
         # #3584 (ADR 0236): any failure stops the audit. The operator is told,
         # the process exits 1, and no report is written, because reports are
         # written only after every candidate is classified.
-        from assemblyzero.core.alert import alert_operator
-
-        alert_operator(
+        alert.alert_operator(
             what="deferred-scope audit",
             where=f"tools/audit_deferred_scope.py, {_PROGRESS['phase']}",
             cause=f"{type(exc).__name__}: {exc}",

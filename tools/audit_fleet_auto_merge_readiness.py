@@ -52,8 +52,13 @@ from pathlib import Path
 
 import requests
 
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _pat_session import classic_pat_session  # noqa: E402
+from _pat_session import classic_pat_session
+
+from assemblyzero.core import alert
 
 GITHUB_USER = "martymcenroe"
 GH_API = "https://api.github.com"
@@ -73,6 +78,7 @@ class RepoReadiness:
     actions_secrets_complete: bool | None = None
     dependabot_secrets_complete: bool | None = None
     failures: list[str] = field(default_factory=list)
+    informational_errors: list[str] = field(default_factory=list)
     error: str | None = None
 
     @property
@@ -101,12 +107,10 @@ def _b(v: bool | None) -> str:
     return "" if v is None else str(v)
 
 
-TSV_HEADER = "\t".join([
-    "repo", "verdict", "default_branch",
-    "protection_strict", "workflow_present",
-    "actions_secrets_complete", "dependabot_secrets_complete",
-    "failures", "error",
-])
+TSV_HEADER = (
+    "repo\tverdict\tdefault_branch\tprotection_strict\tworkflow_present\t"
+    "actions_secrets_complete\tdependabot_secrets_complete\tfailures\terror"
+)
 
 
 def _headers(pat: str) -> dict[str, str]:
@@ -121,11 +125,15 @@ def _api_get(url: str, pat: str) -> tuple[int, dict | list | None]:
     try:
         r = requests.get(url, headers=_headers(pat), timeout=HTTP_TIMEOUT_S)
     except requests.RequestException as e:
+        print(f"ERROR: GitHub API GET {url} failed: {e}", file=sys.stderr)
         return 0, {"_error": str(e)}
     try:
         body = r.json() if r.text else None
-    except ValueError:
-        body = None
+    except ValueError as exc:
+        raise ValueError(
+            f"GitHub API GET {url} returned undecodable JSON (status {r.status_code}): "
+            f"{r.text[:200]!r}"
+        ) from exc
     return r.status_code, body
 
 
@@ -138,7 +146,15 @@ def list_repos() -> list[dict]:
         check=False, timeout=60,
     )
     if result.returncode != 0:
-        sys.exit(f"gh repo list failed: {result.stderr.strip()[:300]}")
+        cause = f"gh repo list failed: {result.stderr.strip()[:300]}"
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="auto-merge readiness audit failed to list repos",
+            where="tools/audit_fleet_auto_merge_readiness.py:list_repos",
+            cause=cause,
+            consequence="audit aborted with exit 1",
+        )
+        sys.exit(1)
     return json.loads(result.stdout or "[]")
 
 
@@ -169,7 +185,7 @@ def check_protection(repo: str, default: str, pat: str) -> tuple[bool | None, st
 
 def check_workflow(repo: str, default: str, pat: str) -> tuple[bool | None, str | None]:
     """Return (workflow_present, error). Checks default-branch HEAD."""
-    code, body = _api_get(
+    code, _body = _api_get(
         f"{GH_API}/repos/{GITHUB_USER}/{repo}/contents/{WORKFLOW_PATH}?ref={default}", pat,
     )
     if code == 404:
@@ -197,6 +213,7 @@ def audit_one(repo_obj: dict, pat: str) -> RepoReadiness:
 
     if not default:
         r.error = "no_default_branch"
+        print(f"ERROR: {name}: no_default_branch", file=sys.stderr)
         return r
 
     # 1. Branch protection
@@ -204,31 +221,40 @@ def audit_one(repo_obj: dict, pat: str) -> RepoReadiness:
     r.protection_strict = is_strict
     if err:
         r.error = err
+        print(f"ERROR: {name}: {err}", file=sys.stderr)
         return r
     if not is_strict:
         r.failures.append("branch_protection_not_strict")
 
-    # 2. The retired Auto Review caller -- reported in the TSV but NOT a
-    # failure (#4719). A lookup error leaves the column blank and changes
-    # no verdict, as with the Dependabot scope below.
-    has_wf, err = check_workflow(name, default, pat)
-    r.workflow_present = None if err else has_wf
+    # 2. The retired Auto Review caller -- informational only (#4719):
+    # lookup errors are logged loudly to stderr without changing verdict.
+    has_wf, wf_err = check_workflow(name, default, pat)
+    if wf_err:
+        print(f"ERROR: {name}: {wf_err}", file=sys.stderr)
+        r.informational_errors.append(wf_err)
+    r.workflow_present = None if wf_err else has_wf
 
-    # 3. Actions secrets -- reported in the TSV but NOT a failure (#4724):
-    # nothing reads them since Auto Review's retirement. A lookup error
-    # leaves the column blank and changes no verdict.
-    has_act, err = check_secrets(name, "actions", pat)
-    r.actions_secrets_complete = None if err else has_act
+    # 3. Actions secrets -- informational only (#4724):
+    # lookup errors are logged loudly to stderr without changing verdict.
+    has_act, act_err = check_secrets(name, "actions", pat)
+    if act_err:
+        print(f"ERROR: {name}: {act_err}", file=sys.stderr)
+        r.informational_errors.append(act_err)
+    r.actions_secrets_complete = None if act_err else has_act
 
-    # 4. Dependabot secrets -- reported in TSV but NOT a failure per #1131.
-    # Cerberus skips dependabot PRs at the workflow level; this scope is
-    # informational only.
-    has_dep, err = check_secrets(name, "dependabot", pat)
-    r.dependabot_secrets_complete = has_dep
-    if err:
-        # An error querying dependabot scope shouldn't change the verdict;
-        # it's not a readiness dimension.
-        r.dependabot_secrets_complete = None
+    # 4. Dependabot secrets -- informational only (#1131, #4724):
+    # lookup errors are logged loudly, recorded in informational_errors, and alerted (#4652).
+    has_dep, dep_err = check_secrets(name, "dependabot", pat)
+    r.dependabot_secrets_complete = None if dep_err else has_dep
+    if dep_err:
+        print(f"ERROR: {name}: {dep_err}", file=sys.stderr)
+        r.informational_errors.append(dep_err)
+        alert.alert_operator(
+            what="auto-merge readiness audit dependabot secrets lookup failed",
+            where="tools/audit_fleet_auto_merge_readiness.py:audit_one",
+            cause=f"{name}: {dep_err}",
+            consequence="dependabot_secrets_complete left blank (informational dimension)",
+        )
 
     return r
 
@@ -242,55 +268,78 @@ def main(argv: list[str] | None = None) -> int:
                         help="Comma-separated repo names; overrides full discovery")
     args = parser.parse_args(argv)
 
-    print("Listing repos via gh CLI (read-only)...")
-    all_repos = list_repos()
+    try:
+        print("Listing repos via gh CLI (read-only)...")
+        all_repos = list_repos()
 
-    if args.repos:
-        names = {r.strip() for r in args.repos.split(",") if r.strip()}
-        repos = [r for r in all_repos if r["name"] in names]
-    else:
-        repos = [r for r in all_repos if not r.get("isArchived") and not r.get("isFork")]
-        if args.limit:
-            repos = repos[: args.limit]
+        if args.repos:
+            names = {r.strip() for r in args.repos.split(",") if r.strip()}
+            repos = [r for r in all_repos if r["name"] in names]
+        else:
+            repos = [r for r in all_repos if not r.get("isArchived") and not r.get("isFork")]
+            if args.limit:
+                repos = repos[: args.limit]
 
-    print(f"Auditing {len(repos)} repos across 4 dimensions...\n")
+        print(f"Auditing {len(repos)} repos across 4 dimensions...\n")
 
-    results: list[RepoReadiness] = []
-    with classic_pat_session() as pat:
-        for i, repo_obj in enumerate(repos, 1):
-            r = audit_one(repo_obj, pat)
-            results.append(r)
-            tag = r.verdict
-            extra = (f" -- {', '.join(r.failures)}" if r.failures else "")
-            err = (f" ERROR: {r.error}" if r.error else "")
-            print(f"  [{i}/{len(repos)}] {r.name}: {tag}{extra}{err}")
+        results: list[RepoReadiness] = []
+        with classic_pat_session() as pat:
+            for i, repo_obj in enumerate(repos, 1):
+                r = audit_one(repo_obj, pat)
+                results.append(r)
+                tag = r.verdict
+                extra = (f" -- {', '.join(r.failures)}" if r.failures else "")
+                err = (f" ERROR: {r.error}" if r.error else "")
+                print(f"  [{i}/{len(repos)}] {r.name}: {tag}{extra}{err}")
 
-    args.output.write_text(
-        TSV_HEADER + "\n" + "\n".join(r.tsv_row() for r in results) + "\n",
-        encoding="utf-8",
-    )
-    print(f"\nTSV written: {args.output.resolve()}")
+        args.output.write_text(
+            TSV_HEADER + "\n" + "\n".join(r.tsv_row() for r in results) + "\n",
+            encoding="utf-8",
+        )
+        print(f"\nTSV written: {args.output.resolve()}")
 
-    by_verdict: dict[str, list[RepoReadiness]] = {}
-    for r in results:
-        by_verdict.setdefault(r.verdict, []).append(r)
+        by_verdict: dict[str, list[RepoReadiness]] = {}
+        for r in results:
+            by_verdict.setdefault(r.verdict, []).append(r)
 
-    print("\n" + "=" * 60)
-    print("SUMMARY")
-    print("=" * 60)
-    for v in ("READY", "NOT_READY", "UNKNOWN"):
-        count = len(by_verdict.get(v, []))
-        print(f"  {v}: {count}")
+        print("\n" + "=" * 60)
+        print("SUMMARY")
+        print("=" * 60)
+        for v in ("READY", "NOT_READY", "UNKNOWN"):
+            count = len(by_verdict.get(v, []))
+            print(f"  {v}: {count}")
 
-    not_ready = by_verdict.get("NOT_READY", [])
-    if not_ready:
-        print("\nREPOS NOT READY FOR AUTO-MERGE:")
-        for r in not_ready:
-            print(f"  - {r.name}: {', '.join(r.failures)}")
-        return 2
+        not_ready = by_verdict.get("NOT_READY", [])
+        unknown = by_verdict.get("UNKNOWN", [])
+        if not_ready or unknown:
+            if not_ready:
+                print("\nREPOS NOT READY FOR AUTO-MERGE:", file=sys.stderr)
+                for r in not_ready:
+                    print(f"  - {r.name}: {', '.join(r.failures)}", file=sys.stderr)
+            if unknown:
+                print("\nERROR: REPOS WITH UNKNOWN VERDICT (CHECK ERRORS):", file=sys.stderr)
+                for r in unknown:
+                    print(f"  - {r.name}: {r.error}", file=sys.stderr)
+            alert.alert_operator(
+                what="auto-merge readiness audit found NOT_READY or UNKNOWN repos",
+                where="tools/audit_fleet_auto_merge_readiness.py:main",
+                cause=f"NOT_READY={len(not_ready)}, UNKNOWN={len(unknown)}",
+                consequence="audit exited 2",
+            )
+            return 2
 
-    print("\nAll audited repos ready for auto-merge.")
-    return 0
+        print("\nAll audited repos ready for auto-merge.")
+        return 0
+    except Exception as exc:  # noqa: BLE001
+        cause = f"{type(exc).__name__}: {exc}"
+        print(f"ERROR: auto-merge readiness audit failed: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="auto-merge readiness audit failed",
+            where="tools/audit_fleet_auto_merge_readiness.py:main",
+            cause=cause,
+            consequence="audit aborted with exit 1",
+        )
+        return 1
 
 
 if __name__ == "__main__":
