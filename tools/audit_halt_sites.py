@@ -79,12 +79,13 @@ class _BaselineReadError(RuntimeError):
 
 
 def denominator_drift(sites: list[HaltSite], coverage: WalkCoverage,
-                      path: Path = BASELINE_PATH) -> dict[str, tuple]:
+                      path: Path | None = None) -> dict[str, tuple]:
     """Strict mode (#3527). Each count whose baseline value differs from the
     tree, as ``{name: (baseline, live)}``. Empty means the stated denominator
     is true. A missing or unreadable ``measured_against`` block is drift in
     every count, not a pass: a denominator that cannot be read is not one
     that matches."""
+    path = BASELINE_PATH if path is None else path
     live = measured(sites, coverage)
     try:
         stated = json.loads(path.read_text(encoding="utf-8")).get("measured_against")
@@ -108,7 +109,7 @@ def denominator_drift(sites: list[HaltSite], coverage: WalkCoverage,
 
 
 def write_baseline(sites: list[HaltSite], coverage: WalkCoverage,
-                   path: Path = BASELINE_PATH) -> dict:
+                   path: Path | None = None) -> dict:
     """Freeze today's halt-row counts so CI can refuse tomorrow's rise (#2720).
 
     The counts ride with what they were measured against, so a reader can
@@ -117,6 +118,7 @@ def write_baseline(sites: list[HaltSite], coverage: WalkCoverage,
     ruling. The block is built by the same ``measured()`` that strict mode
     compares against, so the two cannot count differently.
     """
+    path = BASELINE_PATH if path is None else path
     payload = {
         "_comment": (
             "The ratchet (#2720). tests/unit/test_gate_registry.py fails when "
@@ -165,7 +167,6 @@ def render_report(sites: list[HaltSite], coverage: WalkCoverage) -> str:
         f"  Files scanned:      {coverage.files_scanned}",
         f"  Functions scanned:  {coverage.functions_scanned}",
         f"  Halt sites found:   {len(sites)}",
-        f"  Files that would NOT parse: {len(coverage.files_unparseable)}",
         "",
         f"Registry: {len(GATE_REGISTRY)} gate(s); halt-action rows per stage: "
         + ", ".join(f"{s} {n}" for s, n in halt_counts().items()),
@@ -239,14 +240,13 @@ def main(argv: list[str] | None = None) -> int:
             # neither direction of the two-way check can see. Compared here so a
             # wrong pairing fails the same command an unregistered site does.
             unpaired = mismatched_emits(sites)
-            unparseable = list(coverage.files_unparseable)
             # #3527: the denominator is judged only under --strict. The path is
             # passed here rather than left to the default, so a test can point the
             # module at another baseline.
             drift = (
                 denominator_drift(sites, coverage, BASELINE_PATH) if args.strict else {}
             )
-            if not fresh and not ghosts and not moved and not unpaired and not drift and not unparseable:
+            if not fresh and not ghosts and not moved and not unpaired and not drift:
                 paired = sum(
                     1 for g in GATE_REGISTRY
                     if len(g.sites) == 1 and g.key not in EMITS_HEAD_EXEMPTIONS
@@ -270,7 +270,7 @@ def main(argv: list[str] | None = None) -> int:
                     "Regenerate with tools/audit_halt_sites.py --write-baseline.",
                     file=sys.stderr,
                 )
-                if not fresh and not ghosts and not moved and not unpaired and not unparseable:
+                if not fresh and not ghosts and not moved and not unpaired:
                     alert.alert_operator(
                         what="halt-site audit strict denominator drift",
                         where="tools/audit_halt_sites.py:main",
@@ -280,8 +280,6 @@ def main(argv: list[str] | None = None) -> int:
                     return 1
                 print(file=sys.stderr)
             parts = []
-            if unparseable:
-                parts.append(f"{len(unparseable)} unparseable file(s)")
             if unpaired:
                 parts.append(f"{len(unpaired)} mispaired row(s)")
             if moved:
@@ -292,8 +290,6 @@ def main(argv: list[str] | None = None) -> int:
                 parts.append(f"{len(ghosts)} phantom(s)")
             summary = f"FAIL -- {', '.join(parts)}"
             print(f"ERROR: {summary}", file=sys.stderr)
-            for path_str in unparseable:
-                print(f"  unparseable: {path_str}", file=sys.stderr)
             if moved:
                 print(file=sys.stderr)
                 print("RENUMBERED -- the same return, at a new index. A sibling was", file=sys.stderr)

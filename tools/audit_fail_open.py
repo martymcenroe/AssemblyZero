@@ -157,13 +157,6 @@ def render_report(findings: list[Finding], coverage: Coverage) -> str:
             f" {coverage.branches_examined} branches)"
         ),
     ]
-    if coverage.files_unparseable:
-        lines.append(
-            f"  Files that would NOT parse: {len(coverage.files_unparseable)} "
-            f"-- {', '.join(coverage.files_unparseable)}"
-        )
-    else:
-        lines.append("  Files that would NOT parse: 0")
 
     recorded = [f for f in findings if f.visibility == VISIBILITY_RECORDED]
     loud = [f for f in findings if f.visibility == VISIBILITY_LOUD]
@@ -320,20 +313,6 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.check:
-            unparseable = list(coverage.files_unparseable)
-            if unparseable:
-                msg = (
-                    f"ERROR: FAIL -- {len(unparseable)} file(s) could not be parsed: "
-                    + ", ".join(unparseable)
-                )
-                print(msg, file=sys.stderr)
-                alert.alert_operator(
-                    what="fail-open audit check encountered unparseable files",
-                    where="tools/audit_fail_open.py:main",
-                    cause=msg,
-                    consequence="fail-open check aborted with exit 1",
-                )
-                return 1
             ok, fresh = check(findings, load_baseline())
             drift = denominator_drift(findings, coverage) if args.strict else {}
             if ok and not drift:

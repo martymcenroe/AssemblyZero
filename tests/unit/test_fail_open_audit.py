@@ -553,7 +553,6 @@ def f():
         pass
 """, encoding="utf-8-sig")
         findings, coverage = scan(tmp_path, (".",))
-        assert coverage.files_unparseable == []
         assert coverage.files_scanned == 1
         assert len(findings) == 1
 
@@ -579,9 +578,11 @@ class TestTheRepoGate:
 
     def test_every_file_in_scope_parsed(self, repo_scan):
         """A scanner that skips files reports a coverage number it did not
-        earn. This is the assertion that caught the BOM."""
+        earn. Since #3775 / #4251, an unreadable or unparseable file raises
+        ScanError directly instead of being recorded in a dead field."""
         _, coverage = repo_scan
-        assert coverage.files_unparseable == []
+        assert coverage.files_scanned > 0
+        assert not hasattr(coverage, "files_unparseable")
 
     def test_no_fail_open_site_is_new(self, repo_scan):
         """The gate itself.

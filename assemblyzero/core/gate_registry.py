@@ -53,10 +53,13 @@ this table (operator ruling, 2026-09-02).
 from __future__ import annotations
 
 import ast
+import logging
 import re
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Closed vocabularies
@@ -1380,10 +1383,10 @@ class HaltSite:
 
 
 class HaltScanError(RuntimeError):
-    """A file in the walker's scope cannot be read or parsed (#3776).
+    """A scope directory is missing (#4250) or a file cannot be read or parsed (#3776).
 
-    Raised, never recorded: a walk that skipped it would report the halt
-    sites of less than the tree it was asked to cover.
+    Raised, never recorded: a walk that skipped a missing scope or unreadable
+    file would report the halt sites of less than the tree it was asked to cover.
     """
 
 
@@ -1392,9 +1395,6 @@ class WalkCoverage:
     """What the walker examined. Counted, never estimated."""
 
     files_scanned: int = 0
-    #: Always empty since #3776: a file that cannot be read or parsed raises
-    #: HaltScanError. Kept only because ``tools/audit_halt_sites.py`` prints it.
-    files_unparseable: list[str] = field(default_factory=list)
     functions_scanned: int = 0
 
 
@@ -1596,13 +1596,20 @@ def scan_halt_sites(
 ) -> tuple[list[HaltSite], WalkCoverage]:
     """Every halt site under ``root/subdir``, keyed, in path order.
 
-    A file that cannot be read or parsed raises HaltScanError naming it
-    (#3776). It used to be listed in ``files_unparseable`` and skipped, so the
-    walk reported on a tree it had not fully read.
+    A scope subdirectory that does not exist raises ``HaltScanError`` naming it
+    and the root (#4250). An existing scope with no Python files returns an
+    empty list and logs that answer in one line. A file that cannot be read or
+    parsed raises ``HaltScanError`` naming it (#3776).
     """
     coverage = WalkCoverage()
     sites: list[HaltSite] = []
     base = root / subdir
+    if not base.is_dir():
+        raise HaltScanError(
+            f"the halt-site walker's scope subdirectory {subdir} does not exist "
+            f"under root {root} ({base}); it stops rather than report no halt "
+            f"sites for a missing scope"
+        )
     for path in sorted(base.rglob("*.py")):
         if "__pycache__" in path.parts:
             continue
@@ -1645,6 +1652,12 @@ def scan_halt_sites(
         for (qualname, kind), found in sorted(per_function.items()):
             for index, (line, head) in enumerate(sorted(found)):
                 sites.append(HaltSite(rel, qualname, kind, index, line, head))
+    if coverage.files_scanned == 0:
+        logger.info(
+            "halt-site walker scanned %s under %s: 0 Python files found",
+            subdir,
+            root,
+        )
     return sites, coverage
 
 

@@ -75,7 +75,7 @@ by a program teaches people to write text that satisfies the program.
 from __future__ import annotations
 
 import ast
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 #: Written inside a handler (or on the line above) to mark it a decision on
@@ -221,9 +221,6 @@ class Coverage:
     """What was actually examined. Counted, never estimated."""
 
     files_scanned: int = 0
-    #: Always empty since #3775: a file that cannot be read or parsed raises
-    #: ScanError. Kept only because ``tools/audit_fail_open.py`` prints it.
-    files_unparseable: list[str] = field(default_factory=list)
     functions_scanned: int = 0
     handlers_examined: int = 0
     returns_examined: int = 0
@@ -710,9 +707,9 @@ def _spends_after(path: Path) -> str:
 def scan_file(path: Path, root: Path, coverage: Coverage) -> list[Finding]:
     """Every fail-open site in one module.
 
-    A file that cannot be read or parsed raises ScanError naming it (#3775).
-    It used to be listed in ``files_unparseable`` and skipped, and the audit
-    went on reporting a tree it had not fully read.
+    A file that cannot be read or parsed raises ScanError naming it (#3775)
+    instead of being skipped while the audit goes on reporting a tree it had
+    not fully read.
     """
     rel = str(path.relative_to(root)).replace("\\", "/")
     try:
