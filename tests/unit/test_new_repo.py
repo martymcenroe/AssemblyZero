@@ -840,15 +840,14 @@ class TestMainLocalWorkflow:
         assert "claude" not in config
         assert config["onboard"]["auto"] is True
 
-    @patch("new_repo.config")
-    @patch("new_repo.run_command")
-    def test_T270_force_flag_passed(self, mock_run, mock_config, tmp_path):
-        """--force flag is accepted without error."""
-        _setup_config_mock(mock_config, tmp_path)
-        mock_run.side_effect = run_with_real_git_init
-        with patch("sys.argv", ["new_repo.py", "ForceProject", "--no-github", "--force"]):
+    def test_T270_removed_force_flag_exits_with_usage_error(self):
+        """#4803: the unread --force flag was removed and now stops with a usage error."""
+        with (
+            patch("sys.argv", ["new_repo.py", "ForceProject", "--no-github", "--force"]),
+            pytest.raises(SystemExit) as exc,
+        ):
             main()
-        assert (tmp_path / "ForceProject").exists()
+        assert exc.value.code == 2
 
 
 class TestMainReadsTemporaryProjectsRoots:

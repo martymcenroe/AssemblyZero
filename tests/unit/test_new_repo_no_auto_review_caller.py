@@ -40,6 +40,12 @@ def _projects_roots_are_temporary(temporary_projects_roots):
 def _ok(cmd, cwd=None, check=True):
     if cmd[:2] == ["git", "init"]:
         subprocess.run(["git", "init", "-q"], cwd=cwd, check=True)
+    elif cmd[:2] == ["poetry", "init"] and cwd is not None:
+        (Path(cwd) / "pyproject.toml").write_text(
+            '[project]\nname = "demo"\nversion = "0.1.0"\n'
+            'description = ""\nrequires-python = ">=3.12,<4.0"\n',
+            encoding="utf-8",
+        )
     return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="", stderr="")
 
 
