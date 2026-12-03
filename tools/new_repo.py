@@ -504,22 +504,55 @@ def check_remote_repo_exists(github_user: str, name: str) -> dict[str, Any] | No
     raise RuntimeError(result.stderr.strip() or f"gh exited {result.returncode}")
 
 
-def run_command(cmd: list[str], cwd: Path | None = None, check: bool = True) -> subprocess.CompletedProcess:
+def _poetry_env(base: dict[str, str] | None = None) -> dict[str, str]:
+    """Environment for nested Poetry calls: shed caller's VIRTUAL_ENV (#4809)."""
+    env = dict(os.environ if base is None else base)
+    env.pop("VIRTUAL_ENV", None)
+    env.pop("POETRY_ACTIVE", None)
+    return env
+
+
+def run_command(
+    cmd: list[str],
+    cwd: Path | None = None,
+    check: bool = True,
+    env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess:
     """
     Run a shell command.
+
+    Nested Poetry invocations strip the caller's ``VIRTUAL_ENV`` and
+    ``POETRY_ACTIVE`` so ``poetry init`` / ``poetry add`` never act on
+    AssemblyZero's own environment (#4809).
 
     Args:
         cmd: Command as list of strings
         cwd: Working directory
         check: Whether to raise on non-zero exit
+        env: Optional explicit environment mapping
 
     Returns:
         CompletedProcess result
     """
+    effective_env = env
+    if effective_env is None and cmd and Path(cmd[0]).name.lower().startswith("poetry"):
+        effective_env = _poetry_env()
     return subprocess.run(
         cmd, cwd=cwd, capture_output=True, text=True, check=check, timeout=60,
-        stdin=subprocess.DEVNULL,
+        stdin=subprocess.DEVNULL, env=effective_env,
     )
+
+
+def _detect_poetry_env(project_path: Path) -> str | None:
+    """Return the Poetry environment path created for project_path, or None (#4809)."""
+    try:
+        r = run_command(["poetry", "env", "info", "--path"], cwd=project_path, check=False)
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    if r.returncode != 0:
+        return None
+    path_str = (r.stdout or "").strip()
+    return path_str or None
 
 
 def create_directory_structure(project_path: Path) -> list[str]:
@@ -1514,6 +1547,15 @@ if __name__ == "__main__":
 _REQUIRES_PYTHON_CARET = re.compile(
     r'(requires-python\s*=\s*")\^(\d+)\.(\d+)(?:\.\d+)?(")'
 )
+_LICENSE_TABLE_RE = re.compile(
+    r'^(\s*)license\s*=\s*\{\s*text\s*=\s*(["\'])([^"\']+)\2\s*\}\s*$',
+    re.MULTILINE,
+)
+_LICENSE_STRING_RE = re.compile(
+    r'^(\s*)license\s*=\s*(["\'])([^"\']+)\2\s*$',
+    re.MULTILINE,
+)
+_LICENSE_FILES_RE = re.compile(r'^\s*license-files\s*=', re.MULTILINE)
 
 
 def _normalize_requires_python(pyproject_text: str) -> str:
@@ -1532,6 +1574,29 @@ def _normalize_requires_python(pyproject_text: str) -> str:
         return f'{m.group(1)}>={major}.{minor},<{major + 1}.0{m.group(4)}'
 
     return _REQUIRES_PYTHON_CARET.sub(_repl, pyproject_text)
+
+
+def _normalize_license(pyproject_text: str) -> str:
+    """Rewrite Poetry's deprecated [project.license] table to SPDX string + license-files (#4818).
+
+    Older Poetry 2.x writes `license = {text = "<id>"}` into [project], which
+    Poetry 2.5+ warns is deprecated. Rewrites the table form to `license = "<id>"`
+    and ensures `license-files = ["LICENSE"]` sits beneath it. Idempotent.
+    """
+    text = _LICENSE_TABLE_RE.sub(
+        lambda m: f'{m.group(1)}license = "{m.group(3)}"',
+        pyproject_text,
+    )
+    if not _LICENSE_FILES_RE.search(text):
+        text = _LICENSE_STRING_RE.sub(
+            lambda m: (
+                f'{m.group(1)}license = "{m.group(3)}"\n'
+                f'{m.group(1)}license-files = ["LICENSE"]'
+            ),
+            text,
+            count=1,
+        )
+    return text
 
 
 def create_python_project(
@@ -1612,6 +1677,20 @@ def create_python_project(
         print(f"  WARNING: poetry init errored: {e}")
         return False
 
+    # Step 1b: normalize requires-python and license before poetry add so the
+    # lock file matches the normalized pyproject.toml and poetry prints no
+    # deprecation warning (#1573, #4818).
+    pyproject = project_path / "pyproject.toml"
+    if pyproject.exists():
+        try:
+            current = pyproject.read_text(encoding="utf-8")
+            fixed = _normalize_license(_normalize_requires_python(current))
+            if fixed != current:
+                pyproject.write_text(fixed, encoding="utf-8")
+        except OSError as e:
+            print(f"  WARNING: could not normalize pyproject.toml: {e}")
+            return False
+
     # Step 2: poetry add dev deps (also generates poetry.lock)
     add_cmd = ["poetry", "add", "--group", "dev", "pytest", "pytest-cov"]
     try:
@@ -1625,7 +1704,6 @@ def create_python_project(
         return False
 
     # Step 3: append pytest config
-    pyproject = project_path / "pyproject.toml"
     if pyproject.exists():
         try:
             current = pyproject.read_text(encoding="utf-8")
@@ -1638,18 +1716,17 @@ def create_python_project(
             print(f"  WARNING: could not append pytest config: {e}")
             return False
 
-    # Step 3b: normalize requires-python to valid PEP 440 (#1573). poetry init
-    # writes `requires-python = "^3.x"` into [project] -- valid Poetry syntax
-    # but invalid PEP 440, which breaks ruff and every strict PEP 621 consumer.
+    # Step 3b: normalize requires-python to valid PEP 440 (#1573) and rewrite
+    # deprecated [project.license] table to SPDX string + license-files (#4818).
     if pyproject.exists():
         try:
             current = pyproject.read_text(encoding="utf-8")
-            fixed = _normalize_requires_python(current)
+            fixed = _normalize_license(_normalize_requires_python(current))
             if fixed != current:
                 pyproject.write_text(fixed, encoding="utf-8")
-                print("  Normalized requires-python to valid PEP 440")
+                print("  Normalized requires-python and license in pyproject.toml")
         except OSError as e:
-            print(f"  WARNING: could not normalize requires-python: {e}")
+            print(f"  WARNING: could not normalize pyproject.toml: {e}")
             return False
 
     # Step 4: tests/conftest.py
@@ -2824,12 +2901,8 @@ def run_post_create_hooks(
     return results
 
 
-def main():
-    # Detach stdin before anything else (#1806). A run prompts for a GPG
-    # passphrase via pinentry; if pinentry loses the focus race, keystrokes
-    # meant for it land on this terminal. From here on they go nowhere.
-    detach_stdin()
-
+def build_parser() -> argparse.ArgumentParser:
+    """Build the CLI argument parser for new_repo.py (#4803)."""
     parser = argparse.ArgumentParser(
         description="Scaffold a new repository with AssemblyZero structure",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -2866,11 +2939,6 @@ Examples:
         "--no-github",
         action="store_true",
         help="Skip GitHub repository creation (local only)"
-    )
-    parser.add_argument(
-        "--force",
-        action="store_true",
-        help="Overwrite existing files when creating structure (default: skip)"
     )
     parser.add_argument(
         "--license",
@@ -2931,7 +2999,16 @@ Examples:
              "for backward compatibility; will print a deprecation warning. "
              "Use --pypi to opt INTO the PyPI scaffold. (#1269)"
     )
+    return parser
 
+
+def main():
+    # Detach stdin before anything else (#1806). A run prompts for a GPG
+    # passphrase via pinentry; if pinentry loses the focus race, keystrokes
+    # meant for it land on this terminal. From here on they go nowhere.
+    detach_stdin()
+
+    parser = build_parser()
     args = parser.parse_args()
 
     # --pypi and --no-pypi are mutually exclusive (#1269)
@@ -3175,13 +3252,18 @@ def _diagnose_existing_path(project_path: Path) -> tuple[str, list[str]]:
         'unknown_dir'    — directory exists, no `.git` of any kind
 
     `recovery_lines` is a list of human-readable strings the caller prints
-    to help the user clean up and retry. No side effects performed —
-    callers must not auto-delete; the user decides.
+    to help the operator understand what was found (#4808): right for the
+    running side, no banned commands, and one standalone command per line
+    with absolute paths. No side effects performed — removing it is the
+    operator's decision.
     """
+    abs_path = project_path.resolve()
+
     if project_path.is_file():
         return ("file", [
-            "Path is a regular file, not a directory.",
-            f"Remove it: rm '{project_path}'",
+            f"Path is a regular file, not a directory: {abs_path}",
+            "Removing it is the operator's decision. To remove this file, run:",
+            f"  rm '{abs_path}'",
             "Then re-run.",
         ])
 
@@ -3193,20 +3275,25 @@ def _diagnose_existing_path(project_path: Path) -> tuple[str, list[str]]:
             registration = git_path.read_text(encoding="utf-8", errors="ignore").strip()
         except OSError:
             pass
-        return ("stale_worktree", [
-            "Directory contains a `.git` FILE — looks like a stale git-worktree leftover (#935).",
+        lines = [
+            f"Directory at {abs_path} contains a `.git` FILE — looks like a stale git-worktree leftover (#935).",
             f"  .git contents: {registration or '(unreadable)'}",
-            "Recovery options (try in this order):",
-            f"  1. cd '{project_path}' && poetry env remove --all  # release venv file locks",
-            f"  2. rm -rf '{project_path}'                          # may still fail if other locks remain",
-            f"  3. powershell -c \"Get-Process | Where-Object {{ \\$_.Path -like '*{project_path.name}*' }}\"  # find lock-holder",
-            "  4. If a stale Python process holds the lock: powershell -c \"Get-Process python | Stop-Process\" (carefully)",
-            "  5. Reboot is the nuclear option.",
-        ])
+            "Removing it is the operator's decision. To release any Poetry environment attached to it, run:",
+            f"  poetry --directory '{abs_path}' env remove --all",
+        ]
+        if os.name == "nt":
+            lines.append(
+                f"Close any editor or shell open inside '{abs_path}' before removing it from its parent repository with `git worktree remove` or removing it yourself."
+            )
+        else:
+            lines.append(
+                "Remove it from its parent repository with `git worktree remove`, or remove the directory yourself after confirming nothing in it is needed."
+            )
+        return ("stale_worktree", lines)
 
     if git_path.is_dir():
         return ("live_repo", [
-            "Directory is an existing git repo (has a `.git` directory).",
+            f"Directory at {abs_path} is an existing git repo (has a `.git` directory).",
             "This is NOT a leftover. Refusing to overwrite.",
             "Pick a different name for your new repo, or move/rename the existing repo first.",
         ])
@@ -3216,9 +3303,8 @@ def _diagnose_existing_path(project_path: Path) -> tuple[str, list[str]]:
     except OSError:
         entry_count = -1
     return ("unknown_dir", [
-        f"Directory exists with {entry_count} entries but no `.git` of any kind.",
-        "Either remove it (if not yours) or pick a different name:",
-        f"  rm -rf '{project_path}'  # if you confirm you don't need it",
+        f"Directory exists at {abs_path} with {entry_count} entries and no `.git` of any kind.",
+        "Removing it is the operator's decision. Inspect the directory before removing it, or pick a different name.",
     ])
 
 
@@ -3442,19 +3528,21 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
     # workflow's red/green TDD phases. Skippable via --lang none.
     # PyPI publishing scaffold (#1074) is OPT-IN via --pypi (#1269 --
     # inverted from earlier opt-out via --no-pypi).
+    python_ok = True
     enable_pypi = (args.lang == "python") and args.pypi
     if args.lang == "python":
         if enable_pypi:
             print("\n11b2. Bootstrapping Python project (poetry init + pytest + PyPI scaffold)...")
         else:
             print("\n11b2. Bootstrapping Python project (poetry init + pytest)...")
-        if create_python_project(
+        python_ok = create_python_project(
             project_path,
             args.name,
             args.license,
             enable_pypi=enable_pypi,
             github_user=github_user,
-        ):
+        )
+        if python_ok:
             tail = " + src/{m}/__main__:main + URLs".format(
                 m=args.name.lower().replace("-", "_"),
             ) if enable_pypi else ""
@@ -3525,9 +3613,14 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
     workflows_deployed = False
     repo_settings_ok = False
     protection_ok = False
+    labels_counts: tuple[int, int] | None = None
+    dependabot_ok = False
+    dependabot_error: str | None = None
     # Why the classic-PAT session never opened, when it did not (#4136). Set,
     # it replaces the push-failure advice, whose causes were not the cause.
     pat_failure: str | None = None
+    # Unexpected exception raised inside the opened session body (#4805).
+    body_exception: str | None = None
     hook_results: list[tuple[Path, str]] = []
     # The hook list the run looked for and did not find, when it did not (#4186).
     hook_list_missing: Path | None = None
@@ -3697,8 +3790,10 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
             DEFAULT_PAT_PATH, hook_list, loaded_hooks, sentinel_bundle,
         ) + "\n")
 
+        session_opened = False
         try:
             with classic_pat_session(DEFAULT_PAT_PATH) as pat:
+                session_opened = True
                 _api_headers = {
                     "Authorization": f"token {pat}",
                     "Accept": "application/vnd.github+json",
@@ -3850,6 +3945,7 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
                     created, total = create_canonical_labels(
                         github_user, args.name
                     )
+                    labels_counts = (created, total)
                     print(f"  {created}/{total} labels created or updated "
                           f"({', '.join(n for n, _, _ in _CANONICAL_LABELS)})")
 
@@ -3865,7 +3961,14 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
                     )
                     for endpoint, status in db_result.actions.items():
                         print(f"  {endpoint}: {status}")
-                    if not db_result.ok:
+                    dependabot_ok = bool(db_result.ok)
+                    if not dependabot_ok:
+                        bad_eps = [
+                            f"{ep}: {st}"
+                            for ep, st in db_result.actions.items()
+                            if str(st).lower().startswith(("error", "fail"))
+                        ]
+                        dependabot_error = "; ".join(bad_eps) or "enablement errors"
                         print("  WARNING: Dependabot enablement had errors. "
                               "Re-run `tools/enable_dependabot.py --repo "
                               f"{github_user}/{args.name} --apply` "
@@ -3952,33 +4055,147 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
                         gh_checks_total += 1
                         print(f"  [FAIL] pr-sentinel-mm Worker: {msg}")
 
-        except FileNotFoundError as e:
-            pat_failure = f"classic PAT not configured: {e}"
-            print(f"\n  ERROR: {pat_failure}", file=sys.stderr)
-            print("  Local scaffold preserved. Set up classic PAT per ADR-0216 /")
-            print("  runbook 0927, then re-run this script (it will resume against")
-            print("  the existing scaffold and against the existing GitHub repo if")
-            print("  one was created before the failure).")
-        except PinentryUnavailable as e:
-            # No passphrase was ever asked for, so "re-enter it" is wrong (#4135).
-            pat_failure = f"gpg could not prompt for the passphrase: {e}"
-            print(f"\n  ERROR: {e}", file=sys.stderr)
-        except RuntimeError as e:
-            pat_failure = f"gpg decrypt failed: {e}"
-            print(f"\n  ERROR: {pat_failure}", file=sys.stderr)
-            print("  Re-enter passphrase carefully and re-run.")
-
-        if github_created:
-            count_line = (
-                f"\nGitHub-side verification: "
-                f"{gh_checks_passed}/{gh_checks_total} checks passed"
+        except Exception as e:  # noqa: BLE001 — #4805: any exception in body still prints summary + failed list
+            if not session_opened:
+                if isinstance(e, FileNotFoundError):
+                    pat_failure = f"classic PAT not configured: {e}"
+                    print(f"\n  ERROR: {pat_failure}", file=sys.stderr)
+                    print("  Local scaffold preserved. Set up classic PAT per ADR-0216 /")
+                    print("  runbook 0927, then re-run this script.")
+                elif isinstance(e, PinentryUnavailable):
+                    # No passphrase was ever asked for, so "re-enter it" is wrong (#4135).
+                    pat_failure = f"gpg could not prompt for the passphrase: {e}"
+                    print(f"\n  ERROR: {e}", file=sys.stderr)
+                elif isinstance(e, RuntimeError):
+                    pat_failure = f"gpg decrypt failed: {e}"
+                    print(f"\n  ERROR: {pat_failure}", file=sys.stderr)
+                    print("  Re-enter passphrase carefully and re-run.")
+                else:
+                    pat_failure = f"classic PAT session failed: {type(e).__name__}: {e}"
+                    print(f"\n  ERROR: {pat_failure}", file=sys.stderr)
+            else:
+                # Session opened; attribute the failure to the step that raised, not PAT setup (#4805).
+                body_exception = f"{type(e).__name__}: {e}"
+                print(f"\n  ERROR during GitHub setup: {body_exception}", file=sys.stderr)
+                if github_created:
+                    print(
+                        f"  GitHub repository already exists at "
+                        f"https://github.com/{github_user}/{args.name}",
+                        file=sys.stderr,
+                    )
+            failed = _emit_summary_and_failed(
+                args=args,
+                project_path=project_path,
+                github_user=github_user,
+                checks_passed=checks_passed,
+                checks_total=checks_total,
+                python_ok=python_ok,
+                github_created=github_created,
+                push_succeeded=push_succeeded,
+                workflows_deployed=workflows_deployed,
+                repo_settings_ok=repo_settings_ok,
+                protection_ok=protection_ok,
+                labels_counts=labels_counts,
+                dependabot_ok=dependabot_ok,
+                dependabot_error=dependabot_error,
+                hook_results=hook_results,
+                hook_list_missing=hook_list_missing,
+                pr_sentinel_result=pr_sentinel_result,
+                gh_checks_passed=gh_checks_passed,
+                gh_checks_total=gh_checks_total,
+                gh_checks_declined=gh_checks_declined,
+                pat_failure=pat_failure,
+                body_exception=body_exception,
             )
-            if gh_checks_declined:
-                count_line += f", {gh_checks_declined} declined"
-            print(count_line)
+            # Standard 0034: alert directly in the handler and exit non-zero (#4136, #4805).
+            from assemblyzero.core.alert import alert_operator
 
-            if gh_checks_passed < gh_checks_total:
-                print("\nWARNING: GitHub-side checks failed. Investigate before opening PRs!")
+            alert_operator(
+                what=f"new repository {args.name}",
+                where="tools/new_repo.py, _create_repo",
+                cause=pat_failure or body_exception or f"{type(e).__name__}: {e}",
+                consequence=f"the repository is incomplete; failed: {', '.join(failed)}",
+                repo=args.name,
+            )
+            sys.exit(1)
+
+    failed = _emit_summary_and_failed(
+        args=args,
+        project_path=project_path,
+        github_user=github_user,
+        checks_passed=checks_passed,
+        checks_total=checks_total,
+        python_ok=python_ok,
+        github_created=github_created,
+        push_succeeded=push_succeeded,
+        workflows_deployed=workflows_deployed,
+        repo_settings_ok=repo_settings_ok,
+        protection_ok=protection_ok,
+        labels_counts=labels_counts,
+        dependabot_ok=dependabot_ok,
+        dependabot_error=dependabot_error,
+        hook_results=hook_results,
+        hook_list_missing=hook_list_missing,
+        pr_sentinel_result=pr_sentinel_result,
+        gh_checks_passed=gh_checks_passed,
+        gh_checks_total=gh_checks_total,
+        gh_checks_declined=gh_checks_declined,
+        pat_failure=pat_failure,
+        body_exception=body_exception,
+    )
+    if failed:
+        # Standard 0034: an incomplete run exits non-zero and alerts (#4136).
+        from assemblyzero.core.alert import alert_operator
+
+        alert_operator(
+            what=f"new repository {args.name}",
+            where="tools/new_repo.py, _create_repo",
+            cause=pat_failure or body_exception or f"failed steps: {', '.join(failed)}",
+            consequence=f"the repository is incomplete; failed: {', '.join(failed)}",
+            repo=args.name,
+        )
+        sys.exit(1)
+
+
+def _emit_summary_and_failed(
+    *,
+    args: argparse.Namespace,
+    project_path: Path,
+    github_user: str,
+    checks_passed: int,
+    checks_total: int,
+    python_ok: bool,
+    github_created: bool,
+    push_succeeded: bool,
+    workflows_deployed: bool,
+    repo_settings_ok: bool,
+    protection_ok: bool,
+    labels_counts: tuple[int, int] | None,
+    dependabot_ok: bool,
+    dependabot_error: str | None,
+    hook_results: list[tuple[Path, str]],
+    hook_list_missing: Path | None,
+    pr_sentinel_result: tuple[str, str] | None,
+    gh_checks_passed: int,
+    gh_checks_total: int,
+    gh_checks_declined: int,
+    pat_failure: str | None,
+    body_exception: str | None,
+) -> list[str]:
+    """Print verification summary, compute failed steps, and print next steps."""
+    if not args.no_github and github_created:
+        count_line = (
+            f"\nGitHub-side verification: "
+            f"{gh_checks_passed}/{gh_checks_total} checks passed"
+        )
+        if gh_checks_declined:
+            count_line += f", {gh_checks_declined} declined"
+        print(count_line)
+
+        if gh_checks_passed < gh_checks_total:
+            print("\nWARNING: GitHub-side checks failed. Investigate before opening PRs!")
+
+    poetry_env_path = _detect_poetry_env(project_path) if args.lang == "python" else None
 
     # Final summary
     if not args.no_github:
@@ -3989,10 +4206,24 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
         # was created with the verbatim case (#1533); the summary must
         # display the same value, not a mutated lowercased form.
         print("  Local scaffold:     OK")
+        if args.lang == "python":
+            print(f"  Python bootstrap:   {'OK' if python_ok else 'FAILED'}")
+            if poetry_env_path:
+                print(f"  Poetry environment: {poetry_env_path}")
+            else:
+                print(
+                    f"  Poetry environment: none created — run: "
+                    f"poetry --directory '{project_path.resolve()}' install"
+                )
         print(f"  GitHub repo:        {'OK' if github_created else 'FAILED'}")
         print(f"  Push:               {'OK' if push_succeeded else 'FAILED'}")
+        print(f"  Workflows:          {'OK' if workflows_deployed else 'FAILED'}")
         print(f"  Repo settings:      {'OK' if repo_settings_ok else 'FAILED — configure manually'}")
         print(f"  Branch protection:  {'OK' if protection_ok else 'FAILED — configure manually or re-run with classic PAT'}")
+        if labels_counts is not None:
+            lc, lt = labels_counts
+            print(f"  Canonical labels:   {'OK' if lc >= lt else 'FAILED'} ({lc}/{lt})")
+        print(f"  Dependabot:         {'OK' if dependabot_ok else 'FAILED'}")
         for hook_path, hook_status in hook_results:
             print(f"  Hook {hook_path.stem}: {hook_status}")
         print(f"  pr-sentinel check:  "
@@ -4000,6 +4231,14 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
         if any(s.startswith("FAILED") for _, s in hook_results):
             print("\nWARNING: a post-create hook failed. Its secret or setting is "
                   "NOT in place; fix the cause and run the hook's own tool.")
+    elif args.lang == "python":
+        if poetry_env_path:
+            print(f"\nPoetry environment: {poetry_env_path}")
+        else:
+            print(
+                f"\nPoetry environment: none created — run: "
+                f"poetry --directory '{project_path.resolve()}' install"
+            )
 
     failed = failed_steps(
         no_github=args.no_github,
@@ -4012,6 +4251,12 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
         gh_checks=(gh_checks_passed, gh_checks_total),
         hook_list_missing=hook_list_missing,
         pr_sentinel=pr_sentinel_result,
+        python_ok=python_ok,
+        workflows_ok=workflows_deployed,
+        labels_counts=labels_counts,
+        dependabot_ok=dependabot_ok,
+        dependabot_error=dependabot_error,
+        body_exception=body_exception,
     )
     print("\n" + "=" * 60)
     if failed:
@@ -4035,6 +4280,14 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
             print(f"  # Cause: {pat_failure}")
             print("  # Fix that cause, then re-run the script; it resumes")
             print("  # against this scaffold.")
+        elif body_exception is not None and github_created:
+            print(f"  # IMPORTANT: the GitHub repository already exists at "
+                  f"https://github.com/{github_user}/{args.name},")
+            print(f"  # but setup stopped with: {body_exception}")
+            print("  # Inspect the summary above to see which remaining steps did not complete.")
+        elif body_exception is not None:
+            print(f"  # IMPORTANT: GitHub setup stopped before the repository was created: "
+                  f"{body_exception}")
         elif not push_succeeded:
             print("  # IMPORTANT: Initial push failed.")
             print("  # Diagnose first -- the push uses git's credential helper")
@@ -4066,19 +4319,7 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
         # in the reminder should match the actual GitHub repo name.
         repo_name=args.name,
     )
-
-    if failed:
-        # Standard 0034: an incomplete run exits non-zero and alerts (#4136).
-        from assemblyzero.core.alert import alert_operator
-
-        alert_operator(
-            what=f"new repository {args.name}",
-            where="tools/new_repo.py, _create_repo",
-            cause=pat_failure or f"failed steps: {', '.join(failed)}",
-            consequence=f"the repository is incomplete; failed: {', '.join(failed)}",
-            repo=args.name,
-        )
-        sys.exit(1)
+    return failed
 
 
 def failed_steps(
@@ -4093,8 +4334,14 @@ def failed_steps(
     gh_checks: tuple[int, int],
     hook_list_missing: Path | None = None,
     pr_sentinel: tuple[str, str] | None = None,
+    python_ok: bool = True,
+    workflows_ok: bool = True,
+    labels_counts: tuple[int, int] | None = None,
+    dependabot_ok: bool = True,
+    dependabot_error: str | None = None,
+    body_exception: str | None = None,
 ) -> list[str]:
-    """Every step of a run that did not succeed, in run order (#4136).
+    """Every step of a run that did not succeed, in run order (#4136, #4804, #4805).
 
     Empty means the run may print [SUCCESS] and exit 0. Anything else is an
     incomplete repository: the run names these steps and exits 1.
@@ -4105,6 +4352,8 @@ def failed_steps(
     failed step and names its cause (#4785); "declined" is not.
     """
     failed = []
+    if not python_ok:
+        failed.append("Python bootstrap (poetry init/add incomplete)")
     passed, total = local_checks
     if passed < total:
         failed.append(f"local verification ({passed}/{total})")
@@ -4114,10 +4363,17 @@ def failed_steps(
         failed.append("GitHub repo")
     if not push_succeeded:
         failed.append("push")
+    if github_created and push_succeeded and not workflows_ok:
+        failed.append("workflow upload (Contents API upload failed)")
     if not repo_settings_ok:
         failed.append("repo settings")
     if not protection_ok:
         failed.append("branch protection")
+    if labels_counts is not None and labels_counts[0] < labels_counts[1]:
+        failed.append(f"canonical labels ({labels_counts[0]}/{labels_counts[1]} created)")
+    if github_created and push_succeeded and not dependabot_ok:
+        cause = f" ({dependabot_error})" if dependabot_error else ""
+        failed.append(f"Dependabot{cause}")
     if hook_list_missing is not None:
         failed.append(f"post-create hook list (missing: {hook_list_missing})")
     for hook_path, hook_status in hook_results:
@@ -4128,6 +4384,8 @@ def failed_steps(
         failed.append(f"GitHub-side verification ({gh_passed}/{gh_total})")
     if github_created and pr_sentinel is not None and pr_sentinel[0] == "fail":
         failed.append(f"pr-sentinel check ({pr_sentinel[1]})")
+    if body_exception is not None:
+        failed.append(f"GitHub setup error ({body_exception})")
     return failed
 
 
