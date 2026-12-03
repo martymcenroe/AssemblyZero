@@ -11,6 +11,7 @@ import signal
 import subprocess
 import sys
 
+from assemblyzero.core import alert
 from tools.test_gate.models import SkippedTest
 
 # Keywords that indicate a critical test when found in the test name (case-insensitive)
@@ -110,12 +111,19 @@ def run_pytest(args: list[str], timeout: int | None = DEFAULT_PYTEST_TIMEOUT) ->
             captured_err = pre_err + _to_text(post_err)
             out_tail = tail_lines(captured_out, TIMEOUT_TAIL_LINES)
             last_test = extract_last_started_test(captured_out)
-            err_parts = [f"pytest timed out after {effective_timeout} seconds"]
+            err_parts = [f"ERROR: pytest timed out after {effective_timeout} seconds"]
             if last_test:
                 err_parts.append(f"Last test started: {last_test}")
             if captured_err.strip():
                 err_parts.append(tail_lines(captured_err, TIMEOUT_TAIL_LINES).rstrip("\n"))
-            return (1, out_tail, "\n".join(err_parts) + "\n")
+            err_msg = "\n".join(err_parts) + "\n"
+            alert.alert_operator(
+                what="pytest subprocess timed out in test-gate",
+                where="tools/test_gate/parser.py:run_pytest",
+                cause=err_msg.strip(),
+                consequence="killed pytest subprocess and returned exit 1",
+            )
+            return (1, out_tail, err_msg)
         finally:
             if original_handler is not None:
                 signal.signal(signal.SIGINT, original_handler)
@@ -123,7 +131,15 @@ def run_pytest(args: list[str], timeout: int | None = DEFAULT_PYTEST_TIMEOUT) ->
         return (proc.returncode, stdout, stderr)
 
     except FileNotFoundError as exc:
-        return (1, "", f"pytest not found: {exc}")
+        msg = f"ERROR: pytest not found: {exc}"
+        print(msg, file=sys.stderr)
+        alert.alert_operator(
+            what="pytest executable not found in test-gate",
+            where="tools/test_gate/parser.py:run_pytest",
+            cause=msg,
+            consequence="test-gate returned exit 1",
+        )
+        return (1, "", msg)
 
 
 def ensure_verbose_flag(args: list[str]) -> list[str]:

@@ -33,7 +33,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from assemblyzero.core.pr_poll import (  # noqa: E402
+from assemblyzero.core import alert
+from assemblyzero.core.pr_poll import (
     POLL_FIELDS,
     VERDICT_GONE,
     VERDICT_READY,
@@ -56,24 +57,54 @@ _EXIT_FOR = {
 
 
 def fetch(repo: str, pr: int) -> dict:
-    """The three fields the verdict reads, in one call. {} on any failure.
+    """The three fields the verdict reads, in one call.
 
-    An empty payload reads as `wait`, so a transient API failure costs one poll
-    interval rather than a wrong verdict. The bound is what stops that being
-    forever.
+    Logs ERROR with return code/stderr or raw payload and alerts on failure,
+    returning {} so callers (`poll_verdict`) fail fast on an empty payload.
     """
     result = subprocess.run(
         ["gh", "api", f"repos/{repo}/pulls/{pr}",
          "--jq", "{" + ",".join(f"{f}:.{f}" for f in POLL_FIELDS) + "}"],
-        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        check=False, capture_output=True, text=True, encoding="utf-8", errors="replace",
     )
     if result.returncode != 0:
+        stderr = (getattr(result, "stderr", "") or "").strip()
+        cause = f"gh api repos/{repo}/pulls/{pr} failed (rc={result.returncode}): {stderr or 'no stderr'}"
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="gh api failed while polling PR state",
+            where="tools/wait_for_pr.py:fetch",
+            cause=cause,
+            consequence="returned empty payload so poll_verdict fails fast",
+            repo=repo,
+        )
         return {}
+    raw = result.stdout or ""
     try:
-        payload = json.loads(result.stdout or "{}")
-    except ValueError:
+        payload = json.loads(raw or "{}")
+    except ValueError as exc:
+        cause = f"gh api repos/{repo}/pulls/{pr} returned invalid JSON ({exc}): {raw[:200]!r}"
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="gh api returned unparseable JSON while polling PR state",
+            where="tools/wait_for_pr.py:fetch",
+            cause=cause,
+            consequence="returned empty payload so poll_verdict fails fast",
+            repo=repo,
+        )
         return {}
-    return payload if isinstance(payload, dict) else {}
+    if not isinstance(payload, dict):
+        cause = f"gh api repos/{repo}/pulls/{pr} returned non-object JSON: {raw[:200]!r}"
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="gh api returned non-object JSON while polling PR state",
+            where="tools/wait_for_pr.py:fetch",
+            cause=cause,
+            consequence="returned empty payload so poll_verdict fails fast",
+            repo=repo,
+        )
+        return {}
+    return payload
 
 
 def wait(
@@ -111,14 +142,36 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     print(f"Waiting for {args.repo}#{args.pr} (bound {args.timeout:.0f}s):")
-    verdict, _ = wait(
-        args.repo, args.pr, timeout=args.timeout, interval=args.interval,
-        accept_unstable=args.accept_unstable,
-    )
+    try:
+        verdict, _ = wait(
+            args.repo, args.pr, timeout=args.timeout, interval=args.interval,
+            accept_unstable=args.accept_unstable,
+        )
+    except Exception as exc:  # noqa: BLE001
+        cause = f"{type(exc).__name__}: {exc}"
+        print(f"ERROR: wait_for_pr failed for {args.repo}#{args.pr}: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="wait_for_pr aborted due to error",
+            where="tools/wait_for_pr.py:main",
+            cause=cause,
+            consequence="wait_for_pr exited 1",
+            repo=args.repo,
+        )
+        return 1
     if verdict == VERDICT_WAIT:
-        print(
+        msg = (
             f"  gave up after {args.timeout:.0f}s with no verdict. The PR is "
             f"neither ready nor finished; look at its checks."
+        )
+        print(msg)
+        err = f"ERROR: wait_for_pr timed out after {args.timeout:.0f}s for {args.repo}#{args.pr} with no verdict"
+        print(err, file=sys.stderr)
+        alert.alert_operator(
+            what="wait_for_pr timed out with no verdict",
+            where="tools/wait_for_pr.py:main",
+            cause=err,
+            consequence=f"wait_for_pr exited {EXIT_TIMEOUT}",
+            repo=args.repo,
         )
         return EXIT_TIMEOUT
     return _EXIT_FOR[verdict]

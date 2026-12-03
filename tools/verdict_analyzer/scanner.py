@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import logging
+import sys
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Iterator
 
+from assemblyzero.core import alert
 from tools.verdict_analyzer.database import VerdictDatabase
 from tools.verdict_analyzer.parser import compute_content_hash, parse_verdict
 
@@ -54,10 +56,19 @@ def load_registry(registry_path: Path) -> list[Path]:
     for repo_str in data:
         # #3609: a relative entry is relative to the registry file itself.
         repo_path = (registry_path.parent / repo_str).resolve()
-        if repo_path.exists():
-            repos.append(repo_path)
-        else:
-            logger.warning(f"Repository not found: {repo_path}")
+        if not repo_path.exists():
+            msg = f"ERROR: registered repository not found: {repo_path} (from {registry_path})"
+            logger.error(msg)
+            print(msg, file=sys.stderr)
+            alert.alert_operator(
+                what="Registered repository missing from verdict registry",
+                where="tools/verdict_analyzer/scanner.py:load_registry",
+                cause=msg,
+                consequence="refused to skip missing repository; raised FileNotFoundError",
+                repo=str(repo_path),
+            )
+            raise FileNotFoundError(msg)
+        repos.append(repo_path)
 
     return repos
 
@@ -111,7 +122,17 @@ def discover_verdicts(repo_path: Path) -> Iterator[Path]:
             # Use iterdir + recursion to handle symlink loops
             yield from _scan_directory(verdict_dir, seen_paths, repo_path)
         except OSError as e:
-            logger.warning(f"Error scanning {verdict_dir}: {e}")
+            msg = f"ERROR: failed scanning verdict directory {verdict_dir}: {type(e).__name__}: {e}"
+            logger.error(msg)
+            print(msg, file=sys.stderr)
+            alert.alert_operator(
+                what="Failed scanning verdict directory",
+                where="tools/verdict_analyzer/scanner.py:discover_verdicts",
+                cause=msg,
+                consequence="stopped verdict discovery; re-raised OSError",
+                repo=str(repo_path),
+            )
+            raise
 
 
 def _scan_directory(
@@ -129,8 +150,17 @@ def _scan_directory(
     """
     try:
         real_path = directory.resolve()
-    except OSError:
-        return
+    except OSError as e:
+        msg = f"ERROR: could not resolve verdict directory {directory}: {type(e).__name__}: {e}"
+        logger.error(msg)
+        print(msg, file=sys.stderr)
+        alert.alert_operator(
+            what="Could not resolve verdict directory",
+            where="tools/verdict_analyzer/scanner.py:_scan_directory",
+            cause=msg,
+            consequence="stopped directory scan; re-raised OSError",
+        )
+        raise
 
     # Check for symlink loops
     if real_path in seen:
@@ -140,14 +170,25 @@ def _scan_directory(
     seen.add(real_path)
 
     try:
-        for entry in directory.iterdir():
-            if entry.is_file() and entry.suffix == ".md":
-                if validate_verdict_path(entry, base_dir):
-                    yield entry
-            elif entry.is_dir():
-                yield from _scan_directory(entry, seen, base_dir)
+        entries = list(directory.iterdir())
     except OSError as e:
-        logger.warning(f"Error reading directory {directory}: {e}")
+        msg = f"ERROR: could not list verdict directory {directory}: {type(e).__name__}: {e}"
+        logger.error(msg)
+        print(msg, file=sys.stderr)
+        alert.alert_operator(
+            what="Could not iterate verdict directory",
+            where="tools/verdict_analyzer/scanner.py:_scan_directory",
+            cause=msg,
+            consequence="stopped directory scan; re-raised OSError",
+        )
+        raise
+
+    for entry in entries:
+        if entry.is_file() and entry.suffix == ".md":
+            if validate_verdict_path(entry, base_dir):
+                yield entry
+        elif entry.is_dir():
+            yield from _scan_directory(entry, seen, base_dir)
 
 
 def scan_repos(
@@ -189,7 +230,17 @@ def scan_repos(
                     count += 1
 
                 except Exception as e:
-                    logger.error(f"Error parsing {verdict_path}: {e}")
+                    msg = f"ERROR: failed parsing/upserting verdict {verdict_path}: {type(e).__name__}: {e}"
+                    logger.error(msg)
+                    print(msg, file=sys.stderr)
+                    alert.alert_operator(
+                        what="Verdict parse or upsert failed",
+                        where="tools/verdict_analyzer/scanner.py:scan_repos",
+                        cause=msg,
+                        consequence="stopped verdict scan; re-raised exception",
+                        repo=str(repo),
+                    )
+                    raise
 
     finally:
         db.close()

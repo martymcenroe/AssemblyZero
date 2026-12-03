@@ -12,6 +12,7 @@ Tests verify parsing of verdict markdown files including:
 
 from pathlib import Path
 
+import pytest
 
 from tools.verdict_analyzer.parser import (
     PARSER_VERSION,
@@ -19,7 +20,6 @@ from tools.verdict_analyzer.parser import (
     compute_content_hash,
     parse_verdict,
 )
-
 
 # Fixtures directory path
 FIXTURES_DIR = Path(__file__).parent.parent / "fixtures" / "verdict_analyzer"
@@ -74,11 +74,11 @@ class TestParseVerdictDecision:
         record = parse_verdict(verdict_path)
         assert record.decision == "BLOCKED"  # REVISE maps to BLOCKED
 
-    def test_parse_malformed_returns_unknown(self):
-        """Malformed verdict without decision section returns UNKNOWN."""
+    def test_parse_malformed_raises(self):
+        """Malformed verdict without type/decision raises ValueError (#4124)."""
         verdict_path = FIXTURES_DIR / "malformed_verdict.md"
-        record = parse_verdict(verdict_path)
-        assert record.decision == "UNKNOWN"
+        with pytest.raises(ValueError):
+            parse_verdict(verdict_path)
 
     def test_parse_legacy_blocked_format(self):
         """Parse legacy format: # Governance Verdict: BLOCKED."""
@@ -110,19 +110,18 @@ class TestParseVerdictType:
 
     def test_fallback_to_filename_issue(self, tmp_path):
         """Fallback to filename-based detection for 'issue'."""
-        # Create temp file with "issue" in name but no header
+        # Create temp file with "issue" in name and a valid verdict decision
         issue_file = tmp_path / "test_issue_review.md"
-        issue_file.write_text("# Random Title\nNo verdict markers.")
+        issue_file.write_text("# Random Title\n**Verdict: APPROVED**\n")
         record = parse_verdict(issue_file)
         assert record.verdict_type == "issue"
 
-    def test_fallback_default_is_lld(self, tmp_path):
-        """Default verdict_type is 'lld' when no markers found."""
-        # Create temp file without any markers
+    def test_undeterminable_type_raises(self, tmp_path):
+        """Missing type markers raise ValueError instead of defaulting to 'lld' (#4124)."""
         generic_file = tmp_path / "random_file.md"
-        generic_file.write_text("# Random Title\nNo verdict markers.")
-        record = parse_verdict(generic_file)
-        assert record.verdict_type == "lld"
+        generic_file.write_text("# Random Title\n**Verdict: APPROVED**\n")
+        with pytest.raises(ValueError, match="verdict type"):
+            parse_verdict(generic_file)
 
 
 class TestParseBlockingIssues:
@@ -254,13 +253,12 @@ class TestVerdictRecord:
 class TestEdgeCases:
     """Edge case tests for parser robustness."""
 
-    def test_empty_file_does_not_crash(self, tmp_path):
-        """Empty file should not crash parser."""
+    def test_empty_file_raises(self, tmp_path):
+        """Empty file raises ValueError instead of returning UNKNOWN (#4124)."""
         empty_file = tmp_path / "empty_verdict.md"
         empty_file.write_text("")
-        record = parse_verdict(empty_file)
-        assert record.decision == "UNKNOWN"
-        assert record.blocking_issues == []
+        with pytest.raises(ValueError):
+            parse_verdict(empty_file)
 
     def test_unicode_content_handled(self, tmp_path):
         """Unicode content should be handled correctly."""

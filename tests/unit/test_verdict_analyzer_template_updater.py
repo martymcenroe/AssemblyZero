@@ -286,7 +286,6 @@ class TestAtomicWriteTemplate:
         """Backup should preserve original file metadata."""
         template = tmp_path / "template.md"
         template.write_text("Original")
-        original_stat = template.stat()
 
         backup = atomic_write_template(template, "New")
 

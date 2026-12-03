@@ -9,6 +9,8 @@ Tests verify pattern extraction and normalization including:
 """
 
 
+import pytest
+
 from tools.verdict_analyzer.parser import BlockingIssue
 from tools.verdict_analyzer.patterns import (
     CATEGORY_TO_SECTION,
@@ -73,9 +75,10 @@ class TestMapCategoryToSection:
         """Should map testing to Testing Strategy."""
         assert map_category_to_section("testing") == "Testing Strategy"
 
-    def test_maps_unknown_to_default(self):
-        """Should return default for unknown categories."""
-        assert map_category_to_section("unknown_category") == "Implementation Notes"
+    def test_maps_unknown_raises(self):
+        """Unknown categories raise ValueError instead of defaulting silently (#4125)."""
+        with pytest.raises(ValueError, match="unknown_category"):
+            map_category_to_section("unknown_category")
 
     def test_all_categories_mapped(self):
         """All defined categories should be in mapping."""

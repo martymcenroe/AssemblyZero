@@ -1,5 +1,5 @@
 {
-  "count": 102,
+  "count": 99,
   "entries": {
     "assemblyzero/metrics/collector.py::count_gemini_verdicts::swallowed_handler::1": {
       "detail": "except Exception neither raises nor calls alert_operator",
@@ -588,24 +588,6 @@
       "issue": 3581,
       "kind": "swallowed_handler",
       "line": 422
-    },
-    "tools/update-doc-refs.py::apply_fixes::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 219
-    },
-    "tools/update-doc-refs.py::scan_project::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 158
-    },
-    "tools/verdict_analyzer/scanner.py::scan_repos::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 191
     },
     "tools/view_audit.py::watch_live.LogHandler._read_new_entries::swallowed_handler::1": {
       "detail": "except Exception neither raises nor calls alert_operator",

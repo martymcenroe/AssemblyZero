@@ -2175,17 +2175,17 @@ A file is marked read only after every line of it has been read. Each finding is
 | `tools/speedrun_roll.py:4151` | an issue's child roll fails | STOPPED on stdout, exits with child code | loud, alerts | stderr ERROR and alert_operator |
 | `tools/speedrun_roll.py:4180` | RESTORE fails | RESTORE INCOMPLETE on stdout, exit code unchanged (can be 0) | loud, stops, alerts | ERROR, alert, force non-zero exit |
 | `tools/speedrun_roll.py:4202` | any unhandled exception | traceback, no alert; no alert_operator call anywhere in the file | alerts | wrap main with an alert_operator handler |
-| `tools/test_gate/auditor.py:38` | explicitly passed audit file does not exist | silently falls through to defaults | loud, logged, stops | raise when the explicit file is missing |
-| `tools/test_gate/auditor.py:71` | audit block has a start marker but no end | WARNING on stderr, returns None (tests then counted unaudited) | loud | log at ERROR |
-| `tools/test_gate/auditor.py:118` | table row does not match the row format | row dropped silently | loud, logged, stops | raise naming the malformed row |
+| `tools/test_gate/auditor.py:38` | explicitly passed audit file does not exist | silently falls through to defaults | loud, logged, stops | FIXED (#4113, `test_helpers_loud_failure_4113.py`) |
+| `tools/test_gate/auditor.py:71` | audit block has a start marker but no end | WARNING on stderr, returns None (tests then counted unaudited) | loud | FIXED (#4113, `test_helpers_loud_failure_4113.py`) |
+| `tools/test_gate/auditor.py:118` | table row does not match the row format | row dropped silently | loud, logged, stops | FIXED (#4113, `test_helpers_loud_failure_4113.py`) |
 | `tools/test_gate/auditor.py:153` | no audit block | all skipped tests returned as unaudited; COMPLIANT: fails closed, documented in docstring 150-151 | compliant | none |
 | `tools/validate_skill.py:122` | skill file unreadable | E000 finding on stdout, exit 1 (docstring promises 2) | loud, alerts | FIXED (#4121): validate() raises OSError and main() logs ERROR to stderr, calls alert_operator, and exits 2; test_122_unreadable_file_errors_alerts_and_exits_2 in tests/unit/test_reporting_tools_loud_failure_4128.py |
 | `tools/validate_skill.py:124` | file not UTF-8 | E000 finding on stdout, exit 1 | loud, alerts | FIXED (#4121): validate() raises UnicodeDecodeError and main() logs ERROR to stderr, calls alert_operator, and exits 2; test_124_non_utf8_file_errors_alerts_and_exits_2 in tests/unit/test_reporting_tools_loud_failure_4128.py |
 | `tools/validate_skill.py:146` | path not a file | stderr ERROR, exit 1 (docstring promises 2) | alerts | FIXED (#4121): main() calls alert_operator and exits 2 on non-file paths; test_146_missing_path_alerts_and_exits_2 in tests/unit/test_reporting_tools_loud_failure_4128.py |
-| `tools/verdict_analyzer/parser.py:58` | verdict type undeterminable | silently defaults to "lld" | loud, logged, stops | raise when no detection rule matches |
-| `tools/verdict_analyzer/parser.py:79` | decision unparseable | record returned with "UNKNOWN" | loud, logged, stops | raise when no format matches |
-| `tools/verdict_analyzer/parser.py:168` | neither blocking-issue format matches | empty list, indistinguishable from none | loud, logged | raise or flag when the section exists but parses empty |
-| `tools/verdict_analyzer/patterns.py:68` | unknown category | silently mapped to a default section | loud, logged | raise on an unknown category |
+| `tools/verdict_analyzer/parser.py:58` | verdict type undeterminable | silently defaults to "lld" | loud, logged, stops | FIXED (#4124, `test_helpers_loud_failure_4113.py`) |
+| `tools/verdict_analyzer/parser.py:79` | decision unparseable | record returned with "UNKNOWN" | loud, logged, stops | FIXED (#4124, `test_helpers_loud_failure_4113.py`) |
+| `tools/verdict_analyzer/parser.py:168` | neither blocking-issue format matches | empty list, indistinguishable from none | loud, logged | FIXED (#4124, `test_helpers_loud_failure_4113.py`) |
+| `tools/verdict_analyzer/patterns.py:68` | unknown category | silently mapped to a default section | loud, logged | FIXED (#4125, `test_helpers_loud_failure_4113.py`) |
 | `tools/view_audit.py:31` | timestamp unparseable | raw value displayed; COMPLIANT: display-only, data still shown verbatim | compliant | none |
 | `tools/view_audit.py:40` | verdict missing or unknown | displayed as BLOCKED | loud, logged | FIXED (#4128): format_verdict displays UNKNOWN distinctly from BLOCKED; test_40_unknown_verdict_displayed_distinctly in tests/unit/test_reporting_tools_loud_failure_4128.py |
 | `tools/view_audit.py:86` | log missing or unreadable | same message as empty, exit 0 | loud, stops, alerts | FIXED (#4128): main() checks log existence, logs ERROR to stderr, calls alert_operator, and exits 1; test_86_missing_log_alerts_and_exits_1 in tests/unit/test_reporting_tools_loud_failure_4128.py |
@@ -2435,10 +2435,10 @@ A file is marked read only after every line of it has been read. Each finding is
 | `tools/speedrun_archive.py:120` | restore from an incomplete archive | warning, exit 0 | loud, stops, alerts | FIXED (#4104, `test_ops_tools_loud_failure_4046.py`) |
 | `tools/speedrun_archive.py:136` | verify cannot run | stdout, exit 1 | loud, alerts | FIXED (#4104, `test_ops_tools_loud_failure_4046.py`) |
 | `tools/speedrun_archive.py:159` | verify fails | stdout, exit 1 | loud, alerts | FIXED (#4104, `test_ops_tools_loud_failure_4046.py`) |
-| `tools/update-doc-refs.py:158` | a markdown file unreadable | Warning on stdout, file skipped, exit 0 | loud, logged, stops, alerts | Raise, alert, exit 1. |
-| `tools/update-doc-refs.py:219` | file update fails | stdout, returns 0, run exits 0 | loud, logged, stops, alerts | Raise, alert, exit 1. |
-| `tools/update-doc-refs.py:261` | bad project path | stdout, exit 1 | loud, alerts | ERROR to stderr and alert. |
-| `tools/update-doc-refs.py:278` | report write fails | unhandled, no alert | alerts | Catch at main, alert, exit 1. |
+| `tools/update-doc-refs.py:158` | a markdown file unreadable | Warning on stdout, file skipped, exit 0 | loud, logged, stops, alerts | FIXED (#4116, `test_helpers_loud_failure_4113.py`) |
+| `tools/update-doc-refs.py:219` | file update fails | stdout, returns 0, run exits 0 | loud, logged, stops, alerts | FIXED (#4116, `test_helpers_loud_failure_4113.py`) |
+| `tools/update-doc-refs.py:261` | bad project path | stdout, exit 1 | loud, alerts | FIXED (#4116, `test_helpers_loud_failure_4113.py`) |
+| `tools/update-doc-refs.py:278` | report write fails | unhandled, no alert | alerts | FIXED (#4116, `test_helpers_loud_failure_4113.py`) |
 | `tools/upgrade_boostgauge_auto_reviewer.py:134` | workflow file absent | (None, None); caller refuses with exit 1 | compliant | WON'T DO (#3154): the script's job is finished and the script is deleted |
 | `tools/upgrade_boostgauge_auto_reviewer.py:150` | rulesets endpoint 404 | empty list meaning no rulesets, documented | compliant | WON'T DO (#3154): the script's job is finished and the script is deleted |
 | `tools/upgrade_boostgauge_auto_reviewer.py:253` | contents PUT fails | stdout detail, then raise_for_status; finally restores; traceback, no alert | loud, alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
@@ -2448,8 +2448,8 @@ A file is marked read only after every line of it has been read. Each finding is
 | `tools/verdict-analyzer.py:67` | registry not found | falls back to scanning the cwd | loud, logged, stops, alerts | FIXED (#4122): refuses with ERROR on stderr, alert_operator, and exit 1 when neither registry nor --repos is provided; test_67_missing_registry_without_repos_refuses_and_alerts in tests/unit/test_reporting_tools_loud_failure_4128.py |
 | `tools/verdict-analyzer.py:88` | a verdict fails to parse or store | logger.error, continues, exit 0 | stops, alerts | FIXED (#4122): logs ERROR, calls alert_operator, raises _AlertedVerdictError, and exits 1; test_88_verdict_parse_failure_alerts_and_exits_1 in tests/unit/test_reporting_tools_loud_failure_4128.py |
 | `tools/verdict-analyzer.py:119` | template missing | ERROR log, return 1 | alerts | FIXED (#4122): logs ERROR to stderr and calls alert_operator before returning 1; test_119_missing_template_alerts_and_exits_1 in tests/unit/test_reporting_tools_loud_failure_4128.py |
-| `tools/verdict_analyzer/database.py:53` | database schema newer than this code | no branch handles it, proceeds silently | loud, logged, stops, alerts | Raise on an unknown newer version. |
-| `tools/verdict_analyzer/database.py:278` | foreign keys never enabled (no PRAGMA foreign_keys) | CASCADE does not run, blocking_issues orphaned silently | loud, logged, stops, alerts | Enable PRAGMA foreign_keys=ON at connect or delete the child rows explicitly. |
+| `tools/verdict_analyzer/database.py:53` | database schema newer than this code | no branch handles it, proceeds silently | loud, logged, stops, alerts | FIXED (#4123, `test_helpers_loud_failure_4113.py`) |
+| `tools/verdict_analyzer/database.py:278` | foreign keys never enabled (no PRAGMA foreign_keys) | CASCADE does not run, blocking_issues orphaned silently | loud, logged, stops, alerts | FIXED (#4123, `test_helpers_loud_failure_4113.py`) |
 | `tools/verify_gpg_agent_ttl.py:35` | infrastructure problem | stderr, exit 2 | alerts | Call alert_operator. |
 | `tools/verify_gpg_agent_ttl.py:59` | gpgconf --list-dirs fails | CalledProcessError traceback, exit 1 instead of the documented 2, no alert | logged, alerts | Catch, die() with stderr, alert. |
 | `tools/verify_gpg_agent_ttl.py:79` | malformed conf line | skipped; the directive then reads as missing and FAILs | compliant | none |
@@ -2686,8 +2686,8 @@ A file is marked read only after every line of it has been read. Each finding is
 | `tools/test-gate.py:141` | no audit block | stderr, exit 1 | alerts | FIXED (#4112): alert_operator (`test_141_no_audit_block_alerts_and_returns_1`) |
 | `tools/test-gate.py:178` | unaudited skips | stderr, exit 1 | alerts | FIXED (#4112): alert_operator (`test_178_unaudited_skips_alerts_and_returns_1`) |
 | `tools/test-gate.py:200` | unverified critical skips | stderr, exit 1 | alerts | FIXED (#4112): alert_operator (`test_200_unverified_critical_skips_alerts_and_returns_1`) |
-| `tools/test_gate/parser.py:62` | pytest times out | returns (1, "", message); the caller prints it to stderr and exits 1 | loud, alerts | raise with an ERROR log, or have the caller alert |
-| `tools/test_gate/parser.py:72` | pytest cannot be found | returns (1, "", message) | loud, alerts | raise with an ERROR log and alert |
+| `tools/test_gate/parser.py:62` | pytest times out | returns (1, "", message); the caller prints it to stderr and exits 1 | loud, alerts | FIXED (#4114, `test_helpers_loud_failure_4113.py`) |
+| `tools/test_gate/parser.py:72` | pytest cannot be found | returns (1, "", message) | loud, alerts | FIXED (#4114, `test_helpers_loud_failure_4113.py`) |
 | `tools/update_clio_repo_metadata.py:104` | network error (ConnectionError/Timeout is not caught) | unhandled traceback | loud, logged, alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
 | `tools/update_clio_repo_metadata.py:150` | GitHub rejects the request | ERROR on stderr, exit 1 | alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
 | `tools/update_clio_repo_metadata.py:155` | the PAT file is missing | ERROR on stderr, exit 1 | alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
@@ -2697,16 +2697,16 @@ A file is marked read only after every line of it has been read. Each finding is
 | `tools/upgrade_auto_reviewer_caller.py:176` | the file is absent | stdout, exit 1 | loud, alerts | stderr ERROR plus alert |
 | `tools/upgrade_auto_reviewer_caller.py:209` | restoring a ruleset's bypass_actors fails | WARNING on stdout; returns 0 with branch protection left weakened | loud, logged, stops, alerts | keep restoring, then ERROR, alert, exit non-zero |
 | `tools/upgrade_auto_reviewer_caller.py:214` | re-enabling enforce_admins fails | WARNING on stdout; returns 0 with protection weakened | loud, logged, stops, alerts | ERROR, alert, exit non-zero |
-| `tools/verdict_analyzer/scanner.py:60` | a registered repository is missing | WARNING; skipped | loud, stops, alerts | raise, or ERROR plus alert |
+| `tools/verdict_analyzer/scanner.py:60` | a registered repository is missing | WARNING; skipped | loud, stops, alerts | FIXED (#4126, `test_helpers_loud_failure_4113.py`) |
 | `tools/verdict_analyzer/scanner.py:82` | the path is outside the base | False | compliant | none |
-| `tools/verdict_analyzer/scanner.py:113` | scanning a verdict dir fails | WARNING; continues | loud, stops, alerts | raise with dir and cause |
-| `tools/verdict_analyzer/scanner.py:132` | the directory cannot be resolved | silent return | loud, logged, stops, alerts | raise |
-| `tools/verdict_analyzer/scanner.py:149` | iterdir fails | WARNING; continues | loud, stops, alerts | raise |
-| `tools/verdict_analyzer/scanner.py:191` | parsing or upserting a verdict fails | ERROR log; continues; returns a partial count | stops, alerts | re-raise after logging, or collect and raise at the end with an alert |
+| `tools/verdict_analyzer/scanner.py:113` | scanning a verdict dir fails | WARNING; continues | loud, stops, alerts | FIXED (#4126, `test_helpers_loud_failure_4113.py`) |
+| `tools/verdict_analyzer/scanner.py:132` | the directory cannot be resolved | silent return | loud, logged, stops, alerts | FIXED (#4126, `test_helpers_loud_failure_4113.py`) |
+| `tools/verdict_analyzer/scanner.py:149` | iterdir fails | WARNING; continues | loud, stops, alerts | FIXED (#4126, `test_helpers_loud_failure_4113.py`) |
+| `tools/verdict_analyzer/scanner.py:191` | parsing or upserting a verdict fails | ERROR log; continues; returns a partial count | stops, alerts | FIXED (#4126, `test_helpers_loud_failure_4113.py`) |
 | `tools/verdict_analyzer/template_updater.py:141` | path traversal detected | re-raised as ValueError | compliant | none |
-| `tools/wait_for_pr.py:71` | gh api fails | {} reads as WAIT; a persistent failure ends as a timeout (exit 4) with the cause discarded | loud, logged, alerts | log ERROR with rc/stderr on each failure; fail fast after repeated failures |
-| `tools/wait_for_pr.py:74` | the payload cannot be parsed | {} reads as WAIT | loud, logged, alerts | log ERROR with the raw output |
-| `tools/wait_for_pr.py:120` | timeout with no verdict | stdout, exit 4 | loud, alerts | stderr ERROR plus alert |
+| `tools/wait_for_pr.py:71` | gh api fails | {} reads as WAIT; a persistent failure ends as a timeout (exit 4) with the cause discarded | loud, logged, alerts | FIXED (#4129, `test_helpers_loud_failure_4113.py`) |
+| `tools/wait_for_pr.py:74` | the payload cannot be parsed | {} reads as WAIT | loud, logged, alerts | FIXED (#4129, `test_helpers_loud_failure_4113.py`) |
+| `tools/wait_for_pr.py:120` | timeout with no verdict | stdout, exit 4 | loud, alerts | FIXED (#4129, `test_helpers_loud_failure_4113.py`) |
 | `tools/_npm_manifest.py:68` | reading or parsing package.json | returns None, so an unreadable manifest is reported as "no test script" and the cause is dropped | loud, logged, alerts | FIXED (#4639): logs ERROR, calls alert_operator, and raises OSError/ValueError naming the manifest and exception; test_68_unreadable_or_corrupt_manifest_raises_and_alerts in tests/unit/test_helper_tools_loud_failure_4637.py |
 | `tools/_npm_manifest.py:70` | package.json is not a JSON object | returns None, which looks the same as a missing test script | loud, logged, alerts | FIXED (#4639): logs ERROR, calls alert_operator, and raises ValueError naming the manifest; test_70_non_object_manifest_raises_value_error_and_alerts in tests/unit/test_helper_tools_loud_failure_4637.py |
 | `tools/append_session_log.py:172` | argument validation | writes to stderr and exits 1, with no alert | alerts | FIXED (#4642): writes ERROR to stderr and calls alert_operator before sys.exit(1); test_172_missing_args_alerts_and_exits_1 in tests/unit/test_helper_tools_loud_failure_4637.py |

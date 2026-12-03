@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import re
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from assemblyzero.core import alert
 
 # Define PARSER_VERSION locally to avoid circular import
 # Bump version when parser logic changes to trigger re-parsing
@@ -38,6 +41,19 @@ def compute_content_hash(content: str) -> str:
     return hashlib.sha256(content.encode("utf-8")).hexdigest()
 
 
+def _has_substantive_section_text(section_text: str) -> bool:
+    """Return True if a blocking-issues section has content beyond headings/empty/no-issues markers."""
+    for raw_line in section_text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        lowered = line.lower()
+        if "no issues" in lowered or lowered in {"none", "- none", "- [ ] none", "- [x] none"}:
+            continue
+        return True
+    return False
+
+
 def parse_verdict(filepath: Path) -> VerdictRecord:
     """Parse a verdict markdown file.
 
@@ -46,6 +62,10 @@ def parse_verdict(filepath: Path) -> VerdictRecord:
 
     Returns:
         VerdictRecord with parsed data.
+
+    Raises:
+        ValueError: When verdict type, decision, or a non-empty blocking-issues
+            section cannot be parsed.
     """
     content = filepath.read_text(encoding="utf-8")
     content_hash = compute_content_hash(content)
@@ -54,8 +74,8 @@ def parse_verdict(filepath: Path) -> VerdictRecord:
     # Detection methods (in priority order):
     # 1. Header: "# Issue Review:" vs "# Governance Verdict:" / "# LLD Review:"
     # 2. Content markers: "## User Story" typically indicates issue review
-    # 3. Filename: contains "lld" or "issue"
-    verdict_type = "lld"  # default
+    # 3. Filename: contains "issue" or "lld"
+    verdict_type: str | None = None
 
     # Check header first (most reliable)
     if re.search(r"^#\s*Issue\s+Review:", content, re.MULTILINE | re.IGNORECASE):
@@ -70,13 +90,25 @@ def parse_verdict(filepath: Path) -> VerdictRecord:
         filename = filepath.name.lower()
         if "issue" in filename:
             verdict_type = "issue"
-        # else keep default "lld"
+        elif "lld" in filename:
+            verdict_type = "lld"
+
+    if verdict_type is None:
+        msg = f"ERROR: could not determine verdict type (lld vs issue) for {filepath}"
+        print(msg, file=sys.stderr)
+        alert.alert_operator(
+            what="Could not determine verdict type",
+            where="tools/verdict_analyzer/parser.py:parse_verdict",
+            cause=msg,
+            consequence="refused to default verdict type to 'lld'; raised ValueError",
+        )
+        raise ValueError(msg)
 
     # Extract decision from multiple possible formats:
     # Format 1: # Governance Verdict: APPROVED
     # Format 2: **Verdict: REJECTED**
     # Format 3: [x] **APPROVED** - Ready to enter backlog (checkbox-style)
-    decision = "UNKNOWN"
+    decision: str | None = None
 
     # Try header format first: # Governance Verdict: APPROVED
     decision_match = re.search(
@@ -112,11 +144,23 @@ def parse_verdict(filepath: Path) -> VerdictRecord:
                 elif raw_decision in ("REVISE", "DISCUSS", "REJECTED", "BLOCK", "BLOCKED"):
                     decision = "BLOCKED"
 
+    if decision is None:
+        msg = f"ERROR: could not parse verdict decision in {filepath}"
+        print(msg, file=sys.stderr)
+        alert.alert_operator(
+            what="Could not parse verdict decision",
+            where="tools/verdict_analyzer/parser.py:parse_verdict",
+            cause=msg,
+            consequence="refused to emit UNKNOWN decision; raised ValueError",
+        )
+        raise ValueError(msg)
+
     # Extract blocking issues by tier
     # Supports two formats:
     # Format 1 (Issue Review): ## Tier 1: BLOCKING Issues / ### Security
     # Format 2 (Legacy): ## Blocking Issues / ### Tier 1
     blocking_issues: list[BlockingIssue] = []
+    unparsed_section_present = False
 
     # Try Format 1: ## Tier N: BLOCKING/HIGH PRIORITY Issues
     tier_patterns = [
@@ -129,6 +173,8 @@ def parse_verdict(filepath: Path) -> VerdictRecord:
         tier_match = re.search(pattern, content, re.MULTILINE | re.DOTALL | re.IGNORECASE)
         if tier_match:
             tier_content = tier_match.group(1)
+            if _has_substantive_section_text(tier_content):
+                unparsed_section_present = True
 
             # Find category subsections (### Security, ### Quality, etc.)
             category_matches = re.findall(
@@ -174,6 +220,8 @@ def parse_verdict(filepath: Path) -> VerdictRecord:
 
         if blocking_section_match:
             blocking_section = blocking_section_match.group(1)
+            if _has_substantive_section_text(blocking_section):
+                unparsed_section_present = True
 
             for tier in [1, 2, 3]:
                 tier_match = re.search(
@@ -192,6 +240,20 @@ def parse_verdict(filepath: Path) -> VerdictRecord:
                         blocking_issues.append(
                             BlockingIssue(tier=tier, category=category, description=desc)
                         )
+
+    if unparsed_section_present and not blocking_issues:
+        msg = (
+            f"ERROR: blocking issues section in {filepath} has content that "
+            "matched neither verdict format"
+        )
+        print(msg, file=sys.stderr)
+        alert.alert_operator(
+            what="Blocking issues section parsed empty",
+            where="tools/verdict_analyzer/parser.py:parse_verdict",
+            cause=msg,
+            consequence="refused to report zero blocking issues on non-empty section; raised ValueError",
+        )
+        raise ValueError(msg)
 
     return VerdictRecord(
         filepath=str(filepath),

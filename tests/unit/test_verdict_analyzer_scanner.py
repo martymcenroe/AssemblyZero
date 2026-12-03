@@ -48,12 +48,11 @@ def repo_with_verdicts(tmp_path):
 
 @pytest.fixture
 def registry_file(tmp_path):
-    """Create a project-registry.json file."""
+    """Create a project-registry.json file with existing repositories."""
     registry = tmp_path / "project-registry.json"
     registry.write_text(json.dumps([
         str(tmp_path / "repo1"),
         str(tmp_path / "repo2"),
-        str(tmp_path / "nonexistent"),  # This one won't exist
     ]))
 
     # Create repo1 and repo2
@@ -105,12 +104,16 @@ class TestLoadRegistry:
         assert tmp_path / "repo1" in repos
         assert tmp_path / "repo2" in repos
 
-    def test_skips_nonexistent_repos(self, registry_file, tmp_path):
-        """Should skip repositories that don't exist."""
-        repos = load_registry(registry_file)
-
-        nonexistent = tmp_path / "nonexistent"
-        assert nonexistent not in repos
+    def test_missing_repo_raises(self, tmp_path):
+        """Missing registered repositories raise FileNotFoundError (#4126)."""
+        registry = tmp_path / "project-registry.json"
+        (tmp_path / "repo1").mkdir()
+        registry.write_text(json.dumps([
+            str(tmp_path / "repo1"),
+            str(tmp_path / "nonexistent"),
+        ]))
+        with pytest.raises(FileNotFoundError, match="nonexistent"):
+            load_registry(registry)
 
     def test_empty_registry(self, tmp_path):
         """Should handle empty registry."""
@@ -251,7 +254,7 @@ class TestScanDirectory:
 
             seen = set()
             # Should not infinite loop
-            verdicts = list(_scan_directory(base, seen, base))
+            list(_scan_directory(base, seen, base))
             # Test passes if we get here without hanging
         except OSError:
             # Symlinks may not be supported on all systems (see #453)
@@ -386,16 +389,14 @@ class TestScanRepos:
 
         assert count == 2
 
-    def test_handles_parse_errors_gracefully(self, tmp_path):
-        """Should continue scanning after parse errors."""
+    def test_parse_errors_raise_loudly(self, tmp_path):
+        """Parse errors stop scan_repos and raise instead of returning a partial count (#4126)."""
         repo = tmp_path / "project"
         lineage = repo / "docs" / "lineage" / "active"
         lineage.mkdir(parents=True)
 
-        # Create valid verdict
+        # Create valid verdict and malformed verdict
         (lineage / "good-verdict.md").write_text("# Governance Verdict: APPROVED")
-
-        # Create a file that will cause issues (mock the parse to fail)
         (lineage / "bad-verdict.md").write_text("bad content")
 
         registry = tmp_path / "project-registry.json"
@@ -403,9 +404,8 @@ class TestScanRepos:
 
         db_path = tmp_path / "test.db"
 
-        # Should not crash, should process what it can
-        count = scan_repos(registry, db_path)
-        assert count >= 1  # At least the good one
+        with pytest.raises(ValueError):
+            scan_repos(registry, db_path)
 
     def test_updates_changed_verdicts(self, tmp_path):
         """Should update verdicts when content changes."""
@@ -444,50 +444,40 @@ class TestScanRepos:
 class TestErrorHandling:
     """Tests for error handling in scanner module."""
 
-    def test_discover_verdicts_handles_oserror(self, tmp_path):
-        """Should handle OSError when scanning directories."""
+    def test_discover_verdicts_raises_oserror(self, tmp_path):
+        """OSError when scanning verdict directories propagates loudly (#4126)."""
         repo = tmp_path / "project"
         lineage = repo / "docs" / "lineage" / "active"
         lineage.mkdir(parents=True)
 
-        # Mock _scan_directory to raise OSError
         with patch("tools.verdict_analyzer.scanner._scan_directory") as mock_scan:
             mock_scan.side_effect = OSError("Permission denied")
+            with pytest.raises(OSError, match="Permission denied"):
+                list(discover_verdicts(repo))
 
-            # Should not raise, should return empty
-            verdicts = list(discover_verdicts(repo))
-            # No verdicts returned due to error
-            assert verdicts == []
-
-    def test_scan_directory_handles_resolve_oserror(self, tmp_path):
-        """Should handle OSError when resolving directory path."""
+    def test_scan_directory_raises_resolve_oserror(self, tmp_path):
+        """OSError resolving directory propagates loudly (#4126)."""
         base = tmp_path / "base"
         base.mkdir()
 
-        # Create mock directory that fails on resolve
         mock_dir = MagicMock(spec=Path)
         mock_dir.resolve.side_effect = OSError("Cannot resolve")
 
         seen = set()
-        verdicts = list(_scan_directory(mock_dir, seen, base))
+        with pytest.raises(OSError, match="Cannot resolve"):
+            list(_scan_directory(mock_dir, seen, base))
 
-        # Should return empty, not crash
-        assert verdicts == []
-
-    def test_scan_directory_handles_iterdir_oserror(self, tmp_path):
-        """Should handle OSError when iterating directory."""
+    def test_scan_directory_raises_iterdir_oserror(self, tmp_path):
+        """OSError iterating directory propagates loudly (#4126)."""
         base = tmp_path / "base"
         base.mkdir()
 
-        # Create directory then make iterdir fail
         with patch.object(Path, "iterdir") as mock_iterdir:
             mock_iterdir.side_effect = OSError("Permission denied")
 
             seen = set()
-            verdicts = list(_scan_directory(base, seen, base))
-
-            # Should return empty, not crash
-            assert verdicts == []
+            with pytest.raises(OSError, match="Permission denied"):
+                list(_scan_directory(base, seen, base))
 
     def test_scan_directory_logs_symlink_loop(self, tmp_path, caplog):
         """Should log warning when symlink loop detected."""
