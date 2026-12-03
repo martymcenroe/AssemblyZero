@@ -34,11 +34,12 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
-from assemblyzero.core.utf8_console import install as _install_utf8_console  # noqa: E402
+from assemblyzero.core.utf8_console import install as _install_utf8_console
 
 _install_utf8_console()
 
-from assemblyzero.core.gate_registry import (  # noqa: E402
+from assemblyzero.core import alert
+from assemblyzero.core.gate_registry import (
     ACTION_HALT,
     EMITS_HEAD_EXEMPTIONS,
     GATE_REGISTRY,
@@ -73,6 +74,10 @@ def measured(sites: list[HaltSite], coverage: WalkCoverage) -> dict[str, int]:
     }
 
 
+class _BaselineReadError(RuntimeError):
+    """Raised by denominator_drift after alerting so main() exits 1 without double-alerting."""
+
+
 def denominator_drift(sites: list[HaltSite], coverage: WalkCoverage,
                       path: Path = BASELINE_PATH) -> dict[str, tuple]:
     """Strict mode (#3527). Each count whose baseline value differs from the
@@ -83,8 +88,16 @@ def denominator_drift(sites: list[HaltSite], coverage: WalkCoverage,
     live = measured(sites, coverage)
     try:
         stated = json.loads(path.read_text(encoding="utf-8")).get("measured_against")
-    except (OSError, ValueError):
-        stated = None
+    except (OSError, ValueError) as exc:
+        cause = f"{path}: {type(exc).__name__}: {exc}"
+        print(f"ERROR: cannot read gate-registry baseline {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="gate-registry baseline unreadable",
+            where="tools/audit_halt_sites.py:denominator_drift",
+            cause=cause,
+            consequence="strict denominator check aborted",
+        )
+        raise _BaselineReadError(cause) from exc
     if not isinstance(stated, dict):
         return {name: (None, value) for name, value in live.items()}
     return {
@@ -203,95 +216,132 @@ def main(argv: list[str] | None = None) -> int:
     if args.strict and not args.check:
         parser.error("--strict only applies with --check")
 
-    sites, coverage = scan_halt_sites(args.root)
+    try:
+        sites, coverage = scan_halt_sites(args.root)
 
-    if args.write_baseline:
-        payload = write_baseline(sites, coverage)
-        print(
-            f"Baseline written: halt rows {payload['halt_rows_per_stage']}, "
-            f"model-output halt rows {payload['model_output_halt_rows']}"
-        )
-        print(f"  {BASELINE_PATH.relative_to(REPO_ROOT)}")
-        return 0
-
-    if args.check:
-        # #2738: separate a renumbering from a real finding BEFORE printing.
-        # A site index is positional, so retiring one halt site shifts every
-        # later site of the same kind in the same function -- and the two-way
-        # check then reports the neighbours while saying nothing about the gate
-        # that moved. In #2723 it named four gates that had not been touched.
-        moved, fresh, ghosts = renumberings(sites)
-        # #2776: a row can name a return that exists and is not its own, which
-        # neither direction of the two-way check can see. Compared here so a
-        # wrong pairing fails the same command an unregistered site does.
-        unpaired = mismatched_emits(sites)
-        # #3527: the denominator is judged only under --strict. The path is
-        # passed here rather than left to the default, so a test can point the
-        # module at another baseline.
-        drift = (
-            denominator_drift(sites, coverage, BASELINE_PATH) if args.strict else {}
-        )
-        if not fresh and not ghosts and not moved and not unpaired and not drift:
-            paired = sum(
-                1 for g in GATE_REGISTRY
-                if len(g.sites) == 1 and g.key not in EMITS_HEAD_EXEMPTIONS
-            )
+        if args.write_baseline:
+            payload = write_baseline(sites, coverage)
             print(
-                f"PASS -- {coverage.files_scanned} files, {len(sites)} halt "
-                f"sites, every one registered; {len(GATE_REGISTRY)} gates, "
-                f"halt rows: {halt_counts()}; {paired} row(s) paired to their "
-                f"own return, {len(EMITS_HEAD_EXEMPTIONS)} exempt (#2814)"
-                + ("; denominator matches." if args.strict else "")
+                f"Baseline written: halt rows {payload['halt_rows_per_stage']}, "
+                f"model-output halt rows {payload['model_output_halt_rows']}"
             )
+            print(f"  {BASELINE_PATH.relative_to(REPO_ROOT)}")
             return 0
-        if drift:
-            print("FAIL -- the baseline's measured_against no longer matches the tree:")
-            for name, (stated, live) in drift.items():
-                print(f"  {name}: baseline {stated}, tree {live}")
-            print("Regenerate with tools/audit_halt_sites.py --write-baseline.")
-            if not fresh and not ghosts and not moved and not unpaired:
-                return 1
-            print()
-        parts = []
-        if unpaired:
-            parts.append(f"{len(unpaired)} mispaired row(s)")
-        if moved:
-            parts.append(f"{len(moved)} renumbered site(s)")
-        if fresh:
-            parts.append(f"{len(fresh)} unregistered site(s)")
-        if ghosts:
-            parts.append(f"{len(ghosts)} phantom(s)")
-        print(f"FAIL -- {', '.join(parts)}")
-        if moved:
-            print()
-            print("RENUMBERED -- the same return, at a new index. A sibling was")
-            print("retired above it; remap the row rather than hunting a new gate:")
-            for rename in moved:
-                print(f"  {rename.describe()}")
-                print(f"    {rename.named}")
-                print(f"    -> {rename.found}")
-        for gate_key, emits, head in unpaired:
-            print(f"  mispaired: {gate_key} claims {emits!r}")
-            print(f"    but its only site's head is {head[:70]!r}")
-        for site in fresh:
-            print(f"  unregistered: {site.key}  line {site.line}  {site.head[:70]!r}")
-        for gate_key, site in ghosts:
-            print(f"  phantom: {gate_key} names {site}")
-        print()
-        if fresh or ghosts:
-            print("Add the site to a GATE_REGISTRY row (or a new row with its issue")
-            print("and the run that justified it); a halt-action row also moves the")
-            print("ratchet baseline. Remove a stale site key from its row.")
-        return 1
 
-    if args.unregistered:
-        print(render_tsv(unregistered(sites)))
+        if args.check:
+            # #2738: separate a renumbering from a real finding BEFORE printing.
+            # A site index is positional, so retiring one halt site shifts every
+            # later site of the same kind in the same function -- and the two-way
+            # check then reports the neighbours while saying nothing about the gate
+            # that moved. In #2723 it named four gates that had not been touched.
+            moved, fresh, ghosts = renumberings(sites)
+            # #2776: a row can name a return that exists and is not its own, which
+            # neither direction of the two-way check can see. Compared here so a
+            # wrong pairing fails the same command an unregistered site does.
+            unpaired = mismatched_emits(sites)
+            unparseable = list(coverage.files_unparseable)
+            # #3527: the denominator is judged only under --strict. The path is
+            # passed here rather than left to the default, so a test can point the
+            # module at another baseline.
+            drift = (
+                denominator_drift(sites, coverage, BASELINE_PATH) if args.strict else {}
+            )
+            if not fresh and not ghosts and not moved and not unpaired and not drift and not unparseable:
+                paired = sum(
+                    1 for g in GATE_REGISTRY
+                    if len(g.sites) == 1 and g.key not in EMITS_HEAD_EXEMPTIONS
+                )
+                print(
+                    f"PASS -- {coverage.files_scanned} files, {len(sites)} halt "
+                    f"sites, every one registered; {len(GATE_REGISTRY)} gates, "
+                    f"halt rows: {halt_counts()}; {paired} row(s) paired to their "
+                    f"own return, {len(EMITS_HEAD_EXEMPTIONS)} exempt (#2814)"
+                    + ("; denominator matches." if args.strict else "")
+                )
+                return 0
+            if drift:
+                print(
+                    "ERROR: FAIL -- the baseline's measured_against no longer matches the tree:",
+                    file=sys.stderr,
+                )
+                for name, (stated, live) in drift.items():
+                    print(f"  {name}: baseline {stated}, tree {live}", file=sys.stderr)
+                print(
+                    "Regenerate with tools/audit_halt_sites.py --write-baseline.",
+                    file=sys.stderr,
+                )
+                if not fresh and not ghosts and not moved and not unpaired and not unparseable:
+                    alert.alert_operator(
+                        what="halt-site audit strict denominator drift",
+                        where="tools/audit_halt_sites.py:main",
+                        cause=", ".join(f"{n}: {s} != {lv}" for n, (s, lv) in drift.items()),
+                        consequence="halt-site check failed with exit 1",
+                    )
+                    return 1
+                print(file=sys.stderr)
+            parts = []
+            if unparseable:
+                parts.append(f"{len(unparseable)} unparseable file(s)")
+            if unpaired:
+                parts.append(f"{len(unpaired)} mispaired row(s)")
+            if moved:
+                parts.append(f"{len(moved)} renumbered site(s)")
+            if fresh:
+                parts.append(f"{len(fresh)} unregistered site(s)")
+            if ghosts:
+                parts.append(f"{len(ghosts)} phantom(s)")
+            summary = f"FAIL -- {', '.join(parts)}"
+            print(f"ERROR: {summary}", file=sys.stderr)
+            for path_str in unparseable:
+                print(f"  unparseable: {path_str}", file=sys.stderr)
+            if moved:
+                print(file=sys.stderr)
+                print("RENUMBERED -- the same return, at a new index. A sibling was", file=sys.stderr)
+                print("retired above it; remap the row rather than hunting a new gate:", file=sys.stderr)
+                for rename in moved:
+                    print(f"  {rename.describe()}", file=sys.stderr)
+                    print(f"    {rename.named}", file=sys.stderr)
+                    print(f"    -> {rename.found}", file=sys.stderr)
+            for gate_key, emits, head in unpaired:
+                print(f"  mispaired: {gate_key} claims {emits!r}", file=sys.stderr)
+                print(f"    but its only site's head is {head[:70]!r}", file=sys.stderr)
+            for site in fresh:
+                print(f"  unregistered: {site.key}  line {site.line}  {site.head[:70]!r}", file=sys.stderr)
+            for gate_key, site in ghosts:
+                print(f"  phantom: {gate_key} names {site}", file=sys.stderr)
+            print(file=sys.stderr)
+            if fresh or ghosts:
+                print("Add the site to a GATE_REGISTRY row (or a new row with its issue", file=sys.stderr)
+                print("and the run that justified it); a halt-action row also moves the", file=sys.stderr)
+                print("ratchet baseline. Remove a stale site key from its row.", file=sys.stderr)
+            alert.alert_operator(
+                what="halt-site registry check failed",
+                where="tools/audit_halt_sites.py:main",
+                cause=summary,
+                consequence="halt-site check failed with exit 1",
+            )
+            return 1
+
+        if args.unregistered:
+            print(render_tsv(unregistered(sites)))
+            return 0
+        if args.tsv:
+            print(render_tsv(sites))
+            return 0
+        print(render_report(sites, coverage))
         return 0
-    if args.tsv:
-        print(render_tsv(sites))
-        return 0
-    print(render_report(sites, coverage))
-    return 0
+    except _BaselineReadError:
+        return 1
+    except Exception as exc:  # noqa: BLE001
+        cause = f"{type(exc).__name__}: {exc}"
+        print(f"ERROR: halt-site audit failed: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="halt-site audit failed",
+            where="tools/audit_halt_sites.py:main",
+            cause=cause,
+            consequence="halt-site audit aborted with exit 1",
+        )
+        return 1
 
 
 if __name__ == "__main__":

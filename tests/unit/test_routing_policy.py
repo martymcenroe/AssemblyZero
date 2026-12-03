@@ -23,9 +23,9 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 
-import audit_halt_sites as cli  # noqa: E402
+import audit_halt_sites as cli
 
-from assemblyzero.core.gate_registry import (  # noqa: E402
+from assemblyzero.core.gate_registry import (
     ACTION_ADVISE,
     ACTION_HALT,
     GATE_REGISTRY,
@@ -281,13 +281,13 @@ class TestTheDenominatorLeftThePRGate:
 
         rc = cli.main(["--check", "--strict", "--root", str(ROOT)])
 
-        out = capsys.readouterr().out
+        err = capsys.readouterr().err
         assert rc == 1
         assert (
             f"files_scanned: baseline {coverage.files_scanned + 1}, "
             f"tree {coverage.files_scanned}"
-        ) in out
-        assert "Regenerate with tools/audit_halt_sites.py --write-baseline." in out
+        ) in err
+        assert "Regenerate with tools/audit_halt_sites.py --write-baseline." in err
 
     def test_check_without_strict_ignores_the_denominator(
         self, tmp_path, monkeypatch, capsys

@@ -50,11 +50,12 @@ sys.path.insert(0, str(REPO_ROOT))
 # #2367: before anything prints. This report quotes source text verbatim --
 # exception expressions and guard conditions straight out of the tree -- so it
 # carries whatever characters the codebase does.
-from assemblyzero.core.utf8_console import install as _install_utf8_console  # noqa: E402
+from assemblyzero.core.utf8_console import install as _install_utf8_console
 
 _install_utf8_console()
 
-from assemblyzero.core.fail_open_audit import (  # noqa: E402
+from assemblyzero.core import alert
+from assemblyzero.core.fail_open_audit import (
     CATEGORY_HANDLER,
     CATEGORY_UNMET_PRECONDITION,
     CATEGORY_VACUOUS_PASS,
@@ -84,19 +85,24 @@ _CATEGORY_TITLES = {
 }
 
 
-def load_baseline(path: Path = BASELINE_PATH) -> set[str]:
-    """The findings already accepted as known. Absent file means empty."""
+def load_baseline(path: Path | None = None) -> set[str]:
+    """The findings already accepted as known. Raises if missing or unreadable (#4651)."""
+    path = BASELINE_PATH if path is None else path
     if not path.exists():
-        return set()
+        raise FileNotFoundError(f"fail-open baseline file not found: {path}")
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
-    except ValueError:
-        return set()
+    except (OSError, ValueError) as exc:
+        raise ValueError(
+            f"fail-open baseline {path} could not be parsed as JSON: {exc}"
+        ) from exc
+    if not isinstance(payload, dict):
+        raise TypeError(f"fail-open baseline {path} is not a JSON object")
     return set(payload.get("undeclared", []))
 
 
 def write_baseline(findings: list[Finding], coverage: Coverage,
-                   path: Path = BASELINE_PATH) -> int:
+                   path: Path | None = None) -> int:
     """Freeze today's undeclared findings so CI can catch tomorrow's.
 
     The counts ride along so a reader can see what the baseline was measured
@@ -104,6 +110,7 @@ def write_baseline(findings: list[Finding], coverage: Coverage,
     regeneration, not the current one; ``--check --strict`` says whether they
     still match (#3523).
     """
+    path = BASELINE_PATH if path is None else path
     undeclared = sorted(f.key for f in findings if not f.declared)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
@@ -143,10 +150,12 @@ def render_report(findings: list[Finding], coverage: Coverage) -> str:
         "Coverage -- counted, not estimated:",
         f"  Files scanned:        {coverage.files_scanned}",
         f"  Functions scanned:    {coverage.functions_scanned}",
-        f"  Sites examined:       {coverage.sites_examined}"
-        f"  ({coverage.handlers_examined} handlers,"
-        f" {coverage.returns_examined} returns,"
-        f" {coverage.branches_examined} branches)",
+        (
+            f"  Sites examined:       {coverage.sites_examined}"
+            f"  ({coverage.handlers_examined} handlers,"
+            f" {coverage.returns_examined} returns,"
+            f" {coverage.branches_examined} branches)"
+        ),
     ]
     if coverage.files_unparseable:
         lines.append(
@@ -167,8 +176,10 @@ def render_report(findings: list[Finding], coverage: Coverage) -> str:
         f"  Undeclared, on a spending path:   {len(spending)}",
         "",
         "  Can the output be told from a run where the step succeeded?",
-        f"    no    (nothing is said at all):   {len(silent)}"
-        f"   <-- rank 1, {len(silent_undeclared)} undeclared",
+        (
+            f"    no    (nothing is said at all):   {len(silent)}"
+            f"   <-- rank 1, {len(silent_undeclared)} undeclared"
+        ),
         f"    maybe (filed into a structure):   {len(recorded)}",
         f"    yes   (printed or logged):        {len(loud)}",
         "",
@@ -250,17 +261,21 @@ def measured(findings: list[Finding], coverage: Coverage) -> dict[str, int]:
 
 
 def denominator_drift(findings: list[Finding], coverage: Coverage,
-                      path: Path = BASELINE_PATH) -> dict[str, tuple]:
+                      path: Path | None = None) -> dict[str, tuple]:
     """Strict mode (#3523). Each count whose baseline value differs from the
     tree, as ``{name: (baseline, live)}``. Empty means the stated denominator
     is true. A missing or unreadable ``measured_against`` block is drift in
     every count, not a pass: a denominator that cannot be read is not one
     that matches."""
+    path = BASELINE_PATH if path is None else path
     live = measured(findings, coverage)
     try:
         stated = json.loads(path.read_text(encoding="utf-8")).get("measured_against")
-    except (OSError, ValueError):
-        stated = None
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(
+            f"cannot read measured_against from fail-open baseline {path}: "
+            f"{type(exc).__name__}: {exc}"
+        ) from exc
     if not isinstance(stated, dict):
         return {name: (None, value) for name, value in live.items()}
     return {
@@ -270,7 +285,7 @@ def denominator_drift(findings: list[Finding], coverage: Coverage,
     }
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--root", type=Path, default=REPO_ROOT,
                         help="repo root to scan (default: this checkout)")
@@ -290,60 +305,112 @@ def main() -> int:
     parser.add_argument("--strict", action="store_true",
                         help="with --check: also exit 1 when the baseline's "
                              "measured_against counts differ from the tree")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.strict and not args.check:
         parser.error("--strict only applies with --check")
 
-    subdirs = tuple(args.subdir) if args.subdir else DEFAULT_SUBDIRS
-    findings, coverage = scan(args.root, subdirs)
+    try:
+        subdirs = tuple(args.subdir) if args.subdir else DEFAULT_SUBDIRS
+        findings, coverage = scan(args.root, subdirs)
 
-    if args.write_baseline:
-        count = write_baseline(findings, coverage)
-        print(f"Baseline written: {count} undeclared site(s) frozen.")
-        print(f"  {BASELINE_PATH.relative_to(REPO_ROOT)}")
-        return 0
-
-    if args.check:
-        ok, fresh = check(findings, load_baseline())
-        drift = denominator_drift(findings, coverage) if args.strict else {}
-        if ok and not drift:
-            print(
-                f"PASS -- {coverage.files_scanned} files, "
-                f"{coverage.sites_examined} sites examined, no new fail-open"
-                + (", denominator matches." if args.strict else ".")
-            )
+        if args.write_baseline:
+            count = write_baseline(findings, coverage)
+            print(f"Baseline written: {count} undeclared site(s) frozen.")
+            print(f"  {BASELINE_PATH.relative_to(REPO_ROOT)}")
             return 0
-        if drift:
-            print("FAIL -- the baseline's measured_against no longer matches the tree:")
-            for name, (stated, live) in drift.items():
-                print(f"  {name}: baseline {stated}, tree {live}")
-            print("Regenerate with tools/audit_fail_open.py --write-baseline.")
-            if ok:
+
+        if args.check:
+            unparseable = list(coverage.files_unparseable)
+            if unparseable:
+                msg = (
+                    f"ERROR: FAIL -- {len(unparseable)} file(s) could not be parsed: "
+                    + ", ".join(unparseable)
+                )
+                print(msg, file=sys.stderr)
+                alert.alert_operator(
+                    what="fail-open audit check encountered unparseable files",
+                    where="tools/audit_fail_open.py:main",
+                    cause=msg,
+                    consequence="fail-open check aborted with exit 1",
+                )
                 return 1
-            print()
-        print(f"FAIL -- {len(fresh)} fail-open site(s) not in the baseline:")
-        for f in fresh:
-            print(f"  {f.path}:{f.line}  {f.qualname}  ({f.category}/{f.outcome})")
-            print(f"      instead of halting: {f.what_happens}")
-            print(f"      output tells you it happened: {f.distinguishable}")
-        print()
-        print("Make the site fail closed (ADR 0236, standard 0034). A")
-        print(f"  {DECLARATION_MARKER} tag no longer clears it; the tag is withdrawn.")
+            ok, fresh = check(findings, load_baseline())
+            drift = denominator_drift(findings, coverage) if args.strict else {}
+            if ok and not drift:
+                print(
+                    f"PASS -- {coverage.files_scanned} files, "
+                    f"{coverage.sites_examined} sites examined, no new fail-open"
+                    + (", denominator matches." if args.strict else ".")
+                )
+                return 0
+            if drift:
+                print(
+                    "ERROR: FAIL -- the baseline's measured_against no longer matches the tree:",
+                    file=sys.stderr,
+                )
+                for name, (stated, live) in drift.items():
+                    print(f"  {name}: baseline {stated}, tree {live}", file=sys.stderr)
+                print(
+                    "Regenerate with tools/audit_fail_open.py --write-baseline.",
+                    file=sys.stderr,
+                )
+                if ok:
+                    alert.alert_operator(
+                        what="fail-open audit strict denominator drift",
+                        where="tools/audit_fail_open.py:main",
+                        cause=", ".join(f"{n}: {s} != {lv}" for n, (s, lv) in drift.items()),
+                        consequence="fail-open strict check failed with exit 1",
+                    )
+                    return 1
+                print(file=sys.stderr)
+            print(
+                f"ERROR: FAIL -- {len(fresh)} fail-open site(s) not in the baseline:",
+                file=sys.stderr,
+            )
+            for f in fresh:
+                print(f"  {f.path}:{f.line}  {f.qualname}  ({f.category}/{f.outcome})", file=sys.stderr)
+                print(f"      instead of halting: {f.what_happens}", file=sys.stderr)
+                print(f"      output tells you it happened: {f.distinguishable}", file=sys.stderr)
+            print(file=sys.stderr)
+            print("Make the site fail closed (ADR 0236, standard 0034). A", file=sys.stderr)
+            print(
+                f"  {DECLARATION_MARKER} tag no longer clears it; the tag is withdrawn.",
+                file=sys.stderr,
+            )
+            alert.alert_operator(
+                what="fail-open audit check found new sites",
+                where="tools/audit_fail_open.py:main",
+                cause=(
+                    f"{len(fresh)} new fail-open site(s): "
+                    + ", ".join(f"{f.path}:{f.line}" for f in fresh[:10])
+                ),
+                consequence="fail-open check failed with exit 1",
+            )
+            return 1
+
+        shown = findings
+        if args.undeclared:
+            shown = [f for f in shown if not f.declared]
+        if args.silent_only:
+            shown = [f for f in shown if f.visibility == VISIBILITY_SILENT]
+
+        if args.format == "tsv":
+            print(render_tsv(shown))
+        elif args.format == "json":
+            print(json.dumps([f.__dict__ | {"key": f.key} for f in shown], indent=2))
+        else:
+            print(render_report(shown, coverage))
+        return 0
+    except Exception as exc:  # noqa: BLE001
+        cause = f"{type(exc).__name__}: {exc}"
+        print(f"ERROR: fail-open audit failed: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="fail-open audit failed",
+            where="tools/audit_fail_open.py:main",
+            cause=cause,
+            consequence="fail-open audit aborted with exit 1",
+        )
         return 1
-
-    shown = findings
-    if args.undeclared:
-        shown = [f for f in shown if not f.declared]
-    if args.silent_only:
-        shown = [f for f in shown if f.visibility == VISIBILITY_SILENT]
-
-    if args.format == "tsv":
-        print(render_tsv(shown))
-    elif args.format == "json":
-        print(json.dumps([f.__dict__ | {"key": f.key} for f in shown], indent=2))
-    else:
-        print(render_report(shown, coverage))
-    return 0
 
 
 if __name__ == "__main__":
