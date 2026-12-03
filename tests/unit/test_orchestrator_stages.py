@@ -27,6 +27,27 @@ SYSTEM_TEMP = Path(tempfile.gettempdir())
 
 
 @pytest.fixture(autouse=True)
+def _fake_ses_client(monkeypatch):
+    """#4602: loud-failure alerts never reach real SES in unit tests."""
+    from assemblyzero.core import alert
+
+    class _FakeSES:
+        def send_email(self, **_kw):
+            return {"MessageId": "fake"}
+
+    monkeypatch.setattr(alert, "_ses_client", lambda: _FakeSES())
+
+
+def _fake_git_absent_branch(cmd, *_a, **_kw):
+    """Stub git where ``show-ref`` reports no leftover branch (rc=1) and all other git calls pass."""
+    out = MagicMock()
+    out.returncode = 1 if "show-ref" in cmd else 0
+    out.stdout = ""
+    out.stderr = ""
+    return out
+
+
+@pytest.fixture(autouse=True)
 def temp_files_stay_under_tmp_path(tmp_path, monkeypatch):
     """Every temporary file a test here makes lands under its own tmp_path
     (#4709).
@@ -74,7 +95,7 @@ class TestShouldSkipStage:
         state = create_initial_state(305, config)
         existing = {"impl": "../AssemblyZero-305"}
 
-        skip, path = should_skip_stage(state, "impl", existing)
+        skip, _path = should_skip_stage(state, "impl", existing)
         assert skip is False
 
     def test_no_skip_pr_stage(self):
@@ -82,7 +103,7 @@ class TestShouldSkipStage:
         state = create_initial_state(305, config)
         existing = {"pr": "https://github.com/test/pr/1"}
 
-        skip, path = should_skip_stage(state, "pr", existing)
+        skip, _path = should_skip_stage(state, "pr", existing)
         assert skip is False
 
     def test_no_skip_when_no_artifact(self):
@@ -90,7 +111,7 @@ class TestShouldSkipStage:
         state = create_initial_state(305, config)
         existing = {"triage": None}
 
-        skip, path = should_skip_stage(state, "triage", existing)
+        skip, _path = should_skip_stage(state, "triage", existing)
         assert skip is False
 
 
@@ -208,6 +229,7 @@ class TestImplCompletenessGateHonesty:
             target_repo=str(tmp_path / "target"),
             assemblyzero_root=str(tmp_path / "az"),
         )
+        state["base_branch"] = "main"
         state["spec_path"] = str(tmp_path / "spec.md")
         (tmp_path / "spec.md").write_text("# spec")
 
@@ -223,7 +245,7 @@ class TestImplCompletenessGateHonesty:
         # provisioning a worktree that is not there refuses (ADR 0236, #3585).
         with patch(
             "assemblyzero.workflows.orchestrator.stages.run_command",
-            return_value=MagicMock(returncode=0, stdout="", stderr=""),
+            side_effect=_fake_git_absent_branch,
         ), patch(
             "assemblyzero.workflows.orchestrator.stages.provision_worktree",
             return_value=[],
@@ -251,14 +273,13 @@ class TestImplCompletenessGateHonesty:
         assert "stub function detected" in impl["error_message"]
 
     def test_pass_verdict_still_passes(self, tmp_path):
-        # `workflow_status` is required since #2677: a sub-result that never
-        # says it reached N7 finalize is not a passed stage, so a stub
-        # standing in for a COMPLETED workflow has to say so too.
+        # `workflow_status` is required since #2677 and green measurement since #4602.
         result_state = self._run_impl(
             {
                 "error_message": "",
                 "completeness_verdict": "PASS",
                 "workflow_status": "completed",
+                "previous_green_failures": [],
             },
             tmp_path,
         )
@@ -300,7 +321,12 @@ class TestCompletionMustBeAsExplicitAsFailure:
 
     def test_a_completed_workflow_is_unaffected(self, tmp_path):
         result_state = self._run_impl(
-            {"error_message": "", "workflow_status": "completed"}, tmp_path
+            {
+                "error_message": "",
+                "workflow_status": "completed",
+                "previous_green_failures": [],
+            },
+            tmp_path,
         )
 
         assert result_state["stage_results"]["impl"]["status"] == "passed"
@@ -308,11 +334,12 @@ class TestCompletionMustBeAsExplicitAsFailure:
     def test_a_completed_run_passes_whatever_its_phase_inventory(
         self, tmp_path
     ):
-        """Completion is the marker; the phase listing never gates."""
+        """Completion plus green measurement passes whatever the prose phase inventory."""
         result_state = self._run_impl(
             {
                 "error_message": "",
                 "workflow_status": "completed",
+                "previous_green_failures": [],
                 "red_phase_output": "1 failed",
                 "green_phase_output": "3 passed",
                 "implementation_files": ["src/x.py"],
@@ -390,11 +417,7 @@ class TestImplWorktreeDoesNotPush:
     def test_worktree_creation_pushes_nothing(self, mock_run, tmp_path):
         from assemblyzero.workflows.orchestrator.stages import run_impl_stage
 
-        out = MagicMock()
-        out.stdout = ""
-        out.stderr = ""
-        out.returncode = 0
-        mock_run.return_value = out
+        mock_run.side_effect = _fake_git_absent_branch
 
         config = get_default_config()
         state = create_initial_state(
@@ -403,6 +426,7 @@ class TestImplWorktreeDoesNotPush:
             target_repo=str(tmp_path / "target"),
             assemblyzero_root=str(tmp_path / "az"),
         )
+        state["base_branch"] = "main"
         state["spec_path"] = str(tmp_path / "spec.md")
         (tmp_path / "spec.md").write_text("# spec")
 
@@ -461,9 +485,10 @@ class TestWorktreeRemovalRetry:
 
     @patch("assemblyzero.workflows.orchestrator.stages.time.sleep")
     @patch("assemblyzero.workflows.testing.nodes.cleanup_helpers.remove_worktree")
-    def test_persistent_lock_reports_residue_without_force(
+    def test_persistent_lock_raises_after_retries(
         self, mock_remove, mock_sleep, tmp_path
     ):
+        """#4602: persistent lock after 5 retries raises loudly instead of passing cleanup."""
         from assemblyzero.workflows.orchestrator.stages import (
             _remove_orchestrator_worktrees,
         )
@@ -475,11 +500,10 @@ class TestWorktreeRemovalRetry:
         mock_remove.side_effect = OSError("exit 128: file in use")
 
         notes: list[str] = []
-        _remove_orchestrator_worktrees(str(target), 7, lld_merged=False, notes=notes)
+        with pytest.raises(RuntimeError, match="not removed after retries"):
+            _remove_orchestrator_worktrees(str(target), 7, lld_merged=False, notes=notes)
 
-        joined = "\n".join(notes)
-        assert "residue left, no --force" in joined
-        assert mock_remove.call_count == 5  # #1783: 5 backoff attempts, then honest residue
+        assert mock_remove.call_count == 5  # #1783: 5 backoff attempts, then loud failure
 
 
 class TestStageRunners:
@@ -507,12 +531,8 @@ class TestRunImplStageRepoRoot:
     ):
         from assemblyzero.workflows.orchestrator.stages import run_impl_stage
 
-        # subprocess.run is mocked; treat all calls as successful no-ops.
-        out = MagicMock()
-        out.stdout = ""
-        out.stderr = ""
-        out.returncode = 0
-        mock_run.return_value = out
+        # subprocess.run is mocked; treat show-ref as branch absent (rc=1) and all other calls as no-ops.
+        mock_run.side_effect = _fake_git_absent_branch
 
         config = get_default_config()
         state = create_initial_state(
@@ -521,6 +541,7 @@ class TestRunImplStageRepoRoot:
             target_repo=str(tmp_path / "target"),
             assemblyzero_root=str(tmp_path / "az"),
         )
+        state["base_branch"] = "main"
         # spec_path needs to look real to the impl stage
         state["spec_path"] = str(tmp_path / "spec.md")
         (tmp_path / "spec.md").write_text("# spec")
@@ -574,16 +595,19 @@ class TestLldStageBaseBranchThreading:
         mock_run.return_value = out
 
         config = get_default_config()
+        target_dir = tmp_path / "target"
+        target_dir.mkdir(parents=True)
         state = create_initial_state(
             7,
             config,
-            target_repo=str(tmp_path / "target"),
+            target_repo=str(target_dir),
             assemblyzero_root=str(tmp_path / "az"),
         )
         state["base_branch"] = "speedrun-attempt-1"
 
         captured: dict[str, dict] = {}
-        final_lld = tmp_path / "LLD-007.md"
+        final_lld = target_dir / "docs" / "lld" / "active" / "LLD-007.md"
+        final_lld.parent.mkdir(parents=True)
         final_lld.write_text("# LLD")
 
         result = {
@@ -610,6 +634,9 @@ class TestLldStageBaseBranchThreading:
         with patch(
             "assemblyzero.workflows.requirements.graph.create_requirements_graph",
             return_value=_StubGraph(),
+        ), patch(
+            "assemblyzero.workflows.orchestrator.stages.fetch_issue_body",
+            return_value="issue body",
         ):
             run_lld_stage(state)
 
@@ -785,8 +812,9 @@ class TestClassifyHaltTransience:
         assert _classify_halt_transience({"recovery_plan_path": ""}) is None
 
     def test_transient_true_in_plan_returns_true(self, tmp_path):
-        from assemblyzero.workflows.orchestrator.stages import _classify_halt_transience
         import json
+
+        from assemblyzero.workflows.orchestrator.stages import _classify_halt_transience
 
         plan = tmp_path / "rp.json"
         plan.write_text(json.dumps({
@@ -796,8 +824,9 @@ class TestClassifyHaltTransience:
         assert _classify_halt_transience({"recovery_plan_path": str(plan)}) is True
 
     def test_transient_false_in_plan_returns_false(self, tmp_path):
-        from assemblyzero.workflows.orchestrator.stages import _classify_halt_transience
         import json
+
+        from assemblyzero.workflows.orchestrator.stages import _classify_halt_transience
 
         plan = tmp_path / "rp.json"
         plan.write_text(json.dumps({
@@ -822,8 +851,9 @@ class TestClassifyHaltTransience:
     def test_is_transient_missing_defaults_to_false(self, tmp_path):
         """A recovery plan without an is_transient field is treated as
         non-transient (conservative default)."""
-        from assemblyzero.workflows.orchestrator.stages import _classify_halt_transience
         import json
+
+        from assemblyzero.workflows.orchestrator.stages import _classify_halt_transience
 
         plan = tmp_path / "rp.json"
         plan.write_text(json.dumps({"error_type": "unknown"}), encoding="utf-8")
@@ -962,10 +992,14 @@ class TestTriageBriefSynthesis:
     issue with no pre-authored brief (first observed on Chiron #37).
     """
 
+    @patch(
+        "assemblyzero.workflows.orchestrator.stages._synthesize_brief_summary",
+        return_value="Concise summary of the fresh issue.",
+    )
     @patch("assemblyzero.workflows.orchestrator.stages.subprocess.run")
     @patch("assemblyzero.workflows.orchestrator.stages.detect_existing_artifacts")
     def test_triage_fetches_issue_body_when_no_brief_exists(
-        self, mock_detect, mock_subprocess, tmp_path
+        self, mock_detect, mock_subprocess, _mock_synth, tmp_path
     ):
         """When no brief on disk: fetch the issue body, synthesize a brief,
         persist it to the canonical skip-artifact path, and PASS.
@@ -1088,34 +1122,34 @@ class TestSynthesizeBriefSummary:
         assert result == expected
 
     @patch("assemblyzero.workflows.orchestrator.stages.get_provider")
-    def test_returns_empty_on_model_failure(self, mock_get_provider):
-        """When the model call fails, the function returns empty string (caller falls back)."""
+    def test_raises_loudly_on_model_failure(self, mock_get_provider):
+        """#4602: When the model call fails, _synthesize_brief_summary raises loudly."""
         from assemblyzero.workflows.orchestrator.stages import _synthesize_brief_summary
 
         mock_get_provider.return_value = self._mock_provider(response=None, succeed=False)
 
-        result = _synthesize_brief_summary("Some issue", "Some body")
-        assert result == ""
+        with pytest.raises(RuntimeError, match="Brief summary synthesis returned empty/failure"):
+            _synthesize_brief_summary("Some issue", "Some body")
 
     @patch("assemblyzero.workflows.orchestrator.stages.get_provider")
-    def test_returns_empty_on_empty_response(self, mock_get_provider):
-        """When the model returns an empty/whitespace string, the function returns empty."""
+    def test_raises_loudly_on_empty_response(self, mock_get_provider):
+        """#4602: When the model returns empty/whitespace, _synthesize_brief_summary raises loudly."""
         from assemblyzero.workflows.orchestrator.stages import _synthesize_brief_summary
 
         mock_get_provider.return_value = self._mock_provider(response="   ")
 
-        result = _synthesize_brief_summary("Some issue", "Some body")
-        assert result == ""
+        with pytest.raises(RuntimeError, match="Brief summary synthesis returned empty/failure"):
+            _synthesize_brief_summary("Some issue", "Some body")
 
     @patch("assemblyzero.workflows.orchestrator.stages.get_provider")
-    def test_returns_empty_on_provider_exception(self, mock_get_provider):
-        """When get_provider raises, the function returns empty (no crash)."""
+    def test_raises_loudly_on_provider_exception(self, mock_get_provider):
+        """#4602: When get_provider raises, _synthesize_brief_summary raises loudly."""
         from assemblyzero.workflows.orchestrator.stages import _synthesize_brief_summary
 
         mock_get_provider.side_effect = RuntimeError("claude not found")
 
-        result = _synthesize_brief_summary("Some issue", "Some body")
-        assert result == ""
+        with pytest.raises(RuntimeError, match="claude not found"):
+            _synthesize_brief_summary("Some issue", "Some body")
 
     @patch("assemblyzero.workflows.orchestrator.stages.get_provider")
     def test_uses_the_triage_summary_seat(self, mock_get_provider):
@@ -1154,7 +1188,9 @@ class TestFetchIssueBriefWithSummary:
         self, mock_subprocess, mock_synthesize,
     ):
         """When synthesis returns text, the temp brief contains ## Summary and ## Issue detail."""
-        from assemblyzero.workflows.orchestrator.stages import _fetch_issue_body_to_temp_brief
+        from assemblyzero.workflows.orchestrator.stages import (
+            _fetch_issue_body_to_temp_brief,
+        )
 
         issue_body = "The raw issue body describing the change needed."
         generated_summary = "This is the generated 2-sentence summary."
@@ -1173,25 +1209,20 @@ class TestFetchIssueBriefWithSummary:
 
     @patch("assemblyzero.workflows.orchestrator.stages._synthesize_brief_summary")
     @patch("assemblyzero.workflows.orchestrator.stages.subprocess.run")
-    def test_brief_falls_back_to_raw_when_synthesis_returns_empty(
+    def test_brief_fails_when_synthesis_raises(
         self, mock_subprocess, mock_synthesize,
     ):
-        """When synthesis returns empty string, the brief falls back to raw title+body passthrough."""
-        from assemblyzero.workflows.orchestrator.stages import _fetch_issue_body_to_temp_brief
+        """#4602: When synthesis fails, _fetch_issue_body_to_temp_brief propagates the error instead of raw passthrough."""
+        from assemblyzero.workflows.orchestrator.stages import (
+            _fetch_issue_body_to_temp_brief,
+        )
 
         issue_body = "The raw issue body."
         mock_subprocess.return_value = self._make_gh_result("My Issue Title", issue_body)
-        mock_synthesize.return_value = ""  # synthesis failed
+        mock_synthesize.side_effect = RuntimeError("summary provider down")
 
-        temp_path, err = _fetch_issue_body_to_temp_brief(42, "/fake/repo")
-        assert not err, f"unexpected error: {err}"
-        assert temp_path
-
-        content = Path(temp_path).read_text(encoding="utf-8")
-        # Raw passthrough: title + body, no ## Summary section
-        assert "## Summary" not in content, "raw passthrough must NOT include ## Summary"
-        assert "My Issue Title" in content
-        assert issue_body in content
+        with pytest.raises(RuntimeError, match="summary provider down"):
+            _fetch_issue_body_to_temp_brief(42, "/fake/repo")
 
     @patch("assemblyzero.workflows.orchestrator.stages._synthesize_brief_summary")
     @patch("assemblyzero.workflows.orchestrator.stages.subprocess.run")
@@ -1199,7 +1230,9 @@ class TestFetchIssueBriefWithSummary:
         self, mock_subprocess, mock_synthesize,
     ):
         """The ## Issue detail section must immediately precede the original body text."""
-        from assemblyzero.workflows.orchestrator.stages import _fetch_issue_body_to_temp_brief
+        from assemblyzero.workflows.orchestrator.stages import (
+            _fetch_issue_body_to_temp_brief,
+        )
 
         issue_body = "Specific body text to locate in ## Issue detail."
         mock_subprocess.return_value = self._make_gh_result("Title", issue_body)
@@ -1235,7 +1268,7 @@ class TestTriageBriefStaysOutOfTheSystemTemp:
         gh.stdout = _json.dumps({"title": "Title", "body": "Body."})
         gh.stderr = ""
         mock_subprocess.return_value = gh
-        mock_synthesize.return_value = ""
+        mock_synthesize.return_value = "A concise summary."
         pattern = "orchestrator-issue-4709-*.md"
         before = set(SYSTEM_TEMP.glob(pattern))
 

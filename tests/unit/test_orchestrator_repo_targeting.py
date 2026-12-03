@@ -153,9 +153,14 @@ def test_spec_threads_repo_root(mock_detect, mock_create_graph, tmp_path):
 def test_impl_carves_worktree_from_target(mock_run, mock_create_graph, _no_provisioning, tmp_path):
     captured: dict = {}
     mock_create_graph.return_value = _capturing_graph(captured, {"error_message": ""})
+    mock_run.side_effect = lambda cmd, *_a, **_kw: MagicMock(
+        returncode=1 if "show-ref" in cmd else 0, stdout="", stderr=""
+    )
     target = _external_target(tmp_path)
+    state = _external_state(target)
+    state["base_branch"] = "main"
 
-    run_impl_stage(_external_state(target))
+    run_impl_stage(state)
 
     # git worktree add must run against the target repo via `-C <target>`
     add_calls = [c for c in mock_run.call_args_list if "worktree" in c.args[0]]

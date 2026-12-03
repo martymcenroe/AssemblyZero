@@ -26,6 +26,18 @@ from assemblyzero.workflows.orchestrator.state import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _fake_ses_client(monkeypatch):
+    """#4600: loud-failure alerts never reach real SES in unit tests."""
+    from assemblyzero.core import alert
+
+    class _FakeSES:
+        def send_email(self, **_kw):
+            return {"MessageId": "fake"}
+
+    monkeypatch.setattr(alert, "_ses_client", lambda: _FakeSES())
+
+
 def _passing_runner(stage: str):
     def runner(state):
         return update_stage_result(

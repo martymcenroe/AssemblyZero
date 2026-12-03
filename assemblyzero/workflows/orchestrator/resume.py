@@ -6,18 +6,23 @@ Issue #305: End-to-End Orchestration Workflow (Issue → Code)
 from __future__ import annotations
 
 import json
+import logging
 import os
 import platform
 import shutil
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
 import psutil
 
+from assemblyzero.core.alert import alert_operator
 from assemblyzero.workflows.orchestrator.state import (
     STAGE_ORDER,
     OrchestrationState,
 )
+
+logger = logging.getLogger(__name__)
 
 STATE_DIR = Path(".assemblyzero/orchestrator/state")
 LOCK_DIR = Path(".assemblyzero/orchestrator/locks")
@@ -47,35 +52,91 @@ def save_orchestration_state(state: OrchestrationState) -> Path:
 
 
 def load_orchestration_state(issue_number: int) -> OrchestrationState | None:
-    """Load persisted state for an issue, if exists.
+    """Load persisted state for an issue, if it exists.
 
-    Returns None if no state file found or file is invalid.
+    Returns None ONLY if no state file exists. Raises loudly and alerts
+    operator if the state file is unreadable, corrupt JSON, missing required
+    keys, or mismatched on issue_number.
     """
     state_path = STATE_DIR / f"{issue_number}.json"
     if not state_path.is_file():
         return None
 
     try:
-        data = json.loads(state_path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError) as exc:
-        print(f"[ORCHESTRATOR] Warning: Could not load state file {state_path}: {exc}")
-        return None
+        raw = state_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        cause = f"Could not read orchestration state file {state_path}: {exc}"
+        logger.exception("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert_operator(
+            what="read persisted orchestration state file",
+            where="assemblyzero/workflows/orchestrator/resume.py load_orchestration_state",
+            cause=cause,
+            consequence="refusing to treat unreadable state file as absent",
+        )
+        raise OSError(cause) from exc
+
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        cause = f"Corrupt JSON in orchestration state file {state_path}: {exc}"
+        logger.exception("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert_operator(
+            what="parse persisted orchestration state file",
+            where="assemblyzero/workflows/orchestrator/resume.py load_orchestration_state",
+            cause=cause,
+            consequence="refusing to treat corrupt state file as absent",
+        )
+        raise ValueError(cause) from exc
+
+    if not isinstance(data, dict):
+        cause = (
+            f"Orchestration state file {state_path} expected JSON object, "
+            f"got {type(data).__name__}"
+        )
+        logger.error("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert_operator(
+            what="validate persisted orchestration state structure",
+            where="assemblyzero/workflows/orchestrator/resume.py load_orchestration_state",
+            cause=cause,
+            consequence="refusing to treat malformed state file as absent",
+        )
+        raise TypeError(cause)
 
     # Basic validation
     required_keys = {"issue_number", "current_stage"}
     if not required_keys.issubset(data.keys()):
-        print(
-            f"[ORCHESTRATOR] Warning: State file {state_path} missing required keys: "
-            f"{required_keys - data.keys()}"
+        missing = sorted(required_keys - data.keys())
+        cause = (
+            f"Orchestration state file {state_path} missing required key(s): "
+            f"{', '.join(missing)}"
         )
-        return None
+        logger.error("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert_operator(
+            what="validate required keys in orchestration state file",
+            where="assemblyzero/workflows/orchestrator/resume.py load_orchestration_state",
+            cause=cause,
+            consequence="refusing to resume from incomplete state file",
+        )
+        raise ValueError(cause)
 
     if data.get("issue_number") != issue_number:
-        print(
-            f"[ORCHESTRATOR] Warning: State file issue_number mismatch: "
-            f"expected {issue_number}, got {data.get('issue_number')}"
+        cause = (
+            f"Orchestration state file {state_path} issue_number mismatch: "
+            f"expected {issue_number}, got {data.get('issue_number')!r}"
         )
-        return None
+        logger.error("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert_operator(
+            what="verify issue_number in orchestration state file",
+            where="assemblyzero/workflows/orchestrator/resume.py load_orchestration_state",
+            cause=cause,
+            consequence="refusing to resume from mismatched state file",
+        )
+        raise ValueError(cause)
 
     return OrchestrationState(**data)
 
@@ -150,15 +211,26 @@ def acquire_orchestration_lock(issue_number: int) -> bool:
         # Check if lock is stale
         try:
             lock_data = json.loads(lock_path.read_text(encoding="utf-8"))
-            pid = lock_data.get("pid", -1)
-            if _is_pid_alive(pid):
-                return False
-            # Stale lock — remove it
-            print(f"[ORCHESTRATOR] Removing stale lock for issue {issue_number} (PID {pid} is dead)")
-            lock_path.unlink()
-        except (json.JSONDecodeError, OSError):
-            # Corrupted lock file — remove it
-            lock_path.unlink(missing_ok=True)
+            if not isinstance(lock_data, dict) or "pid" not in lock_data:
+                raise ValueError(f"lock file {lock_path} missing 'pid' field")
+            pid = int(lock_data["pid"])
+        except (json.JSONDecodeError, OSError, KeyError, TypeError, ValueError) as exc:
+            cause = f"Corrupt or unreadable orchestration lock file {lock_path}: {exc}"
+            logger.exception("%s", cause)
+            print(f"ERROR: {cause}", file=sys.stderr)
+            alert_operator(
+                what="inspect existing orchestration lock file",
+                where="assemblyzero/workflows/orchestrator/resume.py acquire_orchestration_lock",
+                cause=cause,
+                consequence="refusing to silently delete an unreadable orchestration lock",
+            )
+            raise RuntimeError(cause) from exc
+
+        if _is_pid_alive(pid):
+            return False
+        # Stale lock — remove it
+        print(f"[ORCHESTRATOR] Removing stale lock for issue {issue_number} (PID {pid} is dead)")
+        lock_path.unlink()
 
     # Write new lock
     lock_data = {
@@ -182,30 +254,29 @@ def release_orchestration_lock(issue_number: int) -> None:
 def live_orchestrator_pid(issue_number: int, root: Path | None = None) -> int | None:
     """The pid of an orchestrator currently holding this issue's lock, or None.
 
-    The same two facts `acquire_orchestration_lock` reads, exposed so a
-    DESTRUCTIVE tool can read them too. `speedrun_reset.py` could not, and on
-    2026-09-02 at 19:20 it ran against a live orchestrator: it closed the run's
-    LLD PR, deleted the branch locally and on origin, and archived the lineage
-    out from under a process that was still writing into it (#2510).
-
-    A missing, corrupt or stale lock returns None -- there is no live run to
-    protect. A lock naming a live pid returns that pid, and the caller refuses.
-
-    `root` is the directory the orchestrator ran from (the AssemblyZero root
-    for a roll); without it the lock is read relative to this process's cwd
-    (#4217).
+    A missing or stale lock returns None -- there is no live run to protect.
+    A lock naming a live pid returns that pid, and the caller refuses.
+    An unreadable or corrupt lock raises loudly and alerts so destructive
+    callers refuse instead of proceeding blind (#4601).
     """
     lock_path = orchestration_lock_path(issue_number, root)
     if not lock_path.exists():
         return None
     try:
-        pid = int(json.loads(lock_path.read_text(encoding="utf-8"))["pid"])
-    except (json.JSONDecodeError, OSError, KeyError, TypeError, ValueError):
-        # fail-open: a lock nobody can read is not evidence of a live run. The
-        # caller then behaves exactly as it did before this existed, so an
-        # unreadable lock can only lose the new protection rather than invent a
-        # refusal that blocks a legitimate reset -- and a stale or corrupt lock
-        # is the ordinary case after any crash, which is when a reset is most
-        # needed.
-        return None
+        raw = lock_path.read_text(encoding="utf-8")
+        data = json.loads(raw)
+        if not isinstance(data, dict) or "pid" not in data:
+            raise ValueError(f"lock file {lock_path} missing 'pid' field")
+        pid = int(data["pid"])
+    except (json.JSONDecodeError, OSError, KeyError, TypeError, ValueError) as exc:
+        cause = f"Unreadable or corrupt orchestration lock file {lock_path}: {exc}"
+        logger.exception("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert_operator(
+            what="read orchestration lock file before destructive action",
+            where="assemblyzero/workflows/orchestrator/resume.py live_orchestrator_pid",
+            cause=cause,
+            consequence="refusing to assume no live orchestrator is running",
+        )
+        raise RuntimeError(cause) from exc
     return pid if _is_pid_alive(pid) else None

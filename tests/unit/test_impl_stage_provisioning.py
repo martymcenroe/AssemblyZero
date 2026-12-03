@@ -139,6 +139,8 @@ class TestFailureKeepsTheState:
         worktree = tmp_path / "target-19"
 
         def fake(cmd, **kw):
+            if "show-ref" in cmd:
+                return _completed(returncode=1)
             if "worktree" in cmd and "add" in cmd:
                 worktree.mkdir(parents=True, exist_ok=True)
                 (worktree / "pyproject.toml").write_text(

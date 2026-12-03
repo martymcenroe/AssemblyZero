@@ -134,6 +134,11 @@ class TestRidingTheSpecRespectsTheTargetRepoIgnores:
     def _repo_with_ignore(self, tmp_path, ignore_line: str):
         import subprocess
 
+        origin = tmp_path / "origin.git"
+        subprocess.run(
+            ["git", "init", "--bare", "-q", "-b", "main", str(origin)],
+            check=True, capture_output=True,
+        )
         repo = tmp_path / "wt"
         repo.mkdir()
         for args in (["init", "-q", "-b", "main"],
@@ -146,6 +151,14 @@ class TestRidingTheSpecRespectsTheTargetRepoIgnores:
                        capture_output=True)
         subprocess.run(["git", "-C", str(repo), "commit", "-qm", "base"],
                        check=True, capture_output=True)
+        subprocess.run(
+            ["git", "-C", str(repo), "remote", "add", "origin", str(origin)],
+            check=True, capture_output=True,
+        )
+        subprocess.run(
+            ["git", "-C", str(repo), "push", "-qu", "origin", "main"],
+            check=True, capture_output=True,
+        )
         return repo
 
     def _ride(self, tmp_path, worktree, spec_rel):
@@ -173,7 +186,8 @@ class TestRidingTheSpecRespectsTheTargetRepoIgnores:
         result = self._ride(tmp_path, worktree, "docs/lineage/active/7/spec.md")
         out = capsys.readouterr().out
 
-        assert result is False
+        # #4602: honouring a repo's .gitignore succeeds cleanly (True) without failing the stage.
+        assert result is True
         assert "gitignored in this repo" in out
         assert "git add failed" not in out, (
             "a repo honouring its own .gitignore printed a failure line"

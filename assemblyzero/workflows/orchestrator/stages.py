@@ -10,9 +10,8 @@ Each stage function:
 
 from __future__ import annotations
 
-from assemblyzero.utils.git import GitBranchError, current_branch
-from assemblyzero.utils.shell import run_command
 import json
+import logging
 import os
 import re
 import shutil
@@ -20,10 +19,16 @@ import subprocess
 import sys
 import tempfile
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import NamedTuple
 
-from assemblyzero.workflows.provisioning import ProvisioningError, provision_worktree
+from assemblyzero.core import settlement as settlement_mod
+from assemblyzero.core.alert import alert_operator
+from assemblyzero.core.llm_provider import get_provider
+from assemblyzero.core.retry_mode import RESUMED
+from assemblyzero.utils.git import GitBranchError, current_branch
+from assemblyzero.utils.shell import run_command
 from assemblyzero.workflows.orchestrator.artifacts import (
     detect_existing_artifacts,
     validate_artifact,
@@ -34,12 +39,8 @@ from assemblyzero.workflows.orchestrator.state import (
     StageResult,
     update_stage_result,
 )
-from assemblyzero.core.llm_provider import get_provider
-from assemblyzero.core.retry_mode import RESUMED
-from assemblyzero.core import settlement as settlement_mod
+from assemblyzero.workflows.provisioning import ProvisioningError, provision_worktree
 from assemblyzero.workflows.testing.checkpoints import Measurement, read_measurement
-
-import logging
 
 _stages_logger = logging.getLogger(__name__)
 
@@ -74,22 +75,27 @@ def _profile_keys(state: OrchestrationState) -> dict:
 
 
 def fetch_issue_body(target_repo: str, issue_number: int) -> str | None:
-    """The rolling issue's body text, or None when it cannot be read.
+    """The rolling issue's body text (#4602).
 
-    Indirected through a module-level function so a test can drive settlement
-    without `gh` and without a network. None is a real answer -- it reaches
-    `collect_inputs` as an unreadable input and unsettles, which drafts.
+    Logs ERROR, alerts operator, and re-raises when fetching the issue body
+    fails rather than proceeding blind with None.
     """
     try:
         from assemblyzero.workflows.requirements.precheck import fetch_issue
 
         _title, body = fetch_issue(Path(target_repo), issue_number)
         return body
-    except Exception:
-        # fail-open: only in shape -- None unsettles, and unsettled means the
-        # stage DRAFTS, which is the pre-#2609 behaviour and the safe
-        # direction. A settlement check must never be able to brick a roll.
-        return None
+    except Exception as exc:
+        cause = f"Failed to fetch issue #{issue_number} body in {target_repo}: {exc}"
+        _stages_logger.exception("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert_operator(
+            what=f"fetch GitHub issue #{issue_number} body for settlement check",
+            where="assemblyzero/workflows/orchestrator/stages.py fetch_issue_body",
+            cause=cause,
+            consequence="refusing to evaluate stage settlement blind",
+        )
+        raise
 
 
 def current_inputs(
@@ -131,8 +137,10 @@ def settlement_status(
 
     if not settlement_mod.artifact_matches(record, artifact_path):
         return (False, [
-            f"the artifact at {artifact_path} is not the one that settled "
-            f"(recorded {str(record.get('artifact_sha256'))[:12]})"
+            (
+                f"the artifact at {artifact_path} is not the one that settled "
+                f"(recorded {str(record.get('artifact_sha256'))[:12]})"
+            )
         ])
 
     inputs = current_inputs(state, stage, existing_artifacts)
@@ -201,12 +209,10 @@ def should_skip_stage(
 def settle_stage(
     state: OrchestrationState, stage: str, artifact_path: str, verdict: str = ""
 ) -> None:
-    """Record ``stage``'s artifact as settled, having just passed its gate.
+    """Record ``stage``'s artifact as settled, having just passed its gate (#4602).
 
-    Called only on a passed result. Best-effort by design: a settlement that
-    cannot be written costs the next launch a redraw, which is the pre-#2609
-    behaviour, and must never turn a stage that genuinely passed into a
-    failure.
+    Logs ERROR, alerts operator, and raises on failure rather than silently
+    dropping the settlement record.
     """
     if stage not in settlement_mod.SETTLEABLE_STAGES or not artifact_path:
         return
@@ -230,10 +236,16 @@ def settle_stage(
             f"{len(record['inputs'])} input(s) fingerprinted"
         )
     except Exception as exc:
-        # fail-open: a stage that passed its gate stays passed. Losing the
-        # record costs one redraw next launch; failing the stage would discard
-        # work that was already certified.
-        print(f"    [{stage}] settlement not recorded ({exc})")
+        cause = f"[{stage}] settlement record write failed for {artifact_path}: {exc}"
+        _stages_logger.exception("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert_operator(
+            what=f"write settlement record for stage '{stage}'",
+            where="assemblyzero/workflows/orchestrator/stages.py settle_stage",
+            cause=cause,
+            consequence="failing stage rather than silently dropping settlement record",
+        )
+        raise
 
 
 def check_human_gate(
@@ -249,11 +261,8 @@ def check_human_gate(
     gates = config.get("gates", {})
     gate_enabled = gates.get(stage, False)
 
-    if not gate_enabled:
-        return True  # No gate, proceed
-
-    # Gate is enabled — in non-interactive mode, block
-    return False
+    # Gate disabled -> proceed; gate enabled in non-interactive mode -> block
+    return not gate_enabled
 
 
 def _make_stage_result(
@@ -308,33 +317,30 @@ def _declared_fallthroughs(sub_result: dict) -> list[str]:
     return notes
 
 
-def _unresolved_test_failures(sub_result: dict) -> int:
-    """Failing tests the implementation loop ended holding (#2344).
+def _unresolved_test_failures(sub_result: dict) -> int | None:
+    """Failing tests the implementation loop ended holding (#2344, #4602).
 
     Reads the last green-phase measurement the sub-workflow recorded. Returns
-    0 when the run finished clean, when it never measured, or when the state
-    cannot answer -- this must never invent a failure and turn a genuine pass
-    into a spurious halt.
-
-    Two keys, because a clean targeted run is not the same as a clean repo:
-
-    - `previous_green_failures` -- the identity set from the last N5. Preferred
-      over a parsed count because it is what the loop's own stagnation and
-      freeze decisions are made from, so the verdict follows the set the loop
-      actually acted on.
-    - `full_suite_regressions` -- the #842 full-suite gate. Its return sets
-      `previous_green_failures` to `[]` while carrying regression names and an
-      empty error_message, so checking only the first would let a regressed
-      repo through the same cap-and-report-passed hole this closes.
-
-    Both are reset to empty on every genuine success path, so a passing run
-    still reports passed.
+    None (distinct from 0) when neither measurement key is present or readable
+    as a collection so an unmeasured run never reads as clean.
     """
     total = 0
+    measured = False
     for key in ("previous_green_failures", "full_suite_regressions"):
         value = sub_result.get(key)
         if isinstance(value, (list, tuple, set)):
+            measured = True
             total += len(value)
+    if not measured:
+        _stages_logger.error(
+            "Implementation sub_result missing readable green-phase measurement keys "
+            "(previous_green_failures / full_suite_regressions)"
+        )
+        print(
+            "ERROR: Implementation sub_result missing readable green-phase measurement keys",
+            file=sys.stderr,
+        )
+        return None
     return total
 
 
@@ -422,21 +428,26 @@ def _classify_halt_transience(sub_result: dict) -> bool | None:
         return None
     try:
         plan = json.loads(Path(plan_path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        # Halt occurred but plan unreadable. Conservatively non-transient —
-        # the operator's resume hint is still the right recovery path.
+    except (OSError, ValueError) as exc:
+        # Halt occurred but plan unreadable. Log ERROR and stay conservatively
+        # non-transient (#4602).
+        _stages_logger.error(
+            "Failed to read recovery plan %s: %s", plan_path, exc
+        )
+        print(
+            f"ERROR: Failed to read recovery plan {plan_path}: {exc}",
+            file=sys.stderr,
+        )
         return False
     return bool(plan.get("is_transient", False))
 
 
 def _synthesize_brief_summary(title: str, body: str) -> str:
-    """Closes #1530: generate a concise 2-4 sentence summary from an issue
-    title and body using the codebase's ClaudeCLIProvider (haiku model for
-    speed; subscription/OAuth, never API key).
+    """Closes #1530 / #4602: generate a concise 2-4 sentence summary from an issue
+    title and body using the configured triage_summary seat.
 
-    Returns the summary text on success, or an empty string on any failure
-    (timeout, model error, empty response). Callers must treat an empty
-    return as "fall back to raw passthrough."
+    Logs ERROR, alerts operator, and raises RuntimeError on provider failure
+    or empty response instead of silently falling back to raw passthrough.
     """
     system_prompt = (
         "You are a technical writer summarising GitHub issues for an engineering workflow. "
@@ -459,18 +470,31 @@ def _synthesize_brief_summary(title: str, body: str) -> str:
             timeout_seconds=60,
         )
     except Exception as exc:
-        _stages_logger.warning(
-            "brief summary synthesis failed (provider error): %s — falling back to raw passthrough",
-            exc,
+        cause = f"Brief summary synthesis failed (provider error): {exc}"
+        _stages_logger.exception("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert_operator(
+            what="synthesize triage brief summary",
+            where="assemblyzero/workflows/orchestrator/stages.py _synthesize_brief_summary",
+            cause=cause,
+            consequence="failing triage stage rather than falling back to raw passthrough",
         )
-        return ""
+        raise RuntimeError(cause) from exc
 
     if not result.success or not result.response or not result.response.strip():
-        _stages_logger.warning(
-            "brief summary synthesis returned empty/failure (error=%s) — falling back to raw passthrough",
-            result.error_message,
+        cause = (
+            "Brief summary synthesis returned empty/failure "
+            f"(error={result.error_message!r})"
         )
-        return ""
+        _stages_logger.error("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert_operator(
+            what="validate synthesized triage brief summary",
+            where="assemblyzero/workflows/orchestrator/stages.py _synthesize_brief_summary",
+            cause=cause,
+            consequence="failing triage stage rather than falling back to raw passthrough",
+        )
+        raise RuntimeError(cause)
 
     return result.response.strip()
 
@@ -504,6 +528,7 @@ def _fetch_issue_body_to_temp_brief(
     try:
         result = subprocess.run(
             ["gh", "issue", "view", str(issue_number), "--json", "title,body"],
+            check=False,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -528,24 +553,23 @@ def _fetch_issue_body_to_temp_brief(
     if not issue_body.strip():
         return ("", f"issue #{issue_number} body is empty — no content to synthesize a brief from")
 
-    # Closes #1530: prepend a concise auto-generated summary so the brief
-    # starts with substance rather than raw issue text.  If synthesis fails
-    # (timeout, model error, empty response) we fall back silently to the
-    # original title+body passthrough — orchestration must never halt here.
     summary = _synthesize_brief_summary(issue_title, issue_body)
-    if summary:
-        brief_content = (
-            f"# {issue_title}\n\n"
-            f"## Summary\n{summary}\n\n"
-            f"## Issue detail\n{issue_body}\n"
+    if not summary or not summary.strip():
+        cause = f"brief summary synthesis returned empty summary for issue #{issue_number}"
+        _stages_logger.error("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert_operator(
+            what=f"build triage brief for issue #{issue_number}",
+            where="assemblyzero/workflows/orchestrator/stages.py _fetch_issue_body_to_temp_brief",
+            cause=cause,
+            consequence="failing triage stage rather than using raw passthrough",
         )
-    else:
-        # Fallback: raw passthrough (preserves pre-#1530 behaviour)
-        _stages_logger.info(
-            "issue #%s brief synthesis: using raw passthrough (summary generation failed or returned empty)",
-            issue_number,
-        )
-        brief_content = f"# {issue_title}\n\n{issue_body}\n"
+        return ("", cause)
+    brief_content = (
+        f"# {issue_title}\n\n"
+        f"## Summary\n{summary}\n\n"
+        f"## Issue detail\n{issue_body}\n"
+    )
 
     fd, temp_path = tempfile.mkstemp(
         prefix=f"orchestrator-issue-{issue_number}-",
@@ -589,6 +613,28 @@ def run_triage_stage(state: OrchestrationState) -> OrchestrationState:
     brief_file, brief_err = _fetch_issue_body_to_temp_brief(
         issue_number, state.get("target_repo", ""),
     )
+    canonical_brief = (
+        Path(state.get("target_repo", "."))
+        / "docs" / "lineage" / str(issue_number) / "issue-brief.md"
+    )
+    artifact_path = brief_file
+    if not brief_err:
+        try:
+            canonical_brief.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(brief_file, canonical_brief)
+            artifact_path = str(canonical_brief)
+        except OSError as exc:
+            cause = f"could not persist brief to {canonical_brief}: {exc}"
+            _stages_logger.exception("Triage: %s", cause)
+            print(f"ERROR: Triage: {cause}", file=sys.stderr)
+            alert_operator(
+                what=f"persist triage brief to {canonical_brief}",
+                where="assemblyzero/workflows/orchestrator/stages.py run_triage_stage",
+                cause=cause,
+                consequence="failing triage stage rather than passing with temp brief only",
+            )
+            brief_err = cause
+
     if brief_err:
         result = _make_stage_result(
             status="failed",
@@ -602,32 +648,6 @@ def run_triage_stage(state: OrchestrationState) -> OrchestrationState:
             attempts=0,
         )
         return update_stage_result(state, stage, result)
-
-    # Closes #1770: `orchestrate --issue N` means the issue ALREADY EXISTS,
-    # so triage's product — a brief distilled from the issue — is exactly
-    # what the synthesizer above just produced (#1508 fetch + #1530
-    # summary). The previous code invoked the issue-AUTHORING workflow
-    # here, which (a) filed a duplicate GitHub issue per attempt via its
-    # finalize (`gh issue create`, no existing-issue guard) and (b) then
-    # failed on `sub_result['issue_brief_path']`, a key no code path sets —
-    # triage could never pass without a pre-existing skip artifact.
-    # Persist the synthesized brief to the canonical skip-artifact location
-    # so resume/re-runs skip via detect_existing_artifacts, and pass.
-    canonical_brief = (
-        Path(state.get("target_repo", "."))
-        / "docs" / "lineage" / str(issue_number) / "issue-brief.md"
-    )
-    artifact_path = brief_file
-    try:
-        canonical_brief.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(brief_file, canonical_brief)
-        artifact_path = str(canonical_brief)
-    except OSError as exc:
-        # Non-fatal: the temp brief still serves this run; only the
-        # skip-on-rerun convenience is lost.
-        _stages_logger.warning(
-            "Triage: could not persist brief to %s: %s", canonical_brief, exc
-        )
 
     result = _make_stage_result(
         status="passed",
@@ -757,15 +777,9 @@ def run_lld_stage(state: OrchestrationState) -> OrchestrationState:
                 transient=False,
             )
         elif lld_path and Path(lld_path).is_file():
-            # #1440 (extended): When the human verdict gate is bypassed
-            # (config_gates_verdict=False), the reviewer's verdict becomes
-            # ADVISORY — not authoritative. A finalized LLD on disk means the
-            # sub-workflow's finalize step ran to completion; that's stage
-            # success. Without this guard, the orchestrator considers every
-            # bypassed-gate run BLOCKED whenever the reviewer says REVISE,
-            # which is the dominant outcome when reviewer-context-bleed
-            # (#1441) makes the reviewer wrong.
-            if review_verdict.upper() == "APPROVED" or not gate_enabled:
+            # #4602: any non-APPROVED verdict fails the LLD stage even when
+            # the manual gate is off.
+            if review_verdict.upper() == "APPROVED":
                 result = _make_stage_result(
                     status="passed",
                     artifact_path=lld_path,
@@ -776,12 +790,25 @@ def run_lld_stage(state: OrchestrationState) -> OrchestrationState:
                 # launch reuses this ruling instead of re-deriving it.
                 settle_stage(state, stage, lld_path, review_verdict)
             else:
+                verdict_msg = (
+                    f"LLD review verdict: {review_verdict or 'NONE'}. "
+                    "Manual intervention needed."
+                )
+                _stages_logger.error("%s", verdict_msg)
+                print(f"ERROR: {verdict_msg}", file=sys.stderr)
+                alert_operator(
+                    what=f"verify LLD review verdict for issue #{issue_number}",
+                    where="assemblyzero/workflows/orchestrator/stages.py run_lld_stage",
+                    cause=verdict_msg,
+                    consequence="failing LLD stage on non-APPROVED verdict",
+                )
                 result = _make_stage_result(
-                    status="blocked",
+                    status="blocked" if gate_enabled else "failed",
                     artifact_path=lld_path,
-                    error_message=f"LLD review verdict: {review_verdict}. Manual intervention needed.",
+                    error_message=verdict_msg,
                     duration_seconds=time.monotonic() - start_time,
                     attempts=1,
+                    transient=False,
                 )
         else:
             # #3750: never an empty reason. The sub-workflow carries
@@ -800,9 +827,18 @@ def run_lld_stage(state: OrchestrationState) -> OrchestrationState:
                 transient=_classify_halt_transience(sub_result),
             )
     except Exception as exc:
+        cause = f"LLD stage error: {exc}"
+        _stages_logger.exception("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert_operator(
+            what=f"run LLD stage for issue #{issue_number}",
+            where="assemblyzero/workflows/orchestrator/stages.py run_lld_stage",
+            cause=cause,
+            consequence="LLD stage failed; routing to terminal halt",
+        )
         result = _make_stage_result(
             status="failed",
-            error_message=f"LLD stage error: {exc}",
+            error_message=cause,
             duration_seconds=time.monotonic() - start_time,
             attempts=1,
         )
@@ -815,96 +851,168 @@ def _ride_spec_on_lld_pr(
     target_repo: str,
     issue_number: int,
 ) -> bool:
-    """Closes #1625. Mirror the implementation spec into the existing ``{N}-lld``
-    worktree and commit + push it, so the spec rides the LLD PR (which merges per
-    ADR 0221) and lands on target main instead of being orphaned on the working
-    tree.
+    """Closes #1625 / #4602. Mirror the implementation spec into the existing
+    ``{N}-lld`` worktree and commit + push it, so the spec rides the LLD PR.
 
-    Best-effort: never raises. If the ``{N}-lld`` worktree is absent (e.g. the
-    LLD stage was skipped because a pre-existing LLD was found, so there is no LLD
-    PR to ride), the spec is left on the working tree and a note is logged — the
-    terminal cleanup only deletes the working-tree copy after the LLD PR merges,
-    so an un-ridden spec stays put rather than being lost.
-
-    Returns True iff the spec was committed to the LLD worktree.
+    Logs ERROR, alerts operator, and raises RuntimeError on any failure
+    (missing LLD worktree, path outside repo, git check-ignore error, git add,
+    git commit, git push, or copy OSError). Returns True when landed or when
+    the target repo explicitly gitignores the path (#2301).
     """
     if not target_repo or not spec_path:
-        return False
+        cause = (
+            f"Cannot ride implementation spec on LLD PR for #{issue_number}: "
+            f"target_repo={target_repo!r}, spec_path={spec_path!r}"
+        )
+        _stages_logger.error("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert_operator(
+            what=f"ride implementation spec onto LLD PR for issue #{issue_number}",
+            where="assemblyzero/workflows/orchestrator/stages.py _ride_spec_on_lld_pr",
+            cause=cause,
+            consequence="failing spec stage because spec cannot be landed on LLD PR",
+        )
+        raise RuntimeError(cause)
+
     from assemblyzero.workflows.requirements.git_operations import (
         lld_worktree_path_for,
     )
 
     worktree = lld_worktree_path_for(target_repo, issue_number)
     if not worktree.is_dir():
-        print(
-            f"    [spec] no LLD worktree at {worktree} — spec stays on the working "
-            f"tree (no LLD PR to ride); terminal cleanup will not delete it"
+        cause = (
+            f"No LLD worktree at {worktree} for issue #{issue_number}; "
+            "cannot land implementation spec on the LLD PR"
         )
-        return False
+        _stages_logger.error("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert_operator(
+            what=f"locate LLD worktree to ride spec for issue #{issue_number}",
+            where="assemblyzero/workflows/orchestrator/stages.py _ride_spec_on_lld_pr",
+            cause=cause,
+            consequence="failing spec stage because spec cannot be landed",
+        )
+        raise RuntimeError(cause)
 
     src = Path(spec_path)
     try:
         rel = src.relative_to(Path(target_repo))
-    except ValueError:
-        return False
+    except ValueError as exc:
+        cause = (
+            f"Implementation spec path {src} is not under target repo {target_repo}"
+        )
+        _stages_logger.error("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert_operator(
+            what=f"resolve relative spec path for issue #{issue_number}",
+            where="assemblyzero/workflows/orchestrator/stages.py _ride_spec_on_lld_pr",
+            cause=cause,
+            consequence="failing spec stage because spec path is outside target repo",
+        )
+        raise RuntimeError(cause) from exc
 
     # #2301: ask the TARGET repo whether it wants this path tracked before
-    # trying to add it. boostgauge gitignores docs/lineage, so every roll
-    # printed "git add failed (non-fatal)" — a failure line for a repo doing
-    # exactly what it configured. Whether lineage is tracked differs by repo,
-    # and the repo's own ignore rules are the authority; log noise is what
-    # buries real failures.
+    # trying to add it. Only exit 0 (ignored) and exit 1 (not ignored) are
+    # valid answers; any other exit code (e.g. 128) fails loudly (#4602).
     ignored = run_command(
         ["git", "check-ignore", "-q", str(rel)], cwd=str(worktree),
         capture_output=True, text=True,
     )
+    if ignored.returncode not in (0, 1):
+        stderr = (ignored.stderr or "").strip()
+        cause = (
+            f"git check-ignore failed for {rel.as_posix()} in {worktree} "
+            f"(rc={ignored.returncode}): {stderr or 'no stderr'}"
+        )
+        _stages_logger.error("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert_operator(
+            what=f"check git ignore rules for spec {rel.as_posix()}",
+            where="assemblyzero/workflows/orchestrator/stages.py _ride_spec_on_lld_pr",
+            cause=cause,
+            consequence="failing spec stage on git check-ignore error",
+        )
+        raise RuntimeError(cause)
     if ignored.returncode == 0:
         print(
             f"    [spec] {rel.as_posix()} is gitignored in this repo — not "
             f"riding it on the LLD PR. The spec stays on the working tree."
         )
-        return False
+        return True
 
     try:
         dst = worktree / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dst)
-
-        add = run_command(
-            ["git", "add", str(rel)], cwd=str(worktree),
-            capture_output=True, text=True,
+    except OSError as exc:
+        cause = f"Failed to copy implementation spec {src} into LLD worktree {worktree}: {exc}"
+        _stages_logger.exception("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert_operator(
+            what=f"copy implementation spec into LLD worktree for issue #{issue_number}",
+            where="assemblyzero/workflows/orchestrator/stages.py _ride_spec_on_lld_pr",
+            cause=cause,
+            consequence="failing spec stage because spec copy failed",
         )
-        if add.returncode != 0:
-            print(f"    [spec] git add failed (non-fatal): {add.stderr.strip()}")
-            return False
+        raise RuntimeError(cause) from exc
 
-        msg = (
-            f"docs: add implementation spec for issue #{issue_number}\n\n"
-            f"Ref #{issue_number}"
+    add = run_command(
+        ["git", "add", str(rel)], cwd=str(worktree),
+        capture_output=True, text=True,
+    )
+    if add.returncode != 0:
+        stderr = (add.stderr or "").strip()
+        cause = f"git add {rel} in LLD worktree {worktree} failed (rc={add.returncode}): {stderr or 'no stderr'}"
+        _stages_logger.error("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert_operator(
+            what=f"git add implementation spec for issue #{issue_number}",
+            where="assemblyzero/workflows/orchestrator/stages.py _ride_spec_on_lld_pr",
+            cause=cause,
+            consequence="failing spec stage because git add failed",
         )
-        commit = run_command(
-            ["git", "commit", "-m", msg], cwd=str(worktree),
-            capture_output=True, text=True,
-        )
-        if commit.returncode != 0:
-            detail = (commit.stderr or commit.stdout).strip()
-            print(f"    [spec] git commit failed/no-op (non-fatal): {detail}")
-            return False
+        raise RuntimeError(cause)
 
-        push = run_command(
-            ["git", "push"], cwd=str(worktree),
-            capture_output=True, text=True,
+    msg = (
+        f"docs: add implementation spec for issue #{issue_number}\n\n"
+        f"Ref #{issue_number}"
+    )
+    commit = run_command(
+        ["git", "commit", "-m", msg], cwd=str(worktree),
+        capture_output=True, text=True,
+    )
+    if commit.returncode != 0:
+        detail = (commit.stderr or commit.stdout or "").strip()
+        cause = f"git commit of spec in LLD worktree {worktree} failed (rc={commit.returncode}): {detail or 'no output'}"
+        _stages_logger.error("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert_operator(
+            what=f"git commit implementation spec for issue #{issue_number}",
+            where="assemblyzero/workflows/orchestrator/stages.py _ride_spec_on_lld_pr",
+            cause=cause,
+            consequence="failing spec stage because git commit failed",
         )
-        if push.returncode != 0:
-            # Committed locally; the open LLD PR updates on the next push.
-            print(f"    [spec] commit OK, push failed (non-fatal): {push.stderr.strip()}")
-            return True
+        raise RuntimeError(cause)
 
-        print(f"    [spec] implementation spec committed to the LLD PR (issue #{issue_number})")
-        return True
-    except OSError as e:
-        print(f"    [spec] spec mirror failed (non-fatal): {e}")
-        return False
+    push = run_command(
+        ["git", "push"], cwd=str(worktree),
+        capture_output=True, text=True,
+    )
+    if push.returncode != 0:
+        stderr = (push.stderr or "").strip()
+        cause = f"git push of spec in LLD worktree {worktree} failed (rc={push.returncode}): {stderr or 'no stderr'}"
+        _stages_logger.error("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert_operator(
+            what=f"git push implementation spec to LLD PR for issue #{issue_number}",
+            where="assemblyzero/workflows/orchestrator/stages.py _ride_spec_on_lld_pr",
+            cause=cause,
+            consequence="failing spec stage because spec push failed",
+        )
+        raise RuntimeError(cause)
+
+    print(f"    [spec] implementation spec committed to the LLD PR (issue #{issue_number})")
+    return True
 
 
 def _record_spec_convergence_failure(
@@ -914,22 +1022,9 @@ def _record_spec_convergence_failure(
     elapsed: float,
     stage_cfg: dict,
 ) -> None:
-    """One telemetry record when the spec stage burns its budget on REVISE.
+    """One telemetry record when the spec stage burns its budget on REVISE (#2198, #4602).
 
-    Closes #2198. Standard 0025's loop can only fix what it can rank, and it
-    ranked nothing from spec land: on boostgauge the failure table held 24
-    fingerprints and every one was `lld:*`, while the spec stage's most
-    expensive failure mode -- 685 seconds of drafting and three review rounds
-    all objecting to the same thing -- left no record at all.
-
-    A REVISE verdict that survives to the end of the sub-workflow IS the
-    convergence failure: a REVISE with budget left routes back to the drafter
-    and never terminates the run.
-
-    Recorded here rather than in the reviewer node because this is where the
-    stage's wall clock exists, which is the cost the ranking needs. Never
-    raises -- telemetry that can break the thing it measures is worse than no
-    telemetry (the module's own rule).
+    Logs ERROR, alerts operator, and raises on telemetry write failure.
     """
     if sub_result.get("review_verdict") != "REVISE":
         return
@@ -959,8 +1054,17 @@ def _record_spec_convergence_failure(
             run_id=run_id,
             duration_seconds=round(elapsed, 1),
         )
-    except Exception as exc:  # noqa: BLE001 - telemetry never breaks a stage
-        _stages_logger.warning("Spec convergence telemetry skipped: %s", exc)
+    except Exception as exc:
+        cause = f"Spec convergence telemetry failed for issue #{issue_number}: {exc}"
+        _stages_logger.exception("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert_operator(
+            what=f"record spec convergence telemetry for issue #{issue_number}",
+            where="assemblyzero/workflows/orchestrator/stages.py _record_spec_convergence_failure",
+            cause=cause,
+            consequence="raising rather than losing spec convergence telemetry",
+        )
+        raise
 
 
 def run_visual_stage(state: OrchestrationState) -> OrchestrationState:
@@ -988,17 +1092,17 @@ def run_visual_stage(state: OrchestrationState) -> OrchestrationState:
     try:
         gate_config = load_gate_config(target_repo)
     except (ValueError, json.JSONDecodeError) as exc:
-        # fail-open: in shape only -- the handler substitutes a FAILED,
-        # non-transient stage result naming the broken declaration, which is
-        # this pipeline's halt idiom (a raise would crash the graph instead
-        # of halting it). A repo that declared a gate and then broke the
-        # declaration must not silently roll ungated (#2518; #2475).
+        # Broken declaration fails the stage (non-transient) and routes to
+        # terminal HALT (#2518; #4602).
+        cause = (
+            f"visual-gate declaration unreadable "
+            f"(docs/design/visual-gate.json): {exc}"
+        )
+        _stages_logger.error("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
         result = _make_stage_result(
             status="failed",
-            error_message=(
-                f"visual-gate declaration unreadable "
-                f"(docs/design/visual-gate.json): {exc}"
-            ),
+            error_message=cause,
             duration_seconds=time.monotonic() - start_time,
             attempts=1,
             transient=False,
@@ -1064,7 +1168,9 @@ def run_spec_stage(state: OrchestrationState) -> OrchestrationState:
         return update_stage_result(state, stage, result)
 
     try:
-        from assemblyzero.workflows.implementation_spec.graph import create_implementation_spec_graph as create_spec_graph
+        from assemblyzero.workflows.implementation_spec.graph import (
+            create_implementation_spec_graph as create_spec_graph,
+        )
         from assemblyzero.workflows.requirements.audit import make_run_id
 
         lld_path = state.get("lld_path", "")
@@ -1121,12 +1227,30 @@ def run_spec_stage(state: OrchestrationState) -> OrchestrationState:
                     except FileExistsError:
                         continue
             except OSError as exc:
-                _stages_logger.warning(
-                    "Spec stage: could not create lineage dir under %s: %s. "
-                    "The stage will run, but its drafts and verdicts will not "
-                    "be persisted (#2250).",
-                    spec_lineage, exc,
+                cause = f"Spec stage: could not create lineage dir under {spec_lineage}: {exc}"
+                _stages_logger.exception("%s", cause)
+                print(f"ERROR: {cause}", file=sys.stderr)
+                alert_operator(
+                    what=f"create spec lineage directory under {spec_lineage}",
+                    where="assemblyzero/workflows/orchestrator/stages.py run_spec_stage",
+                    cause=cause,
+                    consequence="failing spec stage rather than running without audit_dir",
                 )
+                raise RuntimeError(cause) from exc
+            if not audit_dir_str:
+                cause = (
+                    f"Spec stage: all 100 candidate lineage directory names for "
+                    f"run_id={run_id} already exist under {spec_lineage}"
+                )
+                _stages_logger.error("%s", cause)
+                print(f"ERROR: {cause}", file=sys.stderr)
+                alert_operator(
+                    what=f"claim unique spec lineage directory under {spec_lineage}",
+                    where="assemblyzero/workflows/orchestrator/stages.py run_spec_stage",
+                    cause=cause,
+                    consequence="failing spec stage rather than running without audit_dir",
+                )
+                raise RuntimeError(cause)
 
         # create_implementation_spec_graph already returns CompiledStateGraph
         # (see implementation_spec/graph.py:273 + line 370 `return graph.compile()`).
@@ -1162,6 +1286,8 @@ def run_spec_stage(state: OrchestrationState) -> OrchestrationState:
         if state.get("resumed_from") == "spec" and audit_dir_str:
             from assemblyzero.workflows.implementation_spec.lineage_seed import (
                 describe as describe_seed,
+            )
+            from assemblyzero.workflows.implementation_spec.lineage_seed import (
                 seed_from_lineage,
             )
 
@@ -1171,10 +1297,20 @@ def run_spec_stage(state: OrchestrationState) -> OrchestrationState:
             if seed:
                 print(describe_seed(seed))
             else:
-                print(
-                    "    [spec] resume found no prior draft-and-verdict pair "
-                    "in lineage; drawing fresh."
+                lineage_root = Path(audit_dir_str).parent
+                cause = (
+                    f"Spec resume found no prior draft-and-verdict pair in "
+                    f"lineage directory {lineage_root}"
                 )
+                _stages_logger.error("%s", cause)
+                print(f"ERROR: {cause}", file=sys.stderr)
+                alert_operator(
+                    what=f"seed resumed spec stage for issue #{issue_number}",
+                    where="assemblyzero/workflows/orchestrator/stages.py run_spec_stage",
+                    cause=cause,
+                    consequence="failing resumed spec stage rather than drawing fresh",
+                )
+                raise RuntimeError(cause)
 
         # #2516: the payload seeds the paid draft, the final verdict's items
         # (so the first regeneration starts from the reviewer's last word),
@@ -1239,11 +1375,25 @@ def run_spec_stage(state: OrchestrationState) -> OrchestrationState:
                     f"and not pushed to the LLD PR."
                 )
             else:
-                _ride_spec_on_lld_pr(
+                ridden = _ride_spec_on_lld_pr(
                     spec_path=spec_path,
                     target_repo=state.get("target_repo", ""),
                     issue_number=issue_number,
                 )
+                if not ridden:
+                    cause = (
+                        f"Implementation spec {spec_path} did not land on the LLD PR "
+                        f"for issue #{issue_number}"
+                    )
+                    _stages_logger.error("%s", cause)
+                    print(f"ERROR: {cause}", file=sys.stderr)
+                    alert_operator(
+                        what=f"confirm implementation spec landed on LLD PR for issue #{issue_number}",
+                        where="assemblyzero/workflows/orchestrator/stages.py run_spec_stage",
+                        cause=cause,
+                        consequence="failing spec stage because spec did not land",
+                    )
+                    raise RuntimeError(cause)
             result = _make_stage_result(
                 status="passed",
                 artifact_path=spec_path,
@@ -1274,9 +1424,18 @@ def run_spec_stage(state: OrchestrationState) -> OrchestrationState:
                 transient=_classify_halt_transience(sub_result),
             )
     except Exception as exc:
+        cause = f"Spec stage error: {exc}"
+        _stages_logger.exception("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert_operator(
+            what=f"run spec stage for issue #{issue_number}",
+            where="assemblyzero/workflows/orchestrator/stages.py run_spec_stage",
+            cause=cause,
+            consequence="spec stage failed; routing to terminal halt",
+        )
         result = _make_stage_result(
             status="failed",
-            error_message=f"Spec stage error: {exc}",
+            error_message=cause,
             duration_seconds=time.monotonic() - start_time,
             attempts=1,
         )
@@ -1377,11 +1536,20 @@ def _classify_leftover_branch(
             [*cmd, *args], check=False, capture_output=True, text=True,
         )
 
-    absent = _git(
+    show_ref = _git(
         "show-ref", "--verify", "--quiet", f"refs/heads/{branch_name}",
-    ).returncode != 0
-    if absent:
+    )
+    if show_ref.returncode == 1:
         return _LeftoverBranch(True, False, False, None)
+    if show_ref.returncode != 0:
+        stderr = (show_ref.stderr or "").strip()
+        cause = (
+            f"git show-ref failed for refs/heads/{branch_name} in {target_repo or '.'} "
+            f"(rc={show_ref.returncode}): {stderr or 'no stderr'}"
+        )
+        _stages_logger.error("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        raise RuntimeError(cause)
 
     if not base_branch:
         # Nothing to compare against: cannot prove it is safe to adopt, and
@@ -1392,11 +1560,24 @@ def _classify_leftover_branch(
         "rev-list", "--count", f"{base_branch}..{branch_name}",
     )
     if counted.returncode != 0:
-        return _LeftoverBranch(False, False, False, None)
+        stderr = (counted.stderr or "").strip()
+        cause = (
+            f"git rev-list --count {base_branch}..{branch_name} failed in "
+            f"{target_repo or '.'} (rc={counted.returncode}): {stderr or 'no stderr'}"
+        )
+        _stages_logger.error("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        raise RuntimeError(cause)
     try:
         unique = int(counted.stdout.strip())
-    except ValueError:
-        return _LeftoverBranch(False, False, False, None)
+    except ValueError as exc:
+        cause = (
+            f"git rev-list --count {base_branch}..{branch_name} returned "
+            f"unparseable output: {counted.stdout!r}"
+        )
+        _stages_logger.exception("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        raise ValueError(cause) from exc
 
     return _LeftoverBranch(
         absent=False,
@@ -1458,7 +1639,14 @@ def _recoverable_attempt_branch(
         f"graveyard/issue-{issue_number}-*",
     )
     if listed.returncode != 0:
-        return None
+        stderr = (listed.stderr or "").strip()
+        cause = (
+            f"git branch --list graveyard/issue-{issue_number}-* failed in "
+            f"{target_repo or '.'} (rc={listed.returncode}): {stderr or 'no stderr'}"
+        )
+        _stages_logger.error("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        raise RuntimeError(cause)
 
     candidates: list[tuple[str, str]] = []
     for line in listed.stdout.splitlines():
@@ -1471,25 +1659,38 @@ def _recoverable_attempt_branch(
 
     # Newest disposal first: the stamp is UTC and fixed-width, so it sorts.
     for _stamp, branch in sorted(candidates, reverse=True):
-        if _git(
-            "merge-base", "--is-ancestor", base_branch, branch,
-        ).returncode != 0:
+        anc = _git("merge-base", "--is-ancestor", base_branch, branch)
+        if anc.returncode == 1:
             continue
+        if anc.returncode != 0:
+            stderr = (anc.stderr or "").strip()
+            cause = (
+                f"git merge-base --is-ancestor {base_branch} {branch} failed "
+                f"(rc={anc.returncode}): {stderr or 'no stderr'}"
+            )
+            _stages_logger.error("%s", cause)
+            print(f"ERROR: {cause}", file=sys.stderr)
+            raise RuntimeError(cause)
         counted = _git("rev-list", "--count", f"{base_branch}..{branch}")
         if counted.returncode != 0:
-            continue
+            stderr = (counted.stderr or "").strip()
+            cause = (
+                f"git rev-list --count {base_branch}..{branch} failed "
+                f"(rc={counted.returncode}): {stderr or 'no stderr'}"
+            )
+            _stages_logger.error("%s", cause)
+            print(f"ERROR: {cause}", file=sys.stderr)
+            raise RuntimeError(cause)
         try:
             unique = int(counted.stdout.strip())
-        except ValueError:
-            # fail-open: an unmeasurable candidate is skipped, and a run out
-            # of candidates starts the implementation from the base -- which
-            # is exactly what every resume did before #2845. The failure
-            # direction that matters here is the opposite one: resurrecting a
-            # grave whose ancestry could not be established would build on a
-            # tree the campaign has moved off, silently. Declining is visible
-            # in the log ("No preserved attempt ... is resumable") and costs
-            # only the rebuild that was the status quo.
-            continue
+        except ValueError as exc:
+            cause = (
+                f"git rev-list --count {base_branch}..{branch} returned "
+                f"unparseable output: {counted.stdout!r}"
+            )
+            _stages_logger.exception("%s", cause)
+            print(f"ERROR: {cause}", file=sys.stderr)
+            raise ValueError(cause) from exc
         if unique > 0:
             return branch, unique
     return None
@@ -1551,7 +1752,14 @@ def _best_measured_attempt(
         f"graveyard/issue-{issue_number}-*",
     )
     if listed.returncode != 0:
-        return None
+        stderr = (listed.stderr or "").strip()
+        cause = (
+            f"git branch --list graveyard/issue-{issue_number}-* failed in "
+            f"{target_repo or '.'} (rc={listed.returncode}): {stderr or 'no stderr'}"
+        )
+        _stages_logger.error("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        raise RuntimeError(cause)
     candidates: list[tuple[str, str]] = []
     for line in listed.stdout.splitlines():
         branch = line.strip()
@@ -1562,11 +1770,28 @@ def _best_measured_attempt(
     best: _MeasuredAttempt | None = None
     newest_seen = False
     for _stamp, branch in sorted(candidates, reverse=True):
-        if _git("merge-base", "--is-ancestor", base_branch, branch).returncode != 0:
+        anc = _git("merge-base", "--is-ancestor", base_branch, branch)
+        if anc.returncode == 1:
             continue
+        if anc.returncode != 0:
+            stderr = (anc.stderr or "").strip()
+            cause = (
+                f"git merge-base --is-ancestor {base_branch} {branch} failed "
+                f"(rc={anc.returncode}): {stderr or 'no stderr'}"
+            )
+            _stages_logger.error("%s", cause)
+            print(f"ERROR: {cause}", file=sys.stderr)
+            raise RuntimeError(cause)
         chain = _git("rev-list", f"{base_branch}..{branch}")
         if chain.returncode != 0:
-            continue
+            stderr = (chain.stderr or "").strip()
+            cause = (
+                f"git rev-list {base_branch}..{branch} failed "
+                f"(rc={chain.returncode}): {stderr or 'no stderr'}"
+            )
+            _stages_logger.error("%s", cause)
+            print(f"ERROR: {cause}", file=sys.stderr)
+            raise RuntimeError(cause)
         shas = [s.strip() for s in chain.stdout.splitlines() if s.strip()]
         if not shas:
             continue
@@ -1585,10 +1810,10 @@ def _best_measured_attempt(
                 measurement=measurement, is_tip=index == 0,
                 is_newest=is_newest_grave and index == 0,
             )
-            if best is None or found.measurement.score > best.measurement.score:
-                best = found
-            elif (
-                found.commit == best.commit and found.is_tip and not best.is_tip
+            if (
+                best is None
+                or found.measurement.score > best.measurement.score
+                or (found.commit == best.commit and found.is_tip and not best.is_tip)
             ):
                 best = found
     return best
@@ -1678,32 +1903,24 @@ def run_impl_stage(state: OrchestrationState) -> OrchestrationState:
                 commit_ish = f"origin/{base_branch}"
                 print(f"    Base fetched: origin/{base_branch}")
             if not base_branch:
-                # current_branch raises GitBranchError on detached HEAD by
-                # design (it must not silently fall back to main), and OSError
-                # when the path is not a directory git can run in. Resolving the
-                # base is an improvement here, not a new failure mode, so a repo
-                # it cannot answer for keeps the previous ambient-HEAD behaviour
-                # rather than failing the stage.
                 try:
                     base_branch = current_branch(target_repo or ".")
                 except (GitBranchError, OSError) as err:
-                    print(f"    [WARN] base branch unresolved: {err}")
-            if base_branch:
-                add_cmd.append(commit_ish or base_branch)
-                print(f"    Worktree base: {commit_ish or base_branch}")
-            else:
-                print(
-                    "    [WARN] could not resolve a base branch; worktree "
-                    "will be carved from the target repo's current HEAD"
+                    cause = f"Base branch unresolved for {target_repo or '.'}: {err}"
+                    _stages_logger.error("%s", cause)
+                    print(f"ERROR: {cause}", file=sys.stderr)
+                    raise RuntimeError(cause) from err
+            if not base_branch:
+                cause = (
+                    f"Could not resolve a base branch for {target_repo or '.'}; "
+                    "refusing to carve implementation worktree from unknown HEAD"
                 )
+                _stages_logger.error("%s", cause)
+                print(f"ERROR: {cause}", file=sys.stderr)
+                raise RuntimeError(cause)
+            add_cmd.append(commit_ish or base_branch)
+            print(f"    Worktree base: {commit_ish or base_branch}")
 
-            # #2845: a RESUME into the implementation stage starts from the
-            # best state the halted attempt reached, not from the base. That
-            # state is on the graveyard branch RESTORE preserved; without
-            # this, the resume rebuilds from zero and repays the whole stage.
-            # Only on a resume -- a fresh draw (`--fresh`, or any first run)
-            # must start from the base, which is what `resumed_from` being
-            # empty means (#2383 makes that field explicit on both paths).
             if state.get("resumed_from") == "impl":
                 # #2867: the best MEASURED checkpoint first; the newest grave
                 # (#2845) only when no grave carries a measurement.
@@ -1736,30 +1953,20 @@ def run_impl_stage(state: OrchestrationState) -> OrchestrationState:
                         f"beyond {base_branch})"
                     )
                 if start_from:
-                    # Replaces the base as the worktree's commit-ish. `-b
-                    # issue-{N}` still creates the branch, so everything
-                    # downstream -- checkpoints, the pr stage's head, the
-                    # #2310 disposal -- is unchanged. The base was appended
-                    # just above and is the last argument; it is matched
-                    # rather than indexed, so a future edit to the argument
-                    # order cannot silently retarget the worktree.
-                    if add_cmd and add_cmd[-1] == base_branch:
+                    if add_cmd and add_cmd[-1] in (base_branch, commit_ish):
                         add_cmd[-1] = start_from
                     else:
                         add_cmd.append(start_from)
                 else:
-                    print(
-                        f"    No preserved attempt for #{issue_number} is "
-                        f"resumable from '{base_branch}'; starting the "
-                        f"implementation from the base"
+                    cause = (
+                        f"No preserved attempt for #{issue_number} is resumable "
+                        f"from '{base_branch}' in {target_repo or '.'} "
+                        "(checked graveyard/issue-* branches)"
                     )
+                    _stages_logger.error("%s", cause)
+                    print(f"ERROR: {cause}", file=sys.stderr)
+                    raise RuntimeError(cause)
 
-            # #2310: a previous failed roll can leave `issue-{N}` standing.
-            # `worktree add -b` then dies with a bare `fatal: a branch named
-            # 'issue-7' already exists` (exit 255), which killed a roll whose
-            # spec stage had just passed for the first time in campaign
-            # history. Decide from what the leftover actually holds, before
-            # git gets the chance to fail uninformatively.
             leftover = _classify_leftover_branch(
                 target_repo, branch_name, base_branch,
             )
@@ -1772,31 +1979,19 @@ def run_impl_stage(state: OrchestrationState) -> OrchestrationState:
                     f"keeps every commit and frees the name), then relaunch."
                 )
             if leftover.reusable:
-                # Pointer-identical to the base: nothing to lose by adopting
-                # it, and adopting is what keeps the relaunch alive. Rebuild
-                # the command in the `worktree add <path> <existing-branch>`
-                # form -- `-b` would try to create it again and fail.
+                if recovered_branch:
+                    cause = (
+                        f"Cannot resume preserved attempt {recovered_branch}: "
+                        f"leftover branch '{branch_name}' is blocking worktree "
+                        "creation. Preserve or free that branch before resuming."
+                    )
+                    _stages_logger.error("%s", cause)
+                    print(f"ERROR: {cause}", file=sys.stderr)
+                    raise RuntimeError(cause)
                 print(
                     f"    Reusing leftover branch '{branch_name}' "
                     f"(pointer-identical to {base_branch or 'the base'})"
                 )
-                if recovered_branch:
-                    # #2845: adopting the leftover means the worktree starts
-                    # at the base after all, so the preserved attempt is not
-                    # in play. Said out loud rather than dropped in silence:
-                    # the run is about to implement from zero and the log
-                    # must be the reason it can be told from a recovery.
-                    # Disposal (#2310) safe-deletes a zero-unique
-                    # `issue-{N}`, so reaching here at all means a previous
-                    # RESTORE did not finish.
-                    print(
-                        f"    [WARN] preserved attempt {recovered_branch} "
-                        f"NOT used: '{branch_name}' is still standing from "
-                        f"an earlier roll, and adopting it starts from the "
-                        f"base. Preserve or free that name to resume from "
-                        f"the attempt."
-                    )
-                    recovered_branch = ""
                 add_cmd = ["git"]
                 if target_repo:
                     add_cmd += ["-C", target_repo]
@@ -1840,7 +2035,11 @@ def run_impl_stage(state: OrchestrationState) -> OrchestrationState:
             return failed
 
         # Run implementation workflow
-        from assemblyzero.workflows.testing.graph import build_testing_workflow as create_impl_graph
+        from assemblyzero.workflows.testing.graph import (
+            build_testing_workflow as create_impl_graph,
+        )
+        from assemblyzero.workflows.testing.state import DEFAULT_MAX_ITERATIONS
+
         # #2790: this stage spent no step budget, so its ceiling was
         # LangGraph's default of 10007 -- ten thousand super-steps, in a stage
         # where a super-step can be a model call, ending on an exception with
@@ -1848,7 +2047,6 @@ def run_impl_stage(state: OrchestrationState) -> OrchestrationState:
         from assemblyzero.workflows.testing.step_budget import (
             recursion_limit as impl_recursion_limit,
         )
-        from assemblyzero.workflows.testing.state import DEFAULT_MAX_ITERATIONS
 
         # #1440: Plumb orchestrator config into the sub-workflow state.
         config = state.get("config", {})
@@ -1935,54 +2133,34 @@ def run_impl_stage(state: OrchestrationState) -> OrchestrationState:
                 "Completeness gate BLOCK — implementation halted with "
                 f"unresolved issues: {issue_lines or 'see implementation report'}"
             )
-        # #2344: a verdict must be MEASURED, not inferred from silence.
-        #
-        # run-issue7-231606 ended with `31 passed, 1 failed` as its last N5
-        # result and recorded impl as PASSED. Nothing lied: N5's freeze branch
-        # correctly returned an empty error_message because it was routing to
-        # another revision, not failing. The router then hit the iteration cap
-        # and returned "end" without a word, so the empty error survived to
-        # here and "no error" was read as "tests pass".
-        #
-        # This is the #2297 verdict-integrity class, and #1779's shape: a
-        # stage reporting success without checking the thing it exists to
-        # check. The pr stage would have pushed and opened a PR on a branch
-        # whose suite fails.
-        if not error_msg:
-            unresolved = _unresolved_test_failures(sub_result)
-            if unresolved:
-                error_msg = (
-                    f"Implementation stage ended with {unresolved} failing "
-                    f"test(s) and no further revision available. The last "
-                    f"green-phase measurement did not pass, so the stage did "
-                    f"not pass."
-                )
-
         # #2677: COMPLETION MUST BE AS EXPLICIT AS FAILURE.
         #
-        # Every check above this line is a negative: it names one way the
-        # sub-workflow can end badly while leaving `error_message` empty.
-        # #1779 added the BLOCK verdict after one escape and #2344 added
-        # unresolved failures after another, and run-issue384-044442 found a
-        # third -- the testing workflow stopped at N2.5 on an exhausted
-        # scaffolder, said nothing, and the stage recorded `impl passed 3.5s`
-        # with the red phase, the implementation loop, the green phase and the
-        # regression check all never run. A PR carrying an assertion-free stub
-        # and no code was opened and merged from that verdict.
-        #
-        # Enumerating failures cannot terminate: any new END that forgets to
-        # set an error re-creates the class. So the stage asks the workflow to
-        # SAY it finished. `workflow_status` is set in exactly one place, N7
-        # finalize, which is reached only after the green phase has passed --
-        # every other route to END is a failure, a halt, or `scaffold_only`,
-        # which the orchestrator never sets. This is #2297's halted-is-
-        # authoritative reading in the positive direction.
+        # Every check below this line runs on a workflow that claimed completion;
+        # a workflow that never reached N7 finalize must always report that
+        # primary diagnosis and name the phases that never ran.
         if not error_msg and sub_result.get("workflow_status") != "completed":
             error_msg = (
                 "Testing workflow ended without reaching N7 finalize, so the "
                 "implementation stage did not pass. "
                 + _phases_not_run(sub_result)
             )
+
+        # #2344 / #4602: a verdict must be MEASURED, not inferred from silence.
+        if not error_msg:
+            unresolved = _unresolved_test_failures(sub_result)
+            if unresolved is None:
+                error_msg = (
+                    "Implementation stage ended with no readable green-phase "
+                    "measurement (previous_green_failures / full_suite_regressions "
+                    "missing); refusing to mark stage passed."
+                )
+            elif unresolved:
+                error_msg = (
+                    f"Implementation stage ended with {unresolved} failing "
+                    f"test(s) and no further revision available. The last "
+                    f"green-phase measurement did not pass, so the stage did "
+                    f"not pass."
+                )
 
         # #2926: what N7.5 did travels to the pr stage, whose body says
         # whether the adversarial review ran and, if not, why. A skipped
@@ -2026,9 +2204,18 @@ def run_impl_stage(state: OrchestrationState) -> OrchestrationState:
             attempts=1,
         )
     except Exception as exc:
+        cause = f"Implementation stage error: {exc}"
+        _stages_logger.exception("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert_operator(
+            what=f"run implementation stage for issue #{issue_number}",
+            where="assemblyzero/workflows/orchestrator/stages.py run_impl_stage",
+            cause=cause,
+            consequence="implementation stage failed; routing to terminal halt",
+        )
         result = _make_stage_result(
             status="failed",
-            error_message=f"Implementation stage error: {exc}",
+            error_message=cause,
             duration_seconds=time.monotonic() - start_time,
             attempts=1,
         )
@@ -2043,31 +2230,12 @@ NON_FAST_FORWARD = "non-fast-forward"
 
 
 def _reconcile_stale_remote_branch(worktree_path, branch: str) -> str:
-    """Clear a same-name remote branch out of the push's way (#2346).
+    """Clear a same-name remote branch out of the push's way (#2346, #4602).
 
-    Returns a description of what was done, or '' when nothing was needed.
-
-    Three cases, decided by measurement rather than assumption:
-
-    - the remote branch does not exist -> nothing to do
-    - it is an ANCESTOR of what we are about to push -> the push
-      fast-forwards, so leave it alone
-    - it has DIVERGED -> preserve it under `graveyard/<branch>-<stamp>` on the
-      remote and delete the old name, so the push is clean
-
-    Preserve-and-rename, never force-push: the same discipline #2310/#2324
-    settled for local branches, which exists because a name in the way is not
-    a reason to destroy whatever is standing on it. A remote rename is a push
-    of the same commit under a new ref followed by a delete of the old ref, so
-    nothing is ever unreachable in between.
-
-    Best-effort by design. Every git failure returns '' and lets the push
-    proceed to fail on its own terms -- a reconcile that cannot read the
-    remote must not invent a destructive action, and the push's own error is
-    a better diagnosis than anything guessed here.
+    Returns a description of what was done, or '' when the remote branch is
+    absent or fast-forwardable. Raises RuntimeError on git fetch/rev-parse/push
+    errors rather than silently returning ''.
     """
-    from datetime import datetime, timezone
-
     def _git(*args: str):
         return run_command(
             ["git", *args], check=False, capture_output=True, text=True,
@@ -2076,14 +2244,37 @@ def _reconcile_stale_remote_branch(worktree_path, branch: str) -> str:
 
     fetched = _git("fetch", "origin", branch)
     if fetched.returncode != 0:
-        # No such branch on origin (or the remote is unreachable). Either way
-        # there is nothing to reconcile; the push will say so if it matters.
-        return ""
+        stderr = (fetched.stderr or "").strip()
+        if "couldn't find remote ref" in stderr.lower():
+            return ""
+        cause = (
+            f"git fetch origin {branch} failed in {worktree_path} "
+            f"(rc={fetched.returncode}): {stderr or 'no stderr'}"
+        )
+        _stages_logger.error("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        raise RuntimeError(cause)
 
     remote_tip = _git("rev-parse", "FETCH_HEAD")
+    if remote_tip.returncode != 0:
+        stderr = (remote_tip.stderr or "").strip()
+        cause = (
+            f"git rev-parse FETCH_HEAD failed in {worktree_path} "
+            f"(rc={remote_tip.returncode}): {stderr or 'no stderr'}"
+        )
+        _stages_logger.error("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        raise RuntimeError(cause)
     local_tip = _git("rev-parse", "HEAD")
-    if remote_tip.returncode != 0 or local_tip.returncode != 0:
-        return ""
+    if local_tip.returncode != 0:
+        stderr = (local_tip.stderr or "").strip()
+        cause = (
+            f"git rev-parse HEAD failed in {worktree_path} "
+            f"(rc={local_tip.returncode}): {stderr or 'no stderr'}"
+        )
+        _stages_logger.error("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        raise RuntimeError(cause)
     remote_sha = remote_tip.stdout.strip()
     if not remote_sha or remote_sha == local_tip.stdout.strip():
         return ""
@@ -2091,16 +2282,41 @@ def _reconcile_stale_remote_branch(worktree_path, branch: str) -> str:
     if _git("merge-base", "--is-ancestor", remote_sha, "HEAD").returncode == 0:
         return ""  # fast-forwardable; the ordinary push handles it
 
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     parked = f"graveyard/{branch}-{stamp}"
-    if _git("push", "origin", f"{remote_sha}:refs/heads/{parked}").returncode != 0:
-        return ""  # could not preserve it, so do not delete it
-
-    if _git("push", "origin", f":refs/heads/{branch}").returncode != 0:
-        return (
-            f"stale origin/{branch} preserved as {parked}, but the old name "
-            f"could not be removed; the push may still be rejected"
+    preserve = _git("push", "origin", f"{remote_sha}:refs/heads/{parked}")
+    if preserve.returncode != 0:
+        stderr = (preserve.stderr or "").strip()
+        cause = (
+            f"Failed to preserve diverged remote branch origin/{branch} as "
+            f"{parked} (rc={preserve.returncode}): {stderr or 'no stderr'}"
         )
+        _stages_logger.error("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert_operator(
+            what=f"preserve diverged remote branch origin/{branch}",
+            where="assemblyzero/workflows/orchestrator/stages.py _reconcile_stale_remote_branch",
+            cause=cause,
+            consequence="failing PR stage rather than pushing over diverged remote",
+        )
+        raise RuntimeError(cause)
+
+    deleted = _git("push", "origin", f":refs/heads/{branch}")
+    if deleted.returncode != 0:
+        stderr = (deleted.stderr or "").strip()
+        cause = (
+            f"Preserved origin/{branch} as {parked} but failed to delete old "
+            f"remote ref (rc={deleted.returncode}): {stderr or 'no stderr'}"
+        )
+        _stages_logger.error("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert_operator(
+            what=f"delete old remote branch origin/{branch} after preserving as {parked}",
+            where="assemblyzero/workflows/orchestrator/stages.py _reconcile_stale_remote_branch",
+            cause=cause,
+            consequence="failing PR stage because stale remote ref could not be cleared",
+        )
+        raise RuntimeError(cause)
     return (
         f"stale origin/{branch} ({remote_sha[:8]}) had diverged — preserved "
         f"as {parked} and cleared; nothing was force-pushed"
@@ -2243,9 +2459,18 @@ def run_pr_stage(state: OrchestrationState) -> OrchestrationState:
             transient=False if deterministic else None,
         )
     except Exception as exc:
+        cause = f"PR stage error: {exc}"
+        _stages_logger.exception("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert_operator(
+            what=f"run PR stage for issue #{issue_number}",
+            where="assemblyzero/workflows/orchestrator/stages.py run_pr_stage",
+            cause=cause,
+            consequence="PR stage failed; routing to terminal halt",
+        )
         result = _make_stage_result(
             status="failed",
-            error_message=f"PR stage error: {exc}",
+            error_message=cause,
             duration_seconds=time.monotonic() - start_time,
             attempts=1,
         )
@@ -2318,8 +2543,17 @@ def _delete_landed_working_copies(target_repo: str, issue_number: int, notes: li
             if p.is_file():
                 p.unlink()
                 removed.append(str(p.relative_to(base)))
-        except OSError as e:
-            notes.append(f"could not delete {p}: {e}")
+        except OSError as exc:
+            cause = f"could not delete landed working-tree copy {p}: {exc}"
+            _stages_logger.exception("%s", cause)
+            print(f"ERROR: {cause}", file=sys.stderr)
+            alert_operator(
+                what=f"delete landed working-tree copy {p}",
+                where="assemblyzero/workflows/orchestrator/stages.py _delete_landed_working_copies",
+                cause=cause,
+                consequence="failing cleanup stage because landed working copy could not be deleted",
+            )
+            raise RuntimeError(cause) from exc
     if removed:
         notes.append(f"removed landed working-tree copies: {', '.join(removed)}")
 
@@ -2327,12 +2561,11 @@ def _delete_landed_working_copies(target_repo: str, issue_number: int, notes: li
 def _remove_orchestrator_worktrees(
     target_repo: str, issue_number: int, lld_merged: bool, notes: list[str],
 ) -> None:
-    """Closes #1628. Remove the LLD and impl worktrees the orchestrator created,
-    reusing cleanup_helpers (plain ``git worktree remove``, no ``--force``; ``git
-    branch -d``, never ``-D``). The impl branch is left intact (its PR is merged by
-    the normal review flow); a squash-merged LLD branch that ``-d`` refuses is left
-    for ``/cleanup``'s ADR-0217 graft. Worktree-removal failures (dirty worktree)
-    are logged as residue, never force-removed.
+    """Closes #1628 / #4602. Remove the LLD and impl worktrees the orchestrator
+    created, reusing cleanup_helpers (plain ``git worktree remove``, no
+    ``--force``; ``git branch -d``, never ``-D``). Logs ERROR, alerts operator,
+    and raises loudly on any branch read, branch delete, or worktree removal
+    failure.
     """
     from assemblyzero.workflows.requirements.git_operations import lld_worktree_path_for
     from assemblyzero.workflows.testing.nodes.cleanup_helpers import (
@@ -2342,63 +2575,82 @@ def _remove_orchestrator_worktrees(
     )
 
     def _remove_with_retry(path, attempts: int = 5, base_delay_s: float = 2.0) -> None:
-        # #1781/#1783: Windows file locks from just-finished child processes
-        # (Claude CLI implementer sessions, pytest) outlive a flat 3x2s retry
-        # — run 7 proved the identical command succeeds minutes later.
-        # Exponential backoff: 2s, 4s, 8s, 16s between 5 attempts (~30s
-        # total). Never escalate to --force; persistent locks still report
-        # honest residue.
-        last_exc: Exception | None = None
         for i in range(attempts):
             try:
                 remove_worktree(path)
                 return
-            except Exception as e:  # noqa: BLE001 — re-raised after retries
-                last_exc = e
-                if i < attempts - 1:
-                    time.sleep(base_delay_s * (2 ** i))
-        assert last_exc is not None
-        raise last_exc
+            except Exception:
+                if i == attempts - 1:
+                    raise
+                time.sleep(base_delay_s * (2 ** i))
 
     if target_repo:
         lld_wt = lld_worktree_path_for(target_repo, issue_number)
         if Path(lld_wt).is_dir():
-            branch = None
             try:
                 branch = get_worktree_branch(lld_wt)
-            except Exception:
-                branch = None
+            except Exception as exc:
+                cause = f"Failed to read LLD worktree branch for {lld_wt}: {exc}"
+                _stages_logger.exception("%s", cause)
+                print(f"ERROR: {cause}", file=sys.stderr)
+                alert_operator(
+                    what=f"read LLD worktree branch for {lld_wt}",
+                    where="assemblyzero/workflows/orchestrator/stages.py _remove_orchestrator_worktrees",
+                    cause=cause,
+                    consequence="failing cleanup stage rather than skipping branch cleanup blind",
+                )
+                raise RuntimeError(cause) from exc
             try:
                 _remove_with_retry(lld_wt)
                 notes.append(f"removed LLD worktree {lld_wt}")
-                if lld_merged and branch:
-                    try:
-                        delete_local_branch(branch)
-                    except Exception as e:
-                        notes.append(f"LLD branch -d left for /cleanup (squash orphan): {e}")
-            except Exception as e:
-                notes.append(f"LLD worktree not removed (residue left, no --force): {e}")
+            except Exception as exc:
+                cause = f"LLD worktree {lld_wt} not removed after retries: {exc}"
+                _stages_logger.exception("%s", cause)
+                print(f"ERROR: {cause}", file=sys.stderr)
+                alert_operator(
+                    what=f"remove LLD worktree {lld_wt}",
+                    where="assemblyzero/workflows/orchestrator/stages.py _remove_orchestrator_worktrees",
+                    cause=cause,
+                    consequence="failing cleanup stage because LLD worktree remains",
+                )
+                raise RuntimeError(cause) from exc
+            if lld_merged and branch:
+                try:
+                    delete_local_branch(branch)
+                except Exception as exc:
+                    cause = f"Failed to delete LLD branch '{branch}': {exc}"
+                    _stages_logger.exception("%s", cause)
+                    print(f"ERROR: {cause}", file=sys.stderr)
+                    alert_operator(
+                        what=f"delete landed LLD branch '{branch}'",
+                        where="assemblyzero/workflows/orchestrator/stages.py _remove_orchestrator_worktrees",
+                        cause=cause,
+                        consequence="failing cleanup stage because LLD branch deletion failed",
+                    )
+                    raise RuntimeError(cause) from exc
 
     impl_wt = worktree_path_for(issue_number, target_repo or None)
     if Path(impl_wt).is_dir():
         try:
             _remove_with_retry(impl_wt)
             notes.append(f"removed impl worktree {impl_wt}")
-        except Exception as e:
-            notes.append(f"impl worktree not removed (residue left, no --force): {e}")
+        except Exception as exc:
+            cause = f"impl worktree {impl_wt} not removed after retries: {exc}"
+            _stages_logger.exception("%s", cause)
+            print(f"ERROR: {cause}", file=sys.stderr)
+            alert_operator(
+                what=f"remove impl worktree {impl_wt}",
+                where="assemblyzero/workflows/orchestrator/stages.py _remove_orchestrator_worktrees",
+                cause=cause,
+                consequence="failing cleanup stage because impl worktree remains",
+            )
+            raise RuntimeError(cause) from exc
 
 
 def run_cleanup_stage(state: OrchestrationState) -> OrchestrationState:
-    """Terminal stage (#1531 + #1624 + #1628 + #3717): confirm what landed,
-    delete the now-redundant LLD/spec working-tree copies, and remove any LLD or
-    impl worktree left behind.
-
-    #3717: this stage merges nothing. The merge driver landed the LLD in the
-    lld stage and the implementation in the pr stage, each in one step. An LLD
-    PR URL in state is the driver's report that it landed; the implementation
-    is confirmed by finding the reported squash on ``origin/<base>``.
-
-    Housekeeping is best-effort; the implementation's landing is not (#2011).
+    """Terminal stage (#1531 + #1624 + #1628 + #3717 + #4602): confirm both LLD
+    and implementation landed, delete redundant working-tree copies, and remove
+    orchestrator worktrees. Fails loudly on unconfirmed landings or cleanup errors.
     """
     stage = "cleanup"
     issue_number = state["issue_number"]
@@ -2408,20 +2660,15 @@ def run_cleanup_stage(state: OrchestrationState) -> OrchestrationState:
     lld_pr_url = state.get("lld_pr_url", "")
     base_branch = state.get("base_branch", "")
     notes: list[str] = []
+    failure_reasons: list[str] = []
 
-    # #3717: finalize records the URL only after the driver landed the LLD.
+    # #3717 / #4602: confirm LLD landing unless verified on base.
     lld_merged = bool(lld_pr_url)
     if not lld_merged:
-        notes.append("no landed LLD PR in state")
+        reason = "LLD PR landing cannot be confirmed (no lld_pr_url in state)"
+        notes.append(reason)
+        failure_reasons.append(reason)
 
-    # #2011: the IMPLEMENTATION must land; without it the attempt branch never
-    # receives the code and the next phase of an arc builds against a base
-    # that has never seen this one.
-    # #2019: decide against what the run actually produced, not against one
-    # optional key. `pr_url` is the pr stage's own artifact and a declared
-    # field, so when impl_pr_url is missing it still says whether there IS an
-    # implementation PR. Treating "no URL" as "nothing to land" is what let a
-    # dropped key report green while the arc failed to accumulate.
     impl_pr_url = state.get("impl_pr_url", "")
     pr_stage = state.get("stage_results", {}).get("pr", {})
     pr_stage_produced = pr_stage.get("status") == "passed" and state.get("pr_url", "")
@@ -2438,11 +2685,17 @@ def run_cleanup_stage(state: OrchestrationState) -> OrchestrationState:
             target_repo, state.get("impl_squash_sha", ""), base_branch, notes,
         )
     elif pr_stage_produced:
-        # Unreachable via the recovery above, but a pr stage that passed and
-        # left nothing landable is a fault, never a quiet pass.
         notes.append("the pr stage passed but no implementation PR can be found")
     else:
         notes.append("the pr stage produced no implementation PR — nothing to land")
+
+    impl_landed = impl_merged or not (impl_pr_url or pr_stage_produced)
+    if not impl_landed:
+        failure_reasons.append(
+            f"implementation PR is not confirmed on the attempt branch "
+            f"({impl_pr_url or 'URL missing from state'}); the arc cannot "
+            f"accumulate without it"
+        )
 
     # #1624: only delete the working-tree copies once the content is safely on main.
     if lld_merged and target_repo:
@@ -2454,21 +2707,21 @@ def run_cleanup_stage(state: OrchestrationState) -> OrchestrationState:
     for note in notes:
         print(f"    [cleanup] {note}")
 
-    # #2011: this stage was documented as best-effort and ALWAYS returned passed,
-    # which is the wrong contract for a step the next phase depends on. A cleanup
-    # hiccup still passes; an unlanded implementation does not -- that is the run
-    # not having landed, and reporting it green is how the gap stayed invisible.
-    # #2019: a run whose pr stage produced an implementation PR has landed only
-    # when that PR is merged. Only a run that produced none may pass unlanded.
-    landed = impl_merged or not (impl_pr_url or pr_stage_produced)
+    landed = not failure_reasons
+    error_message = "" if landed else "; ".join(failure_reasons)
+    if not landed:
+        _stages_logger.error("Cleanup stage failed for issue #%s: %s", issue_number, error_message)
+        print(f"ERROR: Cleanup stage failed for issue #{issue_number}: {error_message}", file=sys.stderr)
+        alert_operator(
+            what=f"confirm landings in cleanup stage for issue #{issue_number}",
+            where="assemblyzero/workflows/orchestrator/stages.py run_cleanup_stage",
+            cause=error_message,
+            consequence="cleanup stage failed; routing to terminal halt",
+        )
+
     result = _make_stage_result(
         status="passed" if landed else "failed",
-        error_message=(
-            "" if landed else
-            f"implementation PR is not confirmed on the attempt branch "
-            f"({impl_pr_url or 'URL missing from state'}); the arc cannot "
-            f"accumulate without it"
-        ),
+        error_message=error_message,
         artifact_path=impl_pr_url if impl_merged else (lld_pr_url if lld_merged else ""),
         duration_seconds=time.monotonic() - start_time,
         attempts=1,

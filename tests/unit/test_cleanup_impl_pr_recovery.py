@@ -10,6 +10,8 @@ stage reporting green. These pin the recovery and the fault.
 """
 from unittest.mock import patch
 
+import pytest
+
 from assemblyzero.workflows.orchestrator import stages
 from assemblyzero.workflows.orchestrator.config import get_default_config
 from assemblyzero.workflows.orchestrator.state import create_initial_state
@@ -18,12 +20,25 @@ IMPL_PR = "https://github.com/o/r/pull/159"
 LLD_PR = "https://github.com/o/r/pull/158"
 
 
+@pytest.fixture(autouse=True)
+def _fake_ses_client(monkeypatch):
+    """#4602: loud-failure alerts never reach real SES in unit tests."""
+    from assemblyzero.core import alert
+
+    class _FakeSES:
+        def send_email(self, **_kw):
+            return {"MessageId": "fake"}
+
+    monkeypatch.setattr(alert, "_ses_client", lambda: _FakeSES())
+
+
 def _state(tmp_path, pr_passed=True, **overrides):
     state = create_initial_state(
         7, get_default_config(),
         target_repo=str(tmp_path / "target"),
         assemblyzero_root=str(tmp_path / "az"),
     )
+    state["lld_pr_url"] = LLD_PR
     if pr_passed:
         state["stage_results"] = dict(state.get("stage_results", {}))
         state["stage_results"]["pr"] = {"status": "passed", "artifact_path": IMPL_PR}

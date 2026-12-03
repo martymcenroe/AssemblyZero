@@ -30,6 +30,19 @@ from assemblyzero.workflows.orchestrator.stages import (
     _record_spec_convergence_failure,
 )
 
+
+@pytest.fixture(autouse=True)
+def _fake_ses_client(monkeypatch):
+    """#4602: loud-failure alerts never reach real SES in unit tests."""
+    from assemblyzero.core import alert
+
+    class _FakeSES:
+        def send_email(self, **_kw):
+            return {"MessageId": "fake"}
+
+    monkeypatch.setattr(alert, "_ses_client", lambda: _FakeSES())
+
+
 # The objection class that recurred three times in run-issue1-124144.
 FEEDBACK = (
     "The spec invents pixel geometry the requirements never pin down.\n"
@@ -117,18 +130,20 @@ class TestWhatIsNotRecorded:
         )
         assert read_failures(tmp_path) == []
 
-    def test_telemetry_never_breaks_the_stage(self, tmp_path, caplog):
-        """The module's own rule: telemetry that can break the thing it
-        measures is worse than no telemetry."""
-        with patch(
-            "assemblyzero.speedrun.prompt_telemetry.record_failure",
-            side_effect=RuntimeError("disk gone"),
+    def test_telemetry_failure_raises_loudly(self, tmp_path, caplog):
+        """#4602: recording spec convergence telemetry fails loudly (ERROR + alert + raise)."""
+        with (
+            patch(
+                "assemblyzero.speedrun.prompt_telemetry.record_failure",
+                side_effect=RuntimeError("disk gone"),
+            ),
+            pytest.raises(RuntimeError, match="disk gone"),
         ):
             _record_spec_convergence_failure(
                 str(tmp_path), 1,
                 {"review_verdict": "REVISE", "review_feedback": FEEDBACK},
                 10.0, {},
-            )  # must not raise
+            )
 
 
 class TestTheFingerprintIsRankable:

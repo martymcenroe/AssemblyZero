@@ -23,6 +23,7 @@ Two halves are tested here, because either alone makes things worse:
   and halts the stage as fatal (#2337), turning a slow rebuild into a dead run.
 """
 
+import contextlib
 import subprocess
 from pathlib import Path
 from unittest.mock import patch
@@ -32,6 +33,17 @@ import pytest
 from assemblyzero.core.retry_mode import RESUMED
 from assemblyzero.workflows.orchestrator import stages
 
+
+@pytest.fixture(autouse=True)
+def _fake_ses_client(monkeypatch):
+    """#4602: loud-failure alerts never reach real SES in unit tests."""
+    from assemblyzero.core import alert
+
+    class _FakeSES:
+        def send_email(self, **_kw):
+            return {"MessageId": "fake"}
+
+    monkeypatch.setattr(alert, "_ses_client", lambda: _FakeSES())
 
 # =============================================================================
 # Selection -- real git, real ancestry
@@ -167,10 +179,12 @@ class TestSelection:
 
         assert stages._recoverable_attempt_branch(str(repo), 4, "") is None
 
-    def test_an_unreadable_repo_keeps_the_previous_behaviour(self, tmp_path):
-        assert stages._recoverable_attempt_branch(
-            str(tmp_path / "not-a-repo"), 4, "main"
-        ) is None
+    def test_an_unreadable_repo_raises_loudly(self, tmp_path):
+        """#4602: git branch --list failing on an unreadable repo raises loudly."""
+        with pytest.raises(RuntimeError, match="git branch --list"):
+            stages._recoverable_attempt_branch(
+                str(tmp_path / "not-a-repo"), 4, "main"
+            )
 
 
 # =============================================================================
@@ -245,13 +259,11 @@ def _run_impl(state, git):
     # provisioning a worktree that is not there refuses (ADR 0236, #3585).
     with patch.object(stages, "run_command", git), \
          patch.object(stages, "provision_worktree", return_value=[]), \
-         patch.object(Path, "is_dir", return_value=False):
-        try:
-            stages.run_impl_stage(state)
-        except Exception:
-            # Downstream stage work is not under test; the worktree add and
-            # everything before it has already been recorded.
-            pass
+         patch.object(Path, "is_dir", return_value=False), \
+         contextlib.suppress(Exception):
+        # Downstream stage work is not under test; the worktree add and
+        # everything before it has already been recorded.
+        stages.run_impl_stage(state)
     return git.worktree_add()
 
 
@@ -300,28 +312,40 @@ class TestWorktreeIsCarvedFromTheAttempt:
 
         assert cmd[-1] == "origin/hardening-run-20", cmd
 
-    def test_nothing_preserved_falls_through_to_the_base(self, state, capsys):
+    def test_nothing_preserved_fails_resumed_impl_stage(self, state, capsys):
+        """#4602: impl resume with no preserved attempt fails loudly instead of rebuilding from base."""
         state["resumed_from"] = "impl"
+        git = _GitStub(attempt="")
+        with patch.object(stages, "run_command", git), \
+             patch.object(stages, "provision_worktree", return_value=[]), \
+             patch.object(stages, "alert_operator") as mock_alert, \
+             patch.object(Path, "is_dir", return_value=False):
+            out_state = stages.run_impl_stage(state)
 
-        cmd = _run_impl(state, _GitStub(attempt=""))
+        assert git.worktree_add() is None
+        res = out_state["stage_results"]["impl"]
+        assert res["status"] == "failed"
+        assert "No preserved attempt for #4 is resumable" in res["error_message"]
+        assert mock_alert.called
 
-        assert cmd[-1] == "origin/hardening-run-20", cmd
-        assert "No preserved attempt for #4" in capsys.readouterr().out
-
-    def test_a_standing_leftover_branch_is_reported_not_silently_preferred(
+    def test_a_standing_leftover_branch_fails_resumed_impl_stage(
         self, state, capsys
     ):
-        """#2310 adopts a pointer-identical `issue-{N}`, which starts the
-        worktree at the base after all. That is today's behaviour and stays,
-        but the abandoned recovery must be legible in the log -- otherwise the
-        run implements from zero and reads exactly like a successful resume."""
+        """#4602: a blocking leftover branch fails the impl resume loudly naming it."""
         state["resumed_from"] = "impl"
+        git = _GitStub(leftover_exists=True)
+        with patch.object(stages, "run_command", git), \
+             patch.object(stages, "provision_worktree", return_value=[]), \
+             patch.object(stages, "alert_operator") as mock_alert, \
+             patch.object(Path, "is_dir", return_value=False):
+            out_state = stages.run_impl_stage(state)
 
-        cmd = _run_impl(state, _GitStub(leftover_exists=True))
-
-        assert _ATTEMPT not in cmd, cmd
-        out = capsys.readouterr().out
-        assert f"preserved attempt {_ATTEMPT} NOT used" in out
+        assert git.worktree_add() is None
+        res = out_state["stage_results"]["impl"]
+        assert res["status"] == "failed"
+        assert "issue-4" in res["error_message"]
+        assert _ATTEMPT in res["error_message"]
+        assert mock_alert.called
 
 
 class TestTheSubWorkflowIsToldItIsALaterAttempt:

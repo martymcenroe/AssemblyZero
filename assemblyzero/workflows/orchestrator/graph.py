@@ -5,14 +5,21 @@ Issue #305: End-to-End Orchestration Workflow (Issue → Code)
 
 from __future__ import annotations
 
+import logging
+import sys
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any, TypedDict
 
 from langgraph.graph import END, StateGraph
 
 from assemblyzero.core import retry_gate
+from assemblyzero.core.alert import alert_operator
+from assemblyzero.core.errors import is_capacity_message
+from assemblyzero.core.halt_node import create_halt_node
 from assemblyzero.core.retry_mode import RESUMED, retry_mode_for
+from assemblyzero.core.stage_watchdog import StageWatchdog
+from assemblyzero.speedrun.convergence import KEY_FINALIZE
 from assemblyzero.utils.git import (
     GitBranchError,
     current_branch,
@@ -46,10 +53,10 @@ from assemblyzero.workflows.orchestrator.state import (
     default_assemblyzero_root,
     update_stage_result,
 )
-from assemblyzero.core.errors import is_capacity_message
-from assemblyzero.speedrun.convergence import KEY_FINALIZE
-from assemblyzero.core.halt_node import create_halt_node
-from assemblyzero.core.stage_watchdog import StageWatchdog
+
+logger = logging.getLogger(__name__)
+
+KEY_UNKNOWN_FAILURE = "orchestrator.unknown_failure"
 
 
 class OrchestrationResult(TypedDict):
@@ -83,18 +90,16 @@ class MissingStageRunnerError(RuntimeError):
 
 def _init_node(state: OrchestrationState) -> dict[str, Any]:
     """Initialize orchestration: detect artifacts, set start time."""
-    now = datetime.now(tz=timezone.utc).isoformat()
+    now = datetime.now(tz=UTC).isoformat()
     return {
         "stage_started_at": now,
     }
 
 
 def _record_stage_entry(state: OrchestrationState, stage: str) -> None:
-    """Append this stage's entry to the convergence record (#2721).
+    """Append this stage's entry to the convergence record (#2721, #4600).
 
-    Silent on failure: a run must not die because a diagnostic could not be
-    written, and a missing record is visible at the other end because the report
-    says which source it used.
+    Logs ERROR, alerts operator, and raises on failure.
     """
     try:
         from assemblyzero.speedrun.convergence import record_stage_enter
@@ -106,11 +111,17 @@ def _record_stage_entry(state: OrchestrationState, stage: str) -> None:
             STAGE_ORDER.index(stage) + 1 if stage in STAGE_ORDER else 0
         )
         record_stage_enter(repo, stage, ordinal, len(STAGE_ORDER))
-    except Exception:  # noqa: BLE001 - the record never costs a run
-        # fail-open: a stage must not fail to run because its diagnostic could
-        # not be written. The absence is reported at the other end: the factory
-        # report names the source it used for every run.
-        return
+    except Exception as exc:
+        cause = f"Failed to record stage entry for stage '{stage}': {exc}"
+        logger.exception("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert_operator(
+            what=f"record convergence stage entry for '{stage}'",
+            where="assemblyzero/workflows/orchestrator/graph.py _record_stage_entry",
+            cause=cause,
+            consequence="orchestrator stopping rather than losing stage entry record",
+        )
+        raise
 
 
 def _run_stage_node(state: OrchestrationState) -> dict[str, Any]:
@@ -121,11 +132,20 @@ def _run_stage_node(state: OrchestrationState) -> dict[str, Any]:
     if current_stage not in STAGE_RUNNERS:
         # #4529: returning {} here left the state unchanged, so the router sent
         # the graph straight back to this node until GraphRecursionError.
-        raise MissingStageRunnerError(
+        cause = (
             f"Stage '{current_stage}' has no runner. STAGE_RUNNERS holds "
             f"{sorted(STAGE_RUNNERS)}; every stage in STAGE_ORDER "
             f"({STAGE_ORDER}) needs one."
         )
+        logger.error("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert_operator(
+            what=f"dispatch orchestrator stage '{current_stage}'",
+            where="assemblyzero/workflows/orchestrator/graph.py _run_stage_node",
+            cause=cause,
+            consequence="raising MissingStageRunnerError to halt unknown stage",
+        )
+        raise MissingStageRunnerError(cause)
 
     config = state.get("config", {})
     max_retries = config.get("max_stage_retries", 3)
@@ -178,7 +198,7 @@ def _run_stage_node(state: OrchestrationState) -> dict[str, Any]:
     for attempt in range(1, max_retries + 1):
         # Update state with start time for this stage
         last_state = dict(last_state)
-        last_state["stage_started_at"] = datetime.now(tz=timezone.utc).isoformat()
+        last_state["stage_started_at"] = datetime.now(tz=UTC).isoformat()
 
         # Run stage. #1886: a stall must be visible while it is stalling —
         # the 17.5-minute hang of 2026-07-28 looked identical to normal
@@ -329,7 +349,7 @@ def create_orchestration_graph() -> StateGraph:
 
     workflow.add_node("init", _init_node)
     workflow.add_node("run_stage", _run_stage_node)
-    workflow.add_node("done", lambda state: {"completed_at": datetime.now(tz=timezone.utc).isoformat()})
+    workflow.add_node("done", lambda state: {"completed_at": datetime.now(tz=UTC).isoformat()})
     workflow.add_node("terminal", create_halt_node("orchestrator"))  # Issue #486
 
     workflow.set_entry_point("init")
@@ -470,16 +490,22 @@ def _furthest_recorded_stage(stage_results: dict) -> str:
 
 
 def _terminal_gate_key(error_message: str) -> str:
-    """The registry key that ended the run, by the same two readings the report
-    uses -- the tag a `halted()` site appends, else the cause classifier.
+    """The registry key that ended a failed run (#4600).
 
-    Both are consulted because the retagging of legacy sites is #2723's job and
-    most sites still emit untagged prose. The classifier is the bridge; the tag
-    is what replaces it, one site at a time.
+    When error_message is empty, returns KEY_UNKNOWN_FAILURE rather than
+    KEY_FINALIZE so a failed run is never attributed to the success key.
     """
     head = (error_message or "").strip().splitlines()
     if not head:
-        return KEY_FINALIZE
+        logger.error(
+            "Failed orchestrator run had empty error_message; recording %s",
+            KEY_UNKNOWN_FAILURE,
+        )
+        print(
+            f"ERROR: Failed orchestrator run had empty error_message; recording {KEY_UNKNOWN_FAILURE}",
+            file=sys.stderr,
+        )
+        return KEY_UNKNOWN_FAILURE
     from assemblyzero.core.gate_registry import gate_key_of
     from assemblyzero.speedrun.factory_report import classify_cause
 
@@ -493,11 +519,9 @@ def _record_terminal(
     stage_results: dict,
     error_message: str,
 ) -> None:
-    """Write the one record per run that says how it ended (#2721).
+    """Write the one record per run that says how it ended (#2721, #4600).
 
-    Silent on failure, like the entry records: the console banner and the resume
-    state already carry the outcome for a human, and a diagnostic that can take
-    a run down is worse than a missing one.
+    Logs ERROR, alerts operator, and raises on failure.
     """
     try:
         from assemblyzero.speedrun.convergence import (
@@ -517,28 +541,43 @@ def _record_terminal(
             ),
             gate_key=KEY_FINALIZE if success else _terminal_gate_key(error_message),
         )
-    except Exception:  # noqa: BLE001 - the record never costs a run
-        # fail-open: the console banner and the resume state already carry the
-        # outcome for a human. A run that has finished must not be turned into a
-        # crash by the write that describes it, and a missing terminal record is
-        # visible -- the report falls back to the banner parse and says so.
-        return
+    except Exception as exc:
+        cause = f"Failed to write convergence terminal record for repo {repo}: {exc}"
+        logger.exception("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert_operator(
+            what="record convergence terminal outcome",
+            where="assemblyzero/workflows/orchestrator/graph.py _record_terminal",
+            cause=cause,
+            consequence="orchestrator raising rather than losing terminal convergence record",
+        )
+        raise
 
 
 def _write_run_record(issue_number: int, table: str, success: bool) -> None:
-    """Persist the per-run record next to the resume state (#1785)."""
+    """Persist the per-run record next to the resume state (#1785, #4600)."""
     from assemblyzero.workflows.orchestrator.resume import STATE_DIR
 
+    record_path = STATE_DIR / f"{issue_number}-record.md"
     try:
         STATE_DIR.mkdir(parents=True, exist_ok=True)
         outcome = "SUCCESS" if success else "FAILED"
-        (STATE_DIR / f"{issue_number}-record.md").write_text(
+        record_path.write_text(
             f"# Run record — issue #{issue_number} — {outcome}\n\n"
             f"```\n{table}\n```\n",
             encoding="utf-8",
         )
-    except OSError:
-        pass  # the console table already showed it; never fail a run on this
+    except OSError as exc:
+        cause = f"Failed to write orchestrator run record {record_path}: {exc}"
+        logger.exception("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert_operator(
+            what="write orchestrator per-run record file",
+            where="assemblyzero/workflows/orchestrator/graph.py _write_run_record",
+            cause=cause,
+            consequence="orchestrator raising rather than losing per-run record",
+        )
+        raise
 
 
 def orchestrate(
@@ -590,6 +629,15 @@ def orchestrate(
         resolved_base = base_branch or current_branch(resolved_target)
         validate_integration_branch(resolved_base)
     except GitBranchError as e:
+        cause = f"Base-branch resolution failed: {e}"
+        logger.error("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert_operator(
+            what="resolve and validate orchestrator integration base branch",
+            where="assemblyzero/workflows/orchestrator/graph.py orchestrate",
+            cause=cause,
+            consequence="orchestration aborted before starting pipeline",
+        )
         return OrchestrationResult(
             success=False,
             issue_number=issue_number,
@@ -597,7 +645,7 @@ def orchestrate(
             final_stage="",
             total_duration_seconds=0.0,
             stage_results={},
-            error_summary=f"Base-branch resolution failed: {e}",
+            error_summary=cause,
             dry_run=False,
         )
 
@@ -605,6 +653,15 @@ def orchestrate(
     effective_config = load_config(config)
     errors = validate_config(effective_config)
     if errors:
+        cause = f"Configuration errors: {'; '.join(errors)}"
+        logger.error("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert_operator(
+            what="validate orchestrator configuration",
+            where="assemblyzero/workflows/orchestrator/graph.py orchestrate",
+            cause=cause,
+            consequence="orchestration aborted before starting pipeline",
+        )
         return OrchestrationResult(
             success=False,
             issue_number=issue_number,
@@ -612,7 +669,7 @@ def orchestrate(
             final_stage="",
             total_duration_seconds=0.0,
             stage_results={},
-            error_summary=f"Configuration errors: {'; '.join(errors)}",
+            error_summary=cause,
             dry_run=False,
         )
 
@@ -730,6 +787,21 @@ def orchestrate(
                 f"Error: {error_message}. "
                 f"Resume with: orchestrate --issue {issue_number} --resume-from {final_stage}"
             )
+        elif not success:
+            recorded = (
+                ", ".join(
+                    f"{stage_name}={res.get('status', '?')}"
+                    for stage_name, res in stage_results.items()
+                )
+                or "none"
+            )
+            error_summary = (
+                f"Pipeline failed at stage '{final_stage}' with no error_message "
+                f"(stage_results: {recorded}). "
+                f"Resume with: orchestrate --issue {issue_number} --resume-from {final_stage}"
+            )
+            logger.error("%s", error_summary)
+            print(f"ERROR: {error_summary}", file=sys.stderr)
         else:
             error_summary = ""
 
