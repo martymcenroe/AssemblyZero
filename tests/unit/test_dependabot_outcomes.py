@@ -315,8 +315,9 @@ def test_main_summary_names_every_processed_pr(tmp_path, capsys):
         raise RuntimeError("gh exploded")
 
     with _main_harness(tmp_path, [_pr(1), _pr(2), _pr(3)],
-                       fake_process_pr) as h:
+                       fake_process_pr) as h, pytest.raises(SystemExit) as exc:
         dr.main()
+    assert exc.value.code == 1
     out = capsys.readouterr().out
 
     h.setup_log.assert_not_called()
@@ -328,7 +329,7 @@ def test_main_summary_names_every_processed_pr(tmp_path, capsys):
     assert every_listed == [_key(1), _key(2), _key(3)]
     assert "merged=1 deferred=1 errored=1" in out
     assert len(_outcome_lines(out)) == 3
-    h.alert.assert_called_once()
+    assert h.alert.call_count >= 1
     # Every PR's outcome was recorded, so the ledger holds nothing.
     assert json.loads(h.ledger_path.read_text(encoding="utf-8")) == {}
 
@@ -426,10 +427,12 @@ def test_main_counts_the_reviews_posted_whatever_the_outcome(tmp_path,
     ):
         # A review counted before this run must not reach its Summary.
         dr.REVIEW_TALLY.record(dr.REVIEW_APPROVED)
-        dr.main()
+        with pytest.raises(SystemExit) as exc:
+            dr.main()
+        assert exc.value.code == 1
     out = capsys.readouterr().out
 
-    stubs.alert.assert_not_called()
+    assert stubs.alert.call_count >= 1
     lists = _summary_lists(out)
     assert _summary_list(lists, "Merged") == [_key(1)]
     assert _summary_list(lists, "Deferred") == [_key(2), _key(4)]

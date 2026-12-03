@@ -426,14 +426,17 @@ class TestCheckForOrphanWorktrees:
         assert orphans == []
 
     def test_returns_empty_on_subprocess_error(self, tmp_path):
-        """Diagnostic must not block the script: if the first git call
-        (branch listing) itself fails, return [] so the operator's run
-        can proceed."""
+        """#4038: a failed git branch listing raises OrphanCanaryError and alerts
+        rather than reporting clean and letting processing proceed."""
         main_repo = tmp_path / "AssemblyZero"
-        with patch.object(dependabot_review, "run",
-                          return_value=_mk_completed(128, stderr="not a git repo")):
-            orphans = dependabot_review.check_for_orphan_worktrees(main_repo)
-        assert orphans == []
+        with (
+            patch.object(
+                dependabot_review, "run",
+                return_value=_mk_completed(128, stderr="not a git repo"),
+            ),
+            pytest.raises(dependabot_review.OrphanCanaryError),
+        ):
+            dependabot_review.check_for_orphan_worktrees(main_repo)
 
     def test_ignores_unpaired_dependabot_worktrees(self, tmp_path):
         """#1357 regression: worktrees matching the path pattern but with
@@ -740,9 +743,11 @@ class TestWorktreeFailureDoesNotSysExit:
         def fake_run(cmd, *args, **kwargs):
             return _mk_completed(returncode=1, stderr="gh: API error")
 
-        with patch.object(dependabot_review, "run", side_effect=fake_run):
-            with pytest.raises(dependabot_review.PRListError):
-                dependabot_review.list_dependabot_prs("owner/repo")
+        with (
+            patch.object(dependabot_review, "run", side_effect=fake_run),
+            pytest.raises(dependabot_review.PRListError),
+        ):
+            dependabot_review.list_dependabot_prs("owner/repo")
 
     def test_process_repo_records_pr_list_failure_as_errored(self, tmp_path):
         """A PRListError for one repo is recorded as errored, sweep continues."""
@@ -790,7 +795,7 @@ class TestWorkerAggregationSurvivesBaseException:
                     sub = fut.result()
                 except KeyboardInterrupt:
                     raise
-                except BaseException:
+                except BaseException:  # noqa: BLE001
                     sub = {"merged": [], "deferred": [], "errored": [repo]}
                 for k in ("merged", "deferred", "errored"):
                     results[k].extend(sub[k])
@@ -816,7 +821,7 @@ class TestWorkerAggregationSurvivesBaseException:
                         f.result()
                     except KeyboardInterrupt:
                         raise
-                    except BaseException:
+                    except BaseException:  # noqa: BLE001, S110
                         pass  # would WRONGLY swallow Ctrl-C if reached
         except KeyboardInterrupt:
             raised = True
@@ -1083,7 +1088,7 @@ class TestBaselineGateSurvivesAMissingWorktree:
             self._pr(), tmp_path / "does-not-exist", touches_py=True, js_dirs=[]
         )
 
-        assert (code, output) == (0, "")
+        assert (code, output) == (dependabot_review.BASELINE_UNAVAILABLE, "")
 
     def test_missing_worktree_does_not_raise(self, tmp_path):
         """The regression itself: this used to raise FileNotFoundError."""
