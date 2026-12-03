@@ -1,14 +1,19 @@
 """Thread-safe credential reservation system with rate-limit tracking."""
 
+from __future__ import annotations
+
+import logging
+import sys
 import threading
 import time
-from typing import List, Optional
+
+logger = logging.getLogger(__name__)
 
 
 class CredentialCoordinator:
     """Manages API credentials with thread-safe reservation and rate limiting."""
-    
-    def __init__(self, credentials: List[str]):
+
+    def __init__(self, credentials: list[str]):
         """Initialize credential coordinator.
 
         Args:
@@ -20,7 +25,7 @@ class CredentialCoordinator:
         self._cooldowns: dict[str, float] = {}  # credential -> expiry timestamp
         self._lock = threading.Lock()
         self._condition = threading.Condition(self._lock)
-    
+
     def _check_expired_cooldowns(self) -> None:
         """Move expired cooldowns back to available pool.
 
@@ -35,7 +40,7 @@ class CredentialCoordinator:
             del self._cooldowns[cred]
             self._available.add(cred)
 
-    def _get_next_cooldown_expiry(self) -> Optional[float]:
+    def _get_next_cooldown_expiry(self) -> float | None:
         """Get the soonest cooldown expiry time.
 
         Must be called while holding the lock.
@@ -45,7 +50,7 @@ class CredentialCoordinator:
             return None
         return min(self._cooldowns.values())
 
-    def acquire(self, timeout: Optional[float] = None) -> Optional[str]:
+    def acquire(self, timeout: float | None = None) -> str | None:
         """Acquire an available credential.
 
         Args:
@@ -99,7 +104,7 @@ class CredentialCoordinator:
                     self._condition.wait(timeout=wait_time)
                 else:
                     self._condition.wait()
-    
+
     def release(
         self,
         credential: str,
@@ -112,16 +117,25 @@ class CredentialCoordinator:
             credential: Credential to release
             rate_limited: Whether the credential hit a rate limit
             backoff_seconds: Backoff time before credential can be reused
+
+        Raises:
+            ValueError: If credential is not currently checked out.
         """
         with self._condition:
-            if credential in self._in_use:
-                self._in_use.remove(credential)
+            if credential not in self._in_use:
+                preview = f"{credential[:8]}..." if len(credential) > 8 else credential
+                msg = f"Cannot release credential {preview!r}: not currently in use"
+                logger.error(msg)
+                print(f"ERROR: {msg}", file=sys.stderr)
+                raise ValueError(msg)
 
-                if rate_limited and backoff_seconds > 0:
-                    print(f"[CREDENTIAL] Key {credential[:8]}... is rate-limited, backoff: {backoff_seconds}s")
-                    # Put credential in cooldown until backoff expires
-                    self._cooldowns[credential] = time.time() + backoff_seconds
-                else:
-                    self._available.add(credential)
+            self._in_use.remove(credential)
 
-                self._condition.notify()
+            if rate_limited and backoff_seconds > 0:
+                print(f"[CREDENTIAL] Key {credential[:8]}... is rate-limited, backoff: {backoff_seconds}s")
+                # Put credential in cooldown until backoff expires
+                self._cooldowns[credential] = time.time() + backoff_seconds
+            else:
+                self._available.add(credential)
+
+            self._condition.notify()

@@ -8,6 +8,7 @@ Target coverage: >95%
 
 from datetime import datetime
 
+import pytest
 
 from assemblyzero.workflows.scout.prompts import (
     build_gap_analysis_prompt,
@@ -18,7 +19,6 @@ from assemblyzero.workflows.scout.templates import (
     generate_innovation_brief,
     generate_json_output,
 )
-
 
 # =============================================================================
 # Prompts Tests
@@ -247,10 +247,9 @@ class TestGenerateInnovationBrief:
         assert "async support" in result
 
     def test_empty_gap_analysis_fallback(self):
-        """Test fallback message for empty gap analysis."""
-        result = generate_innovation_brief("Topic", [], "")
-
-        assert "No analysis available" in result
+        """Empty gap analysis raises ValueError instead of rendering placeholder (#4609)."""
+        with pytest.raises(ValueError, match="gap_analysis"):
+            generate_innovation_brief("Topic", [], "")
 
     def test_truncates_description(self):
         """Test that long descriptions are truncated to 50 chars."""

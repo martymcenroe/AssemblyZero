@@ -55,6 +55,10 @@ from assemblyzero.workflows.scout.templates import (
 
 def _node_error_detail(result: dict) -> str | None:
     """Return non-empty error description if a scout node reported failure."""
+    if result.get("halt_reason"):
+        return str(result["halt_reason"])
+    if result.get("error_message"):
+        return str(result["error_message"])
     errors = result.get("errors")
     if errors:
         return "; ".join(str(err) for err in errors)
