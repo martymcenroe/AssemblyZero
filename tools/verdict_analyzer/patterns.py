@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import re
+import sys
 from typing import TYPE_CHECKING
+
+from assemblyzero.core import alert
 
 if TYPE_CHECKING:
     from tools.verdict_analyzer.parser import BlockingIssue
@@ -64,11 +67,24 @@ def map_category_to_section(category: str) -> str:
 
     Returns:
         Template section name.
+
+    Raises:
+        ValueError: If category is not in CATEGORY_TO_SECTION.
     """
-    return CATEGORY_TO_SECTION.get(category, "Implementation Notes")
+    if category not in CATEGORY_TO_SECTION:
+        msg = f"ERROR: unknown verdict category {category!r} (valid: {sorted(CATEGORY_TO_SECTION)})"
+        print(msg, file=sys.stderr)
+        alert.alert_operator(
+            what="Unknown verdict category in map_category_to_section",
+            where="tools/verdict_analyzer/patterns.py:map_category_to_section",
+            cause=msg,
+            consequence="refused to fall back to default section; raised ValueError",
+        )
+        raise ValueError(msg)
+    return CATEGORY_TO_SECTION[category]
 
 
-def extract_patterns_from_issues(issues: list["BlockingIssue"]) -> dict[str, int]:
+def extract_patterns_from_issues(issues: list[BlockingIssue]) -> dict[str, int]:
     """Extract and count patterns from blocking issues.
 
     Args:

@@ -16,15 +16,23 @@ Options:
     --report     Write report to file
 """
 
+from __future__ import annotations
+
 import argparse
 import re
+import sys
 from pathlib import Path
-from typing import Dict, List, Tuple
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from assemblyzero.core import alert
 
 # Mapping from old Aletheia numbers to new AssemblyZero paths
 # Format: "old_pattern" -> "new_path"
 # IMPORTANT: Keys must be the FULL filename (before .md) to avoid partial matching
-REFERENCE_MAP: Dict[str, str] = {
+REFERENCE_MAP: dict[str, str] = {
     # Standards (00xx) - full filenames
     "0002-coding-standards": "AssemblyZero:standards/0002-coding-standards",
     "0004-orchestration-protocol": "AssemblyZero:standards/0001-orchestration-protocol",
@@ -106,7 +114,7 @@ REFERENCE_MAP: Dict[str, str] = {
 }
 
 
-def find_references(content: str) -> List[Tuple[str, str, int]]:
+def find_references(content: str) -> list[tuple[str, str, int]]:
     r"""Find all references to old 0xxx patterns in content.
 
     Returns list of (old_pattern, suggested_new, line_number)
@@ -136,9 +144,9 @@ def find_references(content: str) -> List[Tuple[str, str, int]]:
     return matches
 
 
-def scan_project(project_path: Path, verbose: bool = False) -> Dict[Path, List[Tuple[str, str, int]]]:
+def scan_project(project_path: Path, verbose: bool = False) -> dict[Path, list[tuple[str, str, int]]]:
     """Scan all markdown files in project for old references."""
-    results = {}
+    results: dict[Path, list[tuple[str, str, int]]] = {}
 
     for md_file in project_path.rglob("*.md"):
         # Skip certain directories
@@ -156,7 +164,16 @@ def scan_project(project_path: Path, verbose: bool = False) -> Dict[Path, List[T
                     for old, new, line in matches:
                         print(f"  Line {line}: {old} -> {new}")
         except Exception as e:
-            print(f"Warning: Could not read {md_file}: {e}")
+            msg = f"ERROR: could not read {md_file} ({type(e).__name__}): {e}"
+            print(msg, file=sys.stderr)
+            alert.alert_operator(
+                what="Failed reading markdown file during doc-ref scan",
+                where="tools/update-doc-refs.py:scan_project",
+                cause=msg,
+                consequence="stopped doc-ref scan; re-raised exception",
+                repo=str(project_path),
+            )
+            raise
 
     return results
 
@@ -187,13 +204,13 @@ def apply_fixes(file_path: Path, project_path: Path, verbose: bool = False) -> i
             # Pattern 2: Backtick references `0xxx-name` or `0xxx-name.md`
             # Use (?<!\d) to ensure we don't match 0xxx inside 10xxx
             pattern2 = rf'`([^`]*?)(?<!\d)({re.escape(old_pattern)})(\.md)?([^`]*?)`'
-            def backtick_replacer(m):
+            def backtick_replacer(m, _new_path: str = new_path):
                 prefix = m.group(1)
                 suffix = m.group(4)
                 # If there's a path prefix like docs/, remove it
-                if prefix.endswith('docs/') or prefix.endswith('docs\\'):
+                if prefix.endswith(('docs/', 'docs\\')):
                     prefix = prefix[:-5]
-                return f'`{prefix}{new_path}{suffix}`'
+                return f'`{prefix}{_new_path}{suffix}`'
             new_content, count = re.subn(pattern2, backtick_replacer, content, flags=re.IGNORECASE)
             if count > 0:
                 content = new_content
@@ -217,11 +234,19 @@ def apply_fixes(file_path: Path, project_path: Path, verbose: bool = False) -> i
 
         return replacements
     except Exception as e:
-        print(f"Error processing {file_path}: {e}")
-        return 0
+        msg = f"ERROR: could not update {file_path} ({type(e).__name__}): {e}"
+        print(msg, file=sys.stderr)
+        alert.alert_operator(
+            what="Failed applying doc-ref updates to markdown file",
+            where="tools/update-doc-refs.py:apply_fixes",
+            cause=msg,
+            consequence="stopped doc-ref update; re-raised exception",
+            repo=str(project_path),
+        )
+        raise
 
 
-def generate_report(results: Dict[Path, List[Tuple[str, str, int]]], project_path: Path) -> str:
+def generate_report(results: dict[Path, list[tuple[str, str, int]]], project_path: Path) -> str:
     """Generate a markdown report of findings."""
     lines = [
         "# Cross-Reference Update Report",
@@ -247,57 +272,76 @@ def generate_report(results: Dict[Path, List[Tuple[str, str, int]]], project_pat
     return '\n'.join(lines)
 
 
-def main():
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Update documentation cross-references")
     parser.add_argument("--project", required=True, help="Path to project to scan")
     parser.add_argument("--apply", action="store_true", help="Actually modify files (default is scan-only)")
     parser.add_argument("--verbose", action="store_true", help="Show all matches")
     parser.add_argument("--report", help="Write report to file")
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     project_path = Path(args.project).resolve()
     if not project_path.exists():
-        print(f"Error: Project path does not exist: {project_path}")
+        msg = f"ERROR: Project path does not exist: {project_path}"
+        print(msg, file=sys.stderr)
+        alert.alert_operator(
+            what="update-doc-refs project path does not exist",
+            where="tools/update-doc-refs.py:main",
+            cause=msg,
+            consequence="update-doc-refs exited 1",
+        )
         return 1
 
-    print(f"Scanning {project_path} for old references...")
-    results = scan_project(project_path, verbose=args.verbose)
+    try:
+        print(f"Scanning {project_path} for old references...")
+        results = scan_project(project_path, verbose=args.verbose)
 
-    if not results:
-        print("\nNo old references found!")
+        if not results:
+            print("\nNo old references found!")
+            return 0
+
+        total_refs = sum(len(v) for v in results.values())
+        print(f"\nFound {total_refs} references in {len(results)} files")
+
+        # Generate report
+        report = generate_report(results, project_path)
+
+        if args.report:
+            Path(args.report).write_text(report, encoding="utf-8")
+            print(f"\nReport written to: {args.report}")
+
+        if args.apply:
+            print("\nApplying fixes...")
+            total_replacements = 0
+            files_modified = 0
+
+            for file_path in results:
+                count = apply_fixes(file_path, project_path, verbose=args.verbose)
+                if count > 0:
+                    total_replacements += count
+                    files_modified += 1
+
+            print(f"\nDone! Modified {files_modified} files with {total_replacements} replacements.")
+        else:
+            print("\n" + "=" * 60)
+            print(report)
+            print("\n[SCAN ONLY] No files were modified.")
+            print("Use --apply to actually update the files.")
+
         return 0
-
-    total_refs = sum(len(v) for v in results.values())
-    print(f"\nFound {total_refs} references in {len(results)} files")
-
-    # Generate report
-    report = generate_report(results, project_path)
-
-    if args.report:
-        Path(args.report).write_text(report)
-        print(f"\nReport written to: {args.report}")
-
-    if args.apply:
-        print("\nApplying fixes...")
-        total_replacements = 0
-        files_modified = 0
-
-        for file_path in results.keys():
-            count = apply_fixes(file_path, project_path, verbose=args.verbose)
-            if count > 0:
-                total_replacements += count
-                files_modified += 1
-
-        print(f"\nDone! Modified {files_modified} files with {total_replacements} replacements.")
-    else:
-        print("\n" + "="*60)
-        print(report)
-        print("\n[SCAN ONLY] No files were modified.")
-        print("Use --apply to actually update the files.")
-
-    return 0
+    except Exception as exc:  # noqa: BLE001
+        cause = f"{type(exc).__name__}: {exc}"
+        print(f"ERROR: update-doc-refs failed: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="update-doc-refs failed",
+            where="tools/update-doc-refs.py:main",
+            cause=cause,
+            consequence="update-doc-refs exited 1",
+            repo=str(project_path),
+        )
+        return 1
 
 
 if __name__ == "__main__":
-    exit(main())
+    sys.exit(main())

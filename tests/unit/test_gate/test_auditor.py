@@ -17,7 +17,6 @@ from tools.test_gate.auditor import (
 )
 from tools.test_gate.models import AuditEntry, SkippedTest
 
-
 # --- Sample data ---
 
 SAMPLE_AUDIT_BLOCK = """<!-- SKIPPED TEST AUDIT -->
@@ -110,15 +109,14 @@ class TestFindAuditBlock:
         result = find_audit_block(malformed)
         assert result is None
 
-    def test_nonexistent_audit_file_falls_through(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Nonexistent audit file falls through to other sources."""
+    def test_nonexistent_audit_file_raises(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Explicit nonexistent audit file raises FileNotFoundError instead of falling through (#4113)."""
         monkeypatch.chdir(tmp_path)
-        result = find_audit_block(
-            SAMPLE_AUDIT_BLOCK,
-            audit_file=Path("/nonexistent/path.md"),
-        )
-        assert result is not None
-        assert result["source"] == "stdout"
+        with pytest.raises(FileNotFoundError):
+            find_audit_block(
+                SAMPLE_AUDIT_BLOCK,
+                audit_file=tmp_path / "nonexistent.md",
+            )
 
 
 # --- T090: test_validate_audit_match ---
@@ -255,7 +253,7 @@ class TestValidateAudit:
         ]
         audit = parse_audit_block(SAMPLE_AUDIT_BLOCK, source="file")
 
-        unaudited, unverified = validate_audit(skipped, audit)
+        unaudited, _unverified = validate_audit(skipped, audit)
         assert len(unaudited) == 1
         assert unaudited[0]["name"] == "tests/test_new.py::test_something"
 

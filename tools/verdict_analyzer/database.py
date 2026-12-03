@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+import sys
 from pathlib import Path
+from typing import Self
 
+from assemblyzero.core import alert
 from tools.verdict_analyzer.parser import PARSER_VERSION, BlockingIssue, VerdictRecord
 
 logger = logging.getLogger(__name__)
@@ -29,6 +32,7 @@ class VerdictDatabase:
 
         self.conn = sqlite3.connect(str(self.db_path))
         self.conn.row_factory = sqlite3.Row
+        self.conn.execute("PRAGMA foreign_keys = ON")
         self._init_schema()
 
     def _init_schema(self) -> None:
@@ -50,6 +54,20 @@ class VerdictDatabase:
             # Fresh database, create tables
             cursor.execute("INSERT INTO schema_version (version) VALUES (?)", (SCHEMA_VERSION,))
             self._create_tables(cursor)
+        elif row["version"] > SCHEMA_VERSION:
+            msg = (
+                f"ERROR: verdict database {self.db_path} has schema version {row['version']} "
+                f"which is newer than supported SCHEMA_VERSION={SCHEMA_VERSION}"
+            )
+            print(msg, file=sys.stderr)
+            alert.alert_operator(
+                what="Verdict database schema is newer than code",
+                where="tools/verdict_analyzer/database.py:VerdictDatabase._init_schema",
+                cause=msg,
+                consequence="refused to open newer database schema; raised RuntimeError",
+            )
+            self.conn.close()
+            raise RuntimeError(msg)
         elif row["version"] < SCHEMA_VERSION:
             # Need migration
             self._migrate(cursor, row["version"])
@@ -133,10 +151,7 @@ class VerdictDatabase:
             return True
 
         # Check parser version
-        if row["parser_version"] != PARSER_VERSION:
-            return True
-
-        return False
+        return row["parser_version"] != PARSER_VERSION
 
     def upsert_verdict(self, record: VerdictRecord) -> None:
         """Insert or update a verdict record.
@@ -344,7 +359,7 @@ class VerdictDatabase:
         """Close database connection."""
         self.conn.close()
 
-    def __enter__(self) -> "VerdictDatabase":
+    def __enter__(self) -> Self:
         """Context manager entry."""
         return self
 

@@ -9,18 +9,25 @@ import pytest
 
 # Import the modules under test
 from tools.verdict_analyzer import PARSER_VERSION
+from tools.verdict_analyzer.database import VerdictDatabase
 from tools.verdict_analyzer.parser import (
     BlockingIssue,
     VerdictRecord,
     compute_content_hash,
     parse_verdict,
 )
-from tools.verdict_analyzer.database import VerdictDatabase
 from tools.verdict_analyzer.patterns import (
     CATEGORY_TO_SECTION,
+    extract_patterns_from_issues,
     map_category_to_section,
     normalize_pattern,
-    extract_patterns_from_issues,
+)
+from tools.verdict_analyzer.scanner import (
+    discover_verdicts,
+    find_registry,
+    load_registry,
+    scan_repos,
+    validate_verdict_path,
 )
 from tools.verdict_analyzer.template_updater import (
     Recommendation,
@@ -30,14 +37,6 @@ from tools.verdict_analyzer.template_updater import (
     parse_template_sections,
     validate_template_path,
 )
-from tools.verdict_analyzer.scanner import (
-    discover_verdicts,
-    find_registry,
-    load_registry,
-    scan_repos,
-    validate_verdict_path,
-)
-
 
 # Sample verdict content for testing
 LLD_VERDICT_CONTENT = """# 105 - Feature: Verdict Analyzer
@@ -157,7 +156,7 @@ Simple feature with no issues.
 ## 2. Proposed Changes
 Nothing complex.
 """
-        verdict_file = tmp_path / "simple-verdict.md"
+        verdict_file = tmp_path / "lld-simple-verdict.md"
         verdict_file.write_text(content)
         
         record = parse_verdict(verdict_file)
@@ -180,7 +179,7 @@ Feature needs work.
 ### Tier 1
 - Fix the critical bug
 """
-        verdict_file = tmp_path / "conditional-verdict.md"
+        verdict_file = tmp_path / "lld-conditional-verdict.md"
         verdict_file.write_text(content)
         
         record = parse_verdict(verdict_file)
@@ -208,7 +207,7 @@ Testing all tiers.
 ### Tier 3
 - Minor style issue
 """
-        verdict_file = tmp_path / "all-tiers.md"
+        verdict_file = tmp_path / "lld-all-tiers.md"
         verdict_file.write_text(content)
         
         record = parse_verdict(verdict_file)
@@ -283,7 +282,9 @@ class TestPatterns:
         assert map_category_to_section("security") == "Security Considerations"
         assert map_category_to_section("testing") == "Testing Strategy"
         assert map_category_to_section("error_handling") == "Error Handling"
-        assert map_category_to_section("unknown") == "Implementation Notes"
+        assert map_category_to_section("general") == "Implementation Notes"
+        with pytest.raises(ValueError, match="unknown"):
+            map_category_to_section("unknown")
         
         # Verify CATEGORY_TO_SECTION has expected entries
         assert len(CATEGORY_TO_SECTION) >= 10
@@ -410,10 +411,6 @@ More content.
         template = tmp_path / "template.md"
         original = "Original content"
         template.write_text(original)
-        
-        # In dry-run mode, we just don't call atomic_write_template
-        # This tests the function exists and backup is optional
-        new_content = "New content"
         
         # Simulate dry-run by not calling atomic_write
         # Just verify template unchanged
@@ -567,12 +564,9 @@ class TestScanner:
         # Create one real repo
         exists = tmp_path / "exists"
         exists.mkdir()
-        
-        repos = load_registry(registry)
-        
-        # Should only include existing repo
-        assert len(repos) == 1
-        assert exists in repos
+
+        with pytest.raises(FileNotFoundError, match="nonexistent"):
+            load_registry(registry)
 
     def test_150_find_registry_parent_dir(self, tmp_path: Path) -> None:
         """Test finding registry in parent directory."""
@@ -653,7 +647,7 @@ class TestScanner:
         repo = tmp_path / "repo"
         verdict_dir = repo / "docs" / "verdicts"
         verdict_dir.mkdir(parents=True)
-        (verdict_dir / "verdict.md").write_text(LLD_VERDICT_CONTENT)
+        (verdict_dir / "lld-verdict.md").write_text(LLD_VERDICT_CONTENT)
         
         # Create registry
         registry = tmp_path / "project-registry.json"
@@ -666,6 +660,7 @@ class TestScanner:
         
         # Second scan without force - should skip
         count2 = scan_repos(registry, db_path, force=False)
+        assert count2 == 0
         
         # Third scan with force - should reparse
         count3 = scan_repos(registry, db_path, force=True)
@@ -729,7 +724,7 @@ class TestScanner:
             repo = tmp_path / f"repo{i}"
             verdict_dir = repo / "docs" / "verdicts"
             verdict_dir.mkdir(parents=True)
-            (verdict_dir / "verdict.md").write_text(f"""# Feature {i}
+            (verdict_dir / "lld-verdict.md").write_text(f"""# Feature {i}
 
 ## Verdict: APPROVED
 

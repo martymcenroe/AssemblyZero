@@ -10,6 +10,7 @@ import re
 import sys
 from pathlib import Path
 
+from assemblyzero.core import alert
 from tools.test_gate.models import AuditBlock, AuditEntry, SkippedTest
 
 # Sentinel markers for audit blocks
@@ -35,11 +36,22 @@ def find_audit_block(
     Returns None if no audit block found anywhere.
     """
     # 1. Explicit audit file
-    if audit_file is not None and audit_file.is_file():
+    if audit_file is not None:
+        if not audit_file.is_file():
+            msg = f"ERROR: explicit audit file does not exist: {audit_file}"
+            print(msg, file=sys.stderr)
+            alert.alert_operator(
+                what="Explicit test-gate audit file not found",
+                where="tools/test_gate/auditor.py:find_audit_block",
+                cause=msg,
+                consequence="refused to fall through to default audit sources; raised FileNotFoundError",
+            )
+            raise FileNotFoundError(msg)
         content = audit_file.read_text(encoding="utf-8")
         block = _extract_audit_text(content)
         if block is not None:
             return parse_audit_block(block, source="file")
+        return None
 
     # 2. Default .skip-audit.md
     default_path = Path(".skip-audit.md")
@@ -68,9 +80,13 @@ def _extract_audit_text(text: str) -> str | None:
 
     end_idx = text.find(_AUDIT_END, start_idx)
     if end_idx == -1:
-        print(
-            "WARNING: Found SKIPPED TEST AUDIT start marker but no end marker.",
-            file=sys.stderr,
+        msg = "ERROR: Found SKIPPED TEST AUDIT start marker but no end marker."
+        print(msg, file=sys.stderr)
+        alert.alert_operator(
+            what="Malformed SKIPPED TEST AUDIT block (missing end marker)",
+            where="tools/test_gate/auditor.py:_extract_audit_text",
+            cause=msg,
+            consequence="audit block rejected; skipped tests will fail closed as unaudited",
         )
         return None
 
@@ -115,23 +131,32 @@ def parse_audit_block(raw_block: str, source: str = "unknown") -> AuditBlock:
         # Parse data rows
         if header_seen and separator_seen:
             match = _TABLE_ROW.match(stripped)
-            if match:
-                test_pattern = match.group(1).strip()
-                status = match.group(2).strip().upper()
-                justification = match.group(3).strip()
-                owner = match.group(4).strip()
-                expires_raw = match.group(5).strip()
-                expires = expires_raw if expires_raw else None
-
-                entries.append(
-                    AuditEntry(
-                        test_pattern=test_pattern,
-                        status=status,
-                        justification=justification,
-                        owner=owner,
-                        expires=expires,
-                    )
+            if not match:
+                msg = f"ERROR: malformed SKIPPED TEST AUDIT table row: {stripped!r}"
+                print(msg, file=sys.stderr)
+                alert.alert_operator(
+                    what="Malformed table row in SKIPPED TEST AUDIT block",
+                    where="tools/test_gate/auditor.py:parse_audit_block",
+                    cause=msg,
+                    consequence="refused to drop malformed audit row; raised ValueError",
                 )
+                raise ValueError(msg)
+            test_pattern = match.group(1).strip()
+            status = match.group(2).strip().upper()
+            justification = match.group(3).strip()
+            owner = match.group(4).strip()
+            expires_raw = match.group(5).strip()
+            expires = expires_raw if expires_raw else None
+
+            entries.append(
+                AuditEntry(
+                    test_pattern=test_pattern,
+                    status=status,
+                    justification=justification,
+                    owner=owner,
+                    expires=expires,
+                )
+            )
 
     return AuditBlock(
         entries=entries,

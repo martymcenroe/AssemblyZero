@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-import subprocess
-import sys
+import importlib.util
 from pathlib import Path
 
 from tools.test_gate.parser import (
@@ -15,6 +14,13 @@ from tools.test_gate.parser import (
 
 REPO = Path(__file__).resolve().parents[3]
 GATE = REPO / "tools" / "test-gate.py"
+
+
+def _load_gate_main():
+    spec = importlib.util.spec_from_file_location("test_gate_timeout_main", GATE)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.main
 
 
 def _write_sleeping_test(tmp_path: Path, sleep_seconds: int = 3) -> Path:
@@ -33,49 +39,40 @@ def _write_sleeping_test(tmp_path: Path, sleep_seconds: int = 3) -> Path:
     return test_file
 
 
-def test_4758_t1_timeout_1_kills_and_timeout_0_passes(tmp_path: Path) -> None:
+def test_4758_t1_timeout_1_kills_and_timeout_0_passes(tmp_path: Path, capsys, operator_alerts) -> None:
     """#4758 T1 (R1): --timeout 1 kills a 3s sleeping test with non-zero exit; --timeout 0 passes."""
     test_file = _write_sleeping_test(tmp_path, sleep_seconds=3)
+    gate_main = _load_gate_main()
 
-    timed_out = subprocess.run(
-        [sys.executable, str(GATE), str(test_file), "--timeout", "1"],
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-    assert timed_out.returncode != 0
-    assert "pytest timed out after 1 seconds" in timed_out.stderr
+    rc_timed_out = gate_main([str(test_file), "--timeout", "1"])
+    captured = capsys.readouterr()
+    assert rc_timed_out != 0
+    assert "pytest timed out after 1 seconds" in captured.err
+    assert operator_alerts
 
-    no_limit = subprocess.run(
-        [sys.executable, str(GATE), str(test_file), "--timeout", "0"],
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-    assert no_limit.returncode == 0, no_limit.stdout + no_limit.stderr
-    assert "2 passed" in no_limit.stdout
+    rc_no_limit = gate_main([str(test_file), "--timeout", "0"])
+    captured_ok = capsys.readouterr()
+    assert rc_no_limit == 0, captured_ok.out + captured_ok.err
+    assert "2 passed" in captured_ok.out
 
 
-def test_4759_t1_timeout_preserves_collection_line_and_names_sleeping_test(tmp_path: Path) -> None:
+def test_4759_t1_timeout_preserves_collection_line_and_names_sleeping_test(
+    tmp_path: Path, capsys, operator_alerts
+) -> None:
     """#4759 T1 (R1) + #4834: timed-out run prints pytest output before kill even under load."""
     test_file = _write_sleeping_test(tmp_path, sleep_seconds=10)
+    gate_main = _load_gate_main()
 
-    proc = subprocess.run(
-        [sys.executable, str(GATE), str(test_file), "--timeout", "3"],
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-    assert proc.returncode != 0
-    combined = proc.stdout + "\n" + proc.stderr
-    assert "collected 2 items" in proc.stdout, combined
-    assert "test_sleeper.py::test_slow_sleeper" in proc.stdout, combined
-    assert "Last test started:" in proc.stderr, combined
-    assert "test_sleeper.py::test_slow_sleeper" in proc.stderr, combined
-    assert "pytest timed out after 3 seconds" in proc.stderr
+    rc = gate_main([str(test_file), "--timeout", "3"])
+    captured = capsys.readouterr()
+    assert rc != 0
+    combined = captured.out + "\n" + captured.err
+    assert "collected 2 items" in captured.out, combined
+    assert "test_sleeper.py::test_slow_sleeper" in captured.out, combined
+    assert "Last test started:" in captured.err, combined
+    assert "test_sleeper.py::test_slow_sleeper" in captured.err, combined
+    assert "pytest timed out after 3 seconds" in captured.err
+    assert operator_alerts
 
 
 def test_4759_tail_keeps_at_least_50_lines() -> None:
