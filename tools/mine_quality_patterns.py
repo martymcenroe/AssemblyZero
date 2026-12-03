@@ -28,11 +28,17 @@ import json
 import sqlite3
 import sys
 from collections import defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TypedDict
 
 import orjson
+
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from assemblyzero.core import alert
 
 # --- Constants ---
 
@@ -272,7 +278,7 @@ def build_report(
     threshold_triggered = any(p["count"] >= alert_threshold for p in patterns)
 
     return AuditReport(
-        generated_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        generated_at=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         look_back_days=look_back_days,
         event_counts=event_counts,
         top_patterns=patterns,
@@ -335,16 +341,37 @@ def main(argv: list[str] | None = None) -> int:
     """
     args = parse_args(argv)
 
-    since_dt = datetime.now(timezone.utc) - timedelta(days=args.days)
+    since_dt = datetime.now(UTC) - timedelta(days=args.days)
     since_iso = since_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
 
     try:
         events = load_telemetry_events(args.db_path, WATCHED_EVENT_TYPES, since_iso)
     except FileNotFoundError as exc:
-        print(str(exc), file=sys.stderr)
+        print(f"ERROR: {exc}", file=sys.stderr)
+        alert.alert_operator(
+            what="open telemetry database for quality pattern audit",
+            where="tools/mine_quality_patterns.py main",
+            cause=f"FileNotFoundError: {exc}",
+            consequence="quality pattern audit aborted with exit code 1",
+        )
         return 1
     except sqlite3.DatabaseError as exc:
-        print(f"Database error: {exc}", file=sys.stderr)
+        print(f"ERROR: Database error: {exc}", file=sys.stderr)
+        alert.alert_operator(
+            what="query telemetry database for quality pattern audit",
+            where="tools/mine_quality_patterns.py main",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence="quality pattern audit aborted with exit code 1",
+        )
+        return 1
+    except KeyError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        alert.alert_operator(
+            what="validate telemetry database schema",
+            where="tools/mine_quality_patterns.py main",
+            cause=f"KeyError: {exc}",
+            consequence="quality pattern audit aborted with exit code 1",
+        )
         return 1
 
     if not events:
@@ -370,5 +397,24 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+def _cli_entry(argv: list[str] | None = None) -> int:
+    """Entry-point wrapper that alerts the operator on unhandled exceptions."""
+    try:
+        return main(argv)
+    except Exception as exc:  # noqa: BLE001
+        print(
+            f"ERROR: Unhandled exception in mine_quality_patterns: "
+            f"{type(exc).__name__}: {exc}",
+            file=sys.stderr,
+        )
+        alert.alert_operator(
+            what="run quality pattern audit CLI",
+            where="tools/mine_quality_patterns.py _cli_entry",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence="quality pattern audit aborted with exit code 1",
+        )
+        return 1
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(_cli_entry())

@@ -31,6 +31,12 @@ import re
 import sys
 from pathlib import Path
 
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from assemblyzero.core import alert
+
 #: A backticked call expression: `receiver.method(args)` or `func(args)`.
 _IDIOM_RE = re.compile(r"`([a-zA-Z_][a-zA-Z0-9_.]*\([^`]*\))`")
 
@@ -42,8 +48,13 @@ _CORPUS = (
 
 def _corpus_text() -> str:
     if not _CORPUS.exists():
-        print(f"corpus not found: {_CORPUS}", file=sys.stderr)
-        return ""
+        alert.alert_operator(
+            what="load reviewer idiom gate-agreement corpus",
+            where="tools/harvest_reviewer_idioms.py _corpus_text",
+            cause=f"corpus file not found: {_CORPUS}",
+            consequence="cannot distinguish covered vs uncovered idioms; harvesting aborted",
+        )
+        raise FileNotFoundError(f"corpus not found: {_CORPUS}")
     return _CORPUS.read_text(encoding="utf-8")
 
 
@@ -52,7 +63,7 @@ def _call_key(idiom: str) -> str:
     return idiom.split("(", 1)[0] + "("
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--repo", required=True, help="Target repo root")
     ap.add_argument(
@@ -60,17 +71,31 @@ def main() -> int:
         action="store_true",
         help="List every harvested idiom, not just uncovered ones",
     )
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     repo = Path(args.repo)
     lineage = repo / "docs" / "lineage"
     if not lineage.is_dir():
-        print(f"no lineage directory under {repo}", file=sys.stderr)
+        print(f"ERROR: no lineage directory under {repo}", file=sys.stderr)
+        alert.alert_operator(
+            what="locate lineage directory for idiom harvest",
+            where="tools/harvest_reviewer_idioms.py main",
+            cause=f"lineage directory not found: {lineage}",
+            consequence="idiom harvesting aborted with exit code 2",
+            repo=str(repo),
+        )
         return 2
 
     verdicts = sorted(lineage.rglob("*readiness-verdict*.md"))
     if not verdicts:
-        print(f"no readiness verdicts under {lineage}", file=sys.stderr)
+        print(f"ERROR: no readiness verdicts under {lineage}", file=sys.stderr)
+        alert.alert_operator(
+            what="find readiness verdicts for idiom harvest",
+            where="tools/harvest_reviewer_idioms.py main",
+            cause=f"no readiness verdicts found under {lineage}",
+            consequence="idiom harvesting aborted with exit code 2",
+            repo=str(repo),
+        )
         return 2
 
     corpus = _corpus_text()
@@ -78,8 +103,17 @@ def main() -> int:
     for verdict in verdicts:
         try:
             text = verdict.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
+        except OSError as exc:
+            alert.alert_operator(
+                what=f"read readiness verdict {verdict}",
+                where="tools/harvest_reviewer_idioms.py main",
+                cause=f"OSError: {exc}",
+                consequence="idiom harvesting aborted rather than reporting partial coverage",
+                repo=str(repo),
+            )
+            raise RuntimeError(
+                f"Failed to read readiness verdict {verdict}: {exc}"
+            ) from exc
         for m in _IDIOM_RE.finditer(text):
             idiom = m.group(1)
             found.setdefault(idiom, set()).add(
@@ -113,5 +147,24 @@ def main() -> int:
     return 0
 
 
+def _cli_entry(argv: list[str] | None = None) -> int:
+    """Entry-point wrapper that alerts the operator on unhandled exceptions."""
+    try:
+        return main(argv)
+    except Exception as exc:  # noqa: BLE001
+        print(
+            f"ERROR: Unhandled exception in harvest_reviewer_idioms: "
+            f"{type(exc).__name__}: {exc}",
+            file=sys.stderr,
+        )
+        alert.alert_operator(
+            what="harvest reviewer idioms CLI",
+            where="tools/harvest_reviewer_idioms.py _cli_entry",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence="idiom harvesting aborted with exit code 1",
+        )
+        return 1
+
+
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(_cli_entry())

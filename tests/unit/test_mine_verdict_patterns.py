@@ -5,16 +5,17 @@ Issue #308: Tests for parse_verdict_file, classify_issue, mine_patterns.
 
 from pathlib import Path
 
+import pytest
+
 from tools.mine_verdict_patterns import (
-    VerdictInfo,
     Pattern,
-    parse_verdict_file,
+    VerdictInfo,
     classify_issue,
-    mine_patterns,
     format_report,
     main,
+    mine_patterns,
+    parse_verdict_file,
 )
-
 
 SAMPLE_BLOCK_VERDICT = """\
 # LLD Review: 99-feature
@@ -83,9 +84,10 @@ class TestParseVerdictFile:
         assert info.coverage_pct == 100.0
         assert len(info.blocking_issues) == 0
 
-    def test_handles_missing_file(self, tmp_path):
-        info = parse_verdict_file(tmp_path / "nonexistent.md")
-        assert info is None
+    def test_raises_on_missing_file(self, tmp_path, operator_alerts):
+        with pytest.raises(RuntimeError, match="nonexistent.md"):
+            parse_verdict_file(tmp_path / "nonexistent.md")
+        assert len(operator_alerts) == 1
 
 
 class TestClassifyIssue:

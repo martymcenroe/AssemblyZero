@@ -17,11 +17,18 @@ Options:
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import sys
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
+
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from assemblyzero.core import alert
 
 
 @dataclass
@@ -47,21 +54,70 @@ class Pattern:
     suggested_rule: str | None = None
 
 
-def parse_verdict_file(path: Path) -> VerdictInfo | None:
+def _extract_verdict(content: str) -> str | None:
+    """Extract the verdict label across supported markdown and JSON formats."""
+    bold_match = re.search(
+        r"\*\*Verdict:\*\*\s*\*?\*?(\w+)", content, re.IGNORECASE
+    )
+    if bold_match:
+        return bold_match.group(1).upper()
+
+    line_match = re.search(
+        r"^(?:#+\s*)?(?:\w+\s+)?Verdict:\s*\*?\*?(\w+)",
+        content,
+        re.IGNORECASE | re.MULTILINE,
+    )
+    if line_match:
+        return line_match.group(1).upper()
+
+    checkbox_match = re.search(
+        r"##\s*Verdict\b.*?\[[xX]\]\s*\*?\*?(\w+)",
+        content,
+        re.IGNORECASE | re.DOTALL,
+    )
+    if checkbox_match:
+        return checkbox_match.group(1).upper()
+
+    stripped = content.strip()
+    if stripped.startswith("{"):
+        try:
+            payload = json.loads(stripped)
+        except json.JSONDecodeError:
+            payload = None
+        if isinstance(payload, dict):
+            raw_verdict = payload.get("verdict")
+            if isinstance(raw_verdict, str) and raw_verdict.strip():
+                return raw_verdict.strip().upper()
+
+    return None
+
+
+def parse_verdict_file(path: Path) -> VerdictInfo:
     """Parse a verdict markdown file and extract key information."""
     try:
         content = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return None
+    except (OSError, UnicodeDecodeError) as exc:
+        alert.alert_operator(
+            what=f"read verdict file {path}",
+            where="tools/mine_verdict_patterns.py parse_verdict_file",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence="verdict pattern mining aborted rather than skipping an unreadable file",
+        )
+        raise RuntimeError(f"Failed to read verdict file {path}: {exc}") from exc
 
     # Extract issue ID from parent directory
     issue_id = path.parent.name
 
     # Extract verdict
-    verdict_match = re.search(
-        r"\*\*Verdict:\*\*\s*\*?\*?(\w+)", content, re.IGNORECASE
-    )
-    verdict = verdict_match.group(1).upper() if verdict_match else "UNKNOWN"
+    verdict = _extract_verdict(content)
+    if verdict is None:
+        alert.alert_operator(
+            what=f"parse verdict status from {path}",
+            where="tools/mine_verdict_patterns.py parse_verdict_file",
+            cause=f"verdict line not found in {path}",
+            consequence="verdict pattern mining aborted rather than defaulting verdict to UNKNOWN",
+        )
+        raise ValueError(f"Verdict line not found in {path}")
 
     # Extract coverage percentage
     coverage_match = re.search(
@@ -77,9 +133,13 @@ def parse_verdict_file(path: Path) -> VerdictInfo | None:
         # Find specific issue items (lines starting with - [ ] or - [x] or numbered)
         for line in tier1_text.split("\n"):
             line = line.strip()
-            if line.startswith(("- ", "* ", "1.", "2.", "3.")) and len(line) > 10:
-                if "no issues found" not in line.lower() and "no blocking" not in line.lower():
-                    blocking_issues.append(line)
+            if (
+                line.startswith(("- ", "* ", "1.", "2.", "3."))
+                and len(line) > 10
+                and "no issues found" not in line.lower()
+                and "no blocking" not in line.lower()
+            ):
+                blocking_issues.append(line)
 
     # Extract missing test scenarios
     missing_tests: list[str] = []
@@ -372,13 +432,25 @@ def main(argv: list[str] | None = None) -> int:
 
     lineage_dir = Path(args.lineage_dir)
     if not lineage_dir.exists():
-        print(f"Error: lineage directory not found: {lineage_dir}", file=sys.stderr)
+        print(f"ERROR: lineage directory not found: {lineage_dir}", file=sys.stderr)
+        alert.alert_operator(
+            what="open lineage directory for verdict pattern mining",
+            where="tools/mine_verdict_patterns.py main",
+            cause=f"lineage directory not found: {lineage_dir}",
+            consequence="verdict pattern mining aborted with exit code 1",
+        )
         return 1
 
-    # Find all verdict files
-    verdict_files = sorted(lineage_dir.glob("*/*verdict*.md"))
+    # Find all verdict files (*-verdict.md excludes non-verdict prompt/response files)
+    verdict_files = sorted(lineage_dir.glob("*/*-verdict.md"))
     if not verdict_files:
-        print(f"No verdict files found in {lineage_dir}", file=sys.stderr)
+        print(f"ERROR: no verdict files found in {lineage_dir}", file=sys.stderr)
+        alert.alert_operator(
+            what="find verdict files for pattern mining",
+            where="tools/mine_verdict_patterns.py main",
+            cause=f"no verdict files found in {lineage_dir}",
+            consequence="verdict pattern mining aborted with exit code 1",
+        )
         return 1
 
     print(f"Scanning {len(verdict_files)} verdict files...")
@@ -386,9 +458,11 @@ def main(argv: list[str] | None = None) -> int:
     # Parse all verdicts
     verdicts = []
     for vf in verdict_files:
-        info = parse_verdict_file(vf)
-        if info:
-            verdicts.append(info)
+        try:
+            verdicts.append(parse_verdict_file(vf))
+        except (RuntimeError, ValueError) as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
 
     print(f"Parsed {len(verdicts)} verdicts successfully")
 
@@ -407,5 +481,24 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+def _cli_entry(argv: list[str] | None = None) -> int:
+    """Entry-point wrapper that alerts the operator on unhandled exceptions."""
+    try:
+        return main(argv)
+    except Exception as exc:  # noqa: BLE001
+        print(
+            f"ERROR: Unhandled exception in mine_verdict_patterns: "
+            f"{type(exc).__name__}: {exc}",
+            file=sys.stderr,
+        )
+        alert.alert_operator(
+            what="run verdict pattern mining CLI",
+            where="tools/mine_verdict_patterns.py _cli_entry",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence="verdict pattern mining aborted with exit code 1",
+        )
+        return 1
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(_cli_entry())
