@@ -12,6 +12,8 @@ import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).parent.parent / "tools"))
 
 from backfill_canonical_labels import (
@@ -21,7 +23,6 @@ from backfill_canonical_labels import (
     list_fleet_repos,
     process_repo,
 )
-
 
 # ===========================================================================
 # label_state — classify what gh label create --force would do
@@ -79,16 +80,18 @@ class TestGetExistingLabels:
         assert labels["implementation"]["description"] == "In flight"
 
     @patch("backfill_canonical_labels.run")
-    def test_T110_returns_none_on_gh_error(self, mock_run):
+    def test_T110_raises_on_gh_error(self, mock_run):
         mock_run.return_value = MagicMock(
             returncode=1, stdout="", stderr="repo not found",
         )
-        assert get_existing_labels("some-repo") is None
+        with pytest.raises(RuntimeError, match="repo not found"):
+            get_existing_labels("some-repo")
 
     @patch("backfill_canonical_labels.run")
-    def test_T120_returns_none_on_malformed_json(self, mock_run):
+    def test_T120_raises_on_malformed_json(self, mock_run):
         mock_run.return_value = MagicMock(returncode=0, stdout="not json")
-        assert get_existing_labels("some-repo") is None
+        with pytest.raises(ValueError, match="not valid JSON"):
+            get_existing_labels("some-repo")
 
 
 # ===========================================================================
@@ -112,14 +115,16 @@ class TestListFleetRepos:
         assert list_fleet_repos() == ["Alpha", "Beta", "Zeta"]
 
     @patch("backfill_canonical_labels.run")
-    def test_T210_returns_empty_on_gh_error(self, mock_run):
+    def test_T210_raises_on_gh_error(self, mock_run):
         mock_run.return_value = MagicMock(returncode=1, stdout="", stderr="oops")
-        assert list_fleet_repos() == []
+        with pytest.raises(RuntimeError, match="oops"):
+            list_fleet_repos()
 
     @patch("backfill_canonical_labels.run")
-    def test_T220_returns_empty_on_malformed_json(self, mock_run):
+    def test_T220_raises_on_malformed_json(self, mock_run):
         mock_run.return_value = MagicMock(returncode=0, stdout="not json")
-        assert list_fleet_repos() == []
+        with pytest.raises(ValueError, match="not valid JSON"):
+            list_fleet_repos()
 
 
 # ===========================================================================
@@ -193,6 +198,6 @@ class TestProcessRepo:
 
     @patch("backfill_canonical_labels.get_existing_labels")
     def test_T430_error_when_label_list_fails(self, mock_get):
-        mock_get.return_value = None
+        mock_get.side_effect = RuntimeError("gh label list failed (exit 1): forbidden")
         result = process_repo("some-repo", dry_run=False)
-        assert result.error != ""
+        assert "forbidden" in result.error

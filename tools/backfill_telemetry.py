@@ -16,29 +16,35 @@ import json
 import os
 import sys
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from assemblyzero.core import alert
 from assemblyzero.telemetry.emitter import _build_event, _get_dynamo_client
 
 
+class _AlertedTelemetryBackfillError(RuntimeError):
+    """Error already logged to stderr and alerted to the operator (#4665)."""
+
+
 def parse_usage_log(path: Path) -> list[dict]:
-    """Parse ~/.unleashed-usage.log → session.start events."""
+    """Parse usage log into session.start events; raises on missing file or bad lines (#4665)."""
     events = []
     if not path.exists():
-        print(f"  Skipped: {path} not found")
-        return events
+        raise FileNotFoundError(f"usage log not found: {path}")
 
-    with open(path) as f:
-        for line in f:
-            line = line.strip()
+    with open(path, encoding="utf-8") as f:
+        for lineno, raw_line in enumerate(f, 1):
+            line = raw_line.strip()
             if not line:
                 continue
             parts = line.split("\t")
             if len(parts) < 4:
-                continue
+                raise ValueError(
+                    f"malformed usage log line {path}:{lineno}: expected >=4 tab fields, got {len(parts)}"
+                )
 
             ts_str, _mode, cwd, version = parts[0], parts[1], parts[2], parts[3]
             repo = os.path.basename(cwd) if cwd else "unknown"
@@ -50,16 +56,18 @@ def parse_usage_log(path: Path) -> list[dict]:
             # Override timestamp with historical one
             try:
                 dt = datetime.fromisoformat(ts_str)
-                event["timestamp"] = dt.astimezone(timezone.utc).isoformat()
-                event["sk"] = f"EVENT#{event['timestamp']}#{uuid.uuid4().hex[:12]}"
-                event["gsi1sk"] = event["timestamp"]
-                event["gsi2sk"] = event["timestamp"]
-                date_str = dt.strftime("%Y-%m-%d")
-                event["gsi3pk"] = f"DATE#{date_str}"
-                event["gsi3sk"] = f"REPO#{repo}#EVENT#{event['timestamp']}"
-                event["ttl"] = int(dt.timestamp()) + (90 * 86400)
-            except Exception:
-                continue
+            except ValueError as exc:
+                raise ValueError(
+                    f"invalid timestamp {ts_str!r} in {path}:{lineno}: {exc}"
+                ) from exc
+            event["timestamp"] = dt.astimezone(UTC).isoformat()
+            event["sk"] = f"EVENT#{event['timestamp']}#{uuid.uuid4().hex[:12]}"
+            event["gsi1sk"] = event["timestamp"]
+            event["gsi2sk"] = event["timestamp"]
+            date_str = dt.strftime("%Y-%m-%d")
+            event["gsi3pk"] = f"DATE#{date_str}"
+            event["gsi3sk"] = f"REPO#{repo}#EVENT#{event['timestamp']}"
+            event["ttl"] = int(dt.timestamp()) + (90 * 86400)
 
             events.append(event)
 
@@ -68,22 +76,23 @@ def parse_usage_log(path: Path) -> list[dict]:
 
 
 def parse_friction_logs(logs_dir: Path) -> list[dict]:
-    """Parse unleashed/logs/friction-*.jsonl → approval.permission events."""
+    """Parse friction-*.jsonl files into approval.permission events; raises on errors (#4665)."""
     events = []
     if not logs_dir.exists():
-        print(f"  Skipped: {logs_dir} not found")
-        return events
+        raise FileNotFoundError(f"friction logs directory not found: {logs_dir}")
 
     for jsonl_file in sorted(logs_dir.glob("friction-*.jsonl")):
-        with open(jsonl_file) as f:
-            for line in f:
-                line = line.strip()
+        with open(jsonl_file, encoding="utf-8") as f:
+            for lineno, raw_line in enumerate(f, 1):
+                line = raw_line.strip()
                 if not line:
                     continue
                 try:
                     record = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
+                except json.JSONDecodeError as exc:
+                    raise ValueError(
+                        f"corrupt JSON in friction log {jsonl_file}:{lineno}: {exc}"
+                    ) from exc
 
                 event = _build_event("approval.permission", metadata={
                     "event_type": record.get("type", "permission_prompt"),
@@ -96,19 +105,20 @@ def parse_friction_logs(logs_dir: Path) -> list[dict]:
                 ts_str = record.get("ts", "")
                 if ts_str:
                     try:
-                        dt = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
-                        event["timestamp"] = dt.isoformat()
-                        event["sk"] = f"EVENT#{event['timestamp']}#{uuid.uuid4().hex[:12]}"
-                        event["gsi1sk"] = event["timestamp"]
-                        event["gsi2sk"] = event["timestamp"]
-                        date_str = dt.strftime("%Y-%m-%d")
-                        event["gsi3pk"] = f"DATE#{date_str}"
-                        event["gsi3sk"] = f"REPO#unknown#EVENT#{event['timestamp']}"
-                        event["ttl"] = int(dt.timestamp()) + (90 * 86400)
-                    except Exception:
-                        pass
+                        dt = datetime.fromisoformat(ts_str)
+                    except ValueError as exc:
+                        raise ValueError(
+                            f"invalid timestamp {ts_str!r} in friction log {jsonl_file}:{lineno}: {exc}"
+                        ) from exc
+                    event["timestamp"] = dt.isoformat()
+                    event["sk"] = f"EVENT#{event['timestamp']}#{uuid.uuid4().hex[:12]}"
+                    event["gsi1sk"] = event["timestamp"]
+                    event["gsi2sk"] = event["timestamp"]
+                    date_str = dt.strftime("%Y-%m-%d")
+                    event["gsi3pk"] = f"DATE#{date_str}"
+                    event["gsi3sk"] = f"REPO#unknown#EVENT#{event['timestamp']}"
+                    event["ttl"] = int(dt.timestamp()) + (90 * 86400)
 
-                # Actor is always claude for unleashed sessions
                 event["actor"] = "claude"
                 event["gsi1pk"] = "ACTOR#claude"
                 events.append(event)
@@ -118,22 +128,23 @@ def parse_friction_logs(logs_dir: Path) -> list[dict]:
 
 
 def parse_workflow_logs(active_dir: Path) -> list[dict]:
-    """Parse AssemblyZero/logs/active/*.jsonl → workflow.* events."""
+    """Parse AssemblyZero/logs/active/*.jsonl -> workflow.* events; raises on errors (#4665)."""
     events = []
     if not active_dir.exists():
-        print(f"  Skipped: {active_dir} not found")
-        return events
+        raise FileNotFoundError(f"workflow logs directory not found: {active_dir}")
 
     for jsonl_file in sorted(active_dir.glob("*.jsonl")):
         with open(jsonl_file, encoding="utf-8", errors="replace") as f:
-            for line in f:
-                line = line.strip()
+            for lineno, raw_line in enumerate(f, 1):
+                line = raw_line.strip()
                 if not line:
                     continue
                 try:
                     record = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
+                except json.JSONDecodeError as exc:
+                    raise ValueError(
+                        f"corrupt JSON in workflow log {jsonl_file}:{lineno}: {exc}"
+                    ) from exc
 
                 verdict = record.get("verdict", "")
                 if verdict in ("APPROVED", "DRAFTED"):
@@ -156,16 +167,18 @@ def parse_workflow_logs(active_dir: Path) -> list[dict]:
                 if ts_str:
                     try:
                         dt = datetime.fromisoformat(ts_str)
-                        event["timestamp"] = dt.isoformat()
-                        event["sk"] = f"EVENT#{event['timestamp']}#{uuid.uuid4().hex[:12]}"
-                        event["gsi1sk"] = event["timestamp"]
-                        event["gsi2sk"] = event["timestamp"]
-                        date_str = dt.strftime("%Y-%m-%d")
-                        event["gsi3pk"] = f"DATE#{date_str}"
-                        event["gsi3sk"] = f"REPO#AssemblyZero#EVENT#{event['timestamp']}"
-                        event["ttl"] = int(dt.timestamp()) + (90 * 86400)
-                    except Exception:
-                        pass
+                    except ValueError as exc:
+                        raise ValueError(
+                            f"invalid timestamp {ts_str!r} in workflow log {jsonl_file}:{lineno}: {exc}"
+                        ) from exc
+                    event["timestamp"] = dt.isoformat()
+                    event["sk"] = f"EVENT#{event['timestamp']}#{uuid.uuid4().hex[:12]}"
+                    event["gsi1sk"] = event["timestamp"]
+                    event["gsi2sk"] = event["timestamp"]
+                    date_str = dt.strftime("%Y-%m-%d")
+                    event["gsi3pk"] = f"DATE#{date_str}"
+                    event["gsi3sk"] = f"REPO#AssemblyZero#EVENT#{event['timestamp']}"
+                    event["ttl"] = int(dt.timestamp()) + (90 * 86400)
 
                 events.append(event)
 
@@ -173,10 +186,7 @@ def parse_workflow_logs(active_dir: Path) -> list[dict]:
     return events
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Backfill historical logs into telemetry DynamoDB")
-    parser.add_argument("--dry-run", action="store_true", help="Preview only, don't write to DynamoDB")
-    args = parser.parse_args()
+def _run_backfill(args: argparse.Namespace) -> None:
 
     print("Backfill: Parsing historical logs...")
 
@@ -207,22 +217,58 @@ def main():
     # Write to DynamoDB
     client = _get_dynamo_client()
     if client is None:
-        print("ERROR: Could not initialize DynamoDB client")
-        sys.exit(1)
+        cause = "Could not initialize DynamoDB client (_get_dynamo_client returned None)"
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="backfill_telemetry DynamoDB client unavailable",
+            where="tools/backfill_telemetry.py:_run_backfill",
+            cause=cause,
+            consequence="telemetry backfill aborted with exit 1",
+        )
+        raise _AlertedTelemetryBackfillError(cause)
 
     written = 0
-    errors = 0
-    for event in all_events:
+    for idx, event in enumerate(all_events, 1):
         try:
             client.put_item(Item=event)
-            written += 1
-        except Exception as e:
-            errors += 1
-            if errors <= 3:
-                print(f"  Error writing event: {e}")
+        except Exception as exc:
+            cause = (
+                f"DynamoDB put_item failed at event {idx}/{len(all_events)} "
+                f"({event.get('event_type', '?')}): {type(exc).__name__}: {exc}"
+            )
+            print(f"ERROR: {cause}", file=sys.stderr)
+            alert.alert_operator(
+                what="backfill_telemetry DynamoDB write failed",
+                where="tools/backfill_telemetry.py:_run_backfill",
+                cause=cause,
+                consequence=f"telemetry backfill stopped after {written} written",
+            )
+            raise _AlertedTelemetryBackfillError(cause) from exc
+        written += 1
 
-    print(f"\nBackfill complete: {written} written, {errors} errors")
+    print(f"\nBackfill complete: {written} written, 0 errors")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Backfill historical logs into telemetry DynamoDB")
+    parser.add_argument("--dry-run", action="store_true", help="Preview only, don't write to DynamoDB")
+    args = parser.parse_args(argv)
+    try:
+        _run_backfill(args)
+        return 0
+    except _AlertedTelemetryBackfillError:
+        return 1
+    except Exception as exc:  # noqa: BLE001
+        cause = f"{type(exc).__name__}: {exc}"
+        print(f"ERROR: backfill_telemetry failed: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="backfill_telemetry failed",
+            where="tools/backfill_telemetry.py:main",
+            cause=cause,
+            consequence="telemetry backfill aborted with exit 1",
+        )
+        return 1
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

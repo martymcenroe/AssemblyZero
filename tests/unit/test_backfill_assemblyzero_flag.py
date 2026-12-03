@@ -13,6 +13,8 @@ import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).parent.parent / "tools"))
 
 from backfill_assemblyzero_flag import (
@@ -24,7 +26,6 @@ from backfill_assemblyzero_flag import (
     is_unleashed_json_clean,
     needs_flip,
 )
-
 
 # ===========================================================================
 # needs_flip
@@ -62,11 +63,12 @@ class TestNeedsFlip:
         )
         assert needs_flip(p) is False
 
-    def test_T050_invalid_json_returns_false(self, tmp_path):
-        """Unparseable JSON → return False (caller decides what to do)."""
+    def test_T050_invalid_json_raises(self, tmp_path):
+        """Unparseable JSON raises loudly instead of returning False (#4662)."""
         p = tmp_path / ".unleashed.json"
         p.write_text("{not valid json!!", encoding="utf-8")
-        assert needs_flip(p) is False
+        with pytest.raises(ValueError, match="cannot read or parse"):
+            needs_flip(p)
 
 
 # ===========================================================================
@@ -143,9 +145,10 @@ class TestDiscoverRepos:
         assert "AssemblyZero" not in names
         assert "OtherRepo" in names
 
-    def test_T220_returns_empty_when_projects_root_missing(self, tmp_path):
+    def test_T220_raises_when_projects_root_missing(self, tmp_path):
         nonexistent = tmp_path / "does-not-exist"
-        assert discover_repos(nonexistent) == []
+        with pytest.raises(FileNotFoundError, match="Projects root does not exist"):
+            discover_repos(nonexistent)
 
     def test_T230_skips_non_directories(self, tmp_path):
         """A file in projects-root (not a dir) is ignored."""
@@ -209,10 +212,11 @@ class TestIsUnleashedJsonClean:
         assert is_unleashed_json_clean(tmp_path) is False
 
     @patch("backfill_assemblyzero_flag.run")
-    def test_T320_returns_false_on_git_error(self, mock_run, tmp_path):
-        """Non-zero exit (not a git repo, etc.) → not safe."""
+    def test_T320_raises_on_git_error(self, mock_run, tmp_path):
+        """Non-zero exit (not a git repo, etc.) raises with stderr (#4662)."""
         mock_run.return_value = MagicMock(returncode=128, stdout="", stderr="not a git repo")
-        assert is_unleashed_json_clean(tmp_path) is False
+        with pytest.raises(RuntimeError, match="not a git repo"):
+            is_unleashed_json_clean(tmp_path)
 
 
 class TestCurrentBranch:
@@ -231,11 +235,12 @@ class TestCurrentBranch:
         assert current_branch(tmp_path) == "feature-foo"
 
     @patch("backfill_assemblyzero_flag.run")
-    def test_T420_returns_none_on_error(self, mock_run, tmp_path):
+    def test_T420_raises_on_error(self, mock_run, tmp_path):
         mock_run.return_value = MagicMock(
             returncode=128, stdout="", stderr="not a git repo",
         )
-        assert current_branch(tmp_path) is None
+        with pytest.raises(RuntimeError, match="not a git repo"):
+            current_branch(tmp_path)
 
 
 class TestIsSafeToBackfill:
