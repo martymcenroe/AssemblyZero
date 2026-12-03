@@ -19,7 +19,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent.parent / "tools"))
 
-import dependabot_review  # noqa: E402
+import dependabot_review
 
 # #4743: no test here may start `gh`, or git against a network remote.
 pytestmark = pytest.mark.usefixtures("no_network_commands")
@@ -378,7 +378,7 @@ class TestProcessPrDeferralStaleBranchPriority:
     """Issue #994: in the deferral path, staleness check supersedes
     multi-package recreate. Both can be true simultaneously; rebase first."""
 
-    def _stub_pipeline(self, monkeypatch, exit_code, package_count, is_stale):
+    def _stub_pipeline(self, monkeypatch, tmp_path, exit_code, package_count, is_stale):
         """Stub the pieces of process_pr we need to exercise the deferral branch."""
         monkeypatch.setattr(dependabot_review, "verify_author", lambda pr: True)
         # #1992: base reads green -> failures are NOT exonerable, so
@@ -388,7 +388,13 @@ class TestProcessPrDeferralStaleBranchPriority:
         monkeypatch.setattr(
             dependabot_review,
             "create_audit_worktree",
-            lambda main_repo, pr_number: (Path("/tmp/fake"), "fake-branch"),
+            lambda main_repo, pr_number: (tmp_path / "fake", "fake-branch"),
+        )
+        # #4754: stub cleanup_worktree so these unit tests never spawn real local git.
+        monkeypatch.setattr(
+            dependabot_review,
+            "cleanup_worktree",
+            lambda main_repo, worktree, branch: None,
         )
         monkeypatch.setattr(
             dependabot_review,
@@ -414,7 +420,7 @@ class TestProcessPrDeferralStaleBranchPriority:
         monkeypatch.setattr(dependabot_review, "count_packages", lambda body: package_count)
         monkeypatch.setattr(dependabot_review, "is_pr_branch_stale", lambda pr, repo: is_stale)
 
-    def test_stale_branch_triggers_rebase_not_recreate(self, monkeypatch):
+    def test_stale_branch_triggers_rebase_not_recreate(self, monkeypatch, tmp_path):
         actions: list[str] = []
         monkeypatch.setattr(
             dependabot_review, "comment_on_pr",
@@ -429,19 +435,19 @@ class TestProcessPrDeferralStaleBranchPriority:
             lambda pr_number, repo: actions.append("RECREATE"),
         )
 
-        self._stub_pipeline(monkeypatch, exit_code=1, package_count=3, is_stale=True)
+        self._stub_pipeline(monkeypatch, tmp_path, exit_code=1, package_count=3, is_stale=True)
         pr = dependabot_review.PRInfo(
             number=42, title="t", author_login="app/dependabot",
             body="fake", head_ref="r",
         )
-        result = dependabot_review.process_pr(pr, "owner/repo", Path("/tmp/main"))
+        result = dependabot_review.process_pr(pr, "owner/repo", tmp_path / "main")
         assert result == "deferred"
         assert "REBASE" in actions
         assert "RECREATE" not in actions, (
             "staleness diagnosis should preempt recreate — rebase is cheaper"
         )
 
-    def test_current_branch_multi_package_still_recreates(self, monkeypatch):
+    def test_current_branch_multi_package_still_recreates(self, monkeypatch, tmp_path):
         """Existing behavior preserved when staleness check returns False."""
         actions: list[str] = []
         monkeypatch.setattr(
@@ -457,17 +463,17 @@ class TestProcessPrDeferralStaleBranchPriority:
             lambda pr_number, repo: actions.append("RECREATE"),
         )
 
-        self._stub_pipeline(monkeypatch, exit_code=1, package_count=3, is_stale=False)
+        self._stub_pipeline(monkeypatch, tmp_path, exit_code=1, package_count=3, is_stale=False)
         pr = dependabot_review.PRInfo(
             number=42, title="t", author_login="app/dependabot",
             body="fake", head_ref="r",
         )
-        result = dependabot_review.process_pr(pr, "owner/repo", Path("/tmp/main"))
+        result = dependabot_review.process_pr(pr, "owner/repo", tmp_path / "main")
         assert result == "deferred"
         assert "RECREATE" in actions
         assert "REBASE" not in actions
 
-    def test_current_branch_single_package_neither_action(self, monkeypatch):
+    def test_current_branch_single_package_neither_action(self, monkeypatch, tmp_path):
         """Current + single-package failure: just the test-failure comment, no auto-action."""
         actions: list[str] = []
         monkeypatch.setattr(
@@ -483,15 +489,29 @@ class TestProcessPrDeferralStaleBranchPriority:
             lambda pr_number, repo: actions.append("RECREATE"),
         )
 
-        self._stub_pipeline(monkeypatch, exit_code=1, package_count=1, is_stale=False)
+        self._stub_pipeline(monkeypatch, tmp_path, exit_code=1, package_count=1, is_stale=False)
         pr = dependabot_review.PRInfo(
             number=42, title="t", author_login="app/dependabot",
             body="fake", head_ref="r",
         )
-        result = dependabot_review.process_pr(pr, "owner/repo", Path("/tmp/main"))
+        result = dependabot_review.process_pr(pr, "owner/repo", tmp_path / "main")
         assert result == "deferred"
         assert "REBASE" not in actions
         assert "RECREATE" not in actions
+
+    def test_deferral_tests_start_no_subprocess(self, monkeypatch, tmp_path):
+        """#4754 Test 1 (AC1): none of the three deferral paths spawns any subprocess."""
+        started: list[object] = []
+
+        def _record_popen(self_proc, args, *rest, **kwargs):
+            started.append(args)
+            raise RuntimeError(f"unexpected subprocess started in unit test: {args!r}")
+
+        monkeypatch.setattr(subprocess.Popen, "__init__", _record_popen)
+        self.test_stale_branch_triggers_rebase_not_recreate(monkeypatch, tmp_path)
+        self.test_current_branch_multi_package_still_recreates(monkeypatch, tmp_path)
+        self.test_current_branch_single_package_neither_action(monkeypatch, tmp_path)
+        assert started == []
 
 
 class TestRunTestsDisablesBytecode:
@@ -548,7 +568,7 @@ class TestCleanupWorktreeNoGitRestore:
 
     def test_never_invokes_git_restore_when_dirty(self, monkeypatch, tmp_path):
         # Even with a dirty tree, the banned restore must NOT appear.
-        result, commands = self._run_cleanup(
+        _result, commands = self._run_cleanup(
             monkeypatch, tmp_path, dirt=" M docs/0003-file-inventory.md"
         )
         assert not any("restore" in c for c in commands), \
@@ -619,13 +639,13 @@ class TestExitCodeFiveIsPass:
             body="Updates `foo`", head_ref="dependabot/pip/foo",
         )
 
-    def test_exit_5_does_not_defer(self, monkeypatch, capsys):
+    def test_exit_5_does_not_defer(self, monkeypatch, capsys, tmp_path):
         """The bug: clean test-less PR with pytest exit 5 must NOT be deferred."""
         self._stub_inner_pipeline(monkeypatch, exit_code=5)
         calls = self._track_review_comments(monkeypatch)
 
         result = dependabot_review._process_pr_inside_worktree(
-            self._pr(), "owner/repo", Path("/tmp/wt"),
+            self._pr(), "owner/repo", tmp_path / "wt",
         )
 
         # The deferral path posts a review-comment containing "FAILED".
@@ -637,33 +657,33 @@ class TestExitCodeFiveIsPass:
         # Result must not be 'deferred' -- we took the green path.
         assert result != "deferred", f"exit 5 must not defer; got {result!r}"
 
-    def test_exit_5_logs_treating_as_pass(self, monkeypatch, capsys):
+    def test_exit_5_logs_treating_as_pass(self, monkeypatch, capsys, tmp_path):
         """The fix must log loudly so operators see why a no-tests repo passed."""
         self._stub_inner_pipeline(monkeypatch, exit_code=5)
         self._track_review_comments(monkeypatch)
 
         dependabot_review._process_pr_inside_worktree(
-            self._pr(), "owner/repo", Path("/tmp/wt"),
+            self._pr(), "owner/repo", tmp_path / "wt",
         )
 
         out = capsys.readouterr().out
         assert "no tests collected" in out
         assert "treating as PASS" in out
 
-    def test_exit_0_unchanged_green_path(self, monkeypatch):
+    def test_exit_0_unchanged_green_path(self, monkeypatch, tmp_path):
         """Exit 0 (tests passed) must continue to take the green path."""
         self._stub_inner_pipeline(monkeypatch, exit_code=0)
         calls = self._track_review_comments(monkeypatch)
 
         result = dependabot_review._process_pr_inside_worktree(
-            self._pr(), "owner/repo", Path("/tmp/wt"),
+            self._pr(), "owner/repo", tmp_path / "wt",
         )
 
         failed_comments = [body for _, body in calls if "FAILED" in body]
         assert not failed_comments
         assert result != "deferred"
 
-    def test_exit_1_still_defers(self, monkeypatch):
+    def test_exit_1_still_defers(self, monkeypatch, tmp_path):
         """Real test failure (exit 1) must still defer -- existing behavior."""
         self._stub_inner_pipeline(monkeypatch, exit_code=1)
         # Stub the deferral-only helpers we'd otherwise miss.
@@ -673,7 +693,7 @@ class TestExitCodeFiveIsPass:
         calls = self._track_review_comments(monkeypatch)
 
         result = dependabot_review._process_pr_inside_worktree(
-            self._pr(), "owner/repo", Path("/tmp/wt"),
+            self._pr(), "owner/repo", tmp_path / "wt",
         )
 
         failed_comments = [body for _, body in calls if "FAILED (exit 1)" in body]
@@ -726,13 +746,13 @@ class TestWaitForMergeableTimeoutDeferred:
                 stdout=f'"{final_state}"', stderr=""),
         )
 
-    def test_blocked_after_timeout_returns_deferred(self, monkeypatch, capsys):
+    def test_blocked_after_timeout_returns_deferred(self, monkeypatch, capsys, tmp_path):
         """The exact #84/#47 case: cerberus did not approve before timeout."""
         self._stub_to_wait_for_mergeable(monkeypatch)
         self._stub_wait_then_final_state(monkeypatch, "blocked")
 
         result = dependabot_review._process_pr_inside_worktree(
-            self._pr(), "owner/repo", Path("/tmp/wt"),
+            self._pr(), "owner/repo", tmp_path / "wt",
         )
 
         assert result == "deferred", (
@@ -743,7 +763,7 @@ class TestWaitForMergeableTimeoutDeferred:
         assert "DEFER" in out
         assert "#1399" in out
 
-    def test_behind_returns_errored_with_rebase(self, monkeypatch):
+    def test_behind_returns_errored_with_rebase(self, monkeypatch, tmp_path):
         """#1975: `behind` no longer waits out the poll budget.
 
         It was previously treated as transient and deferred after the full
@@ -760,7 +780,7 @@ class TestWaitForMergeableTimeoutDeferred:
             lambda pr, repo: rebase_calls.append(pr))
         self._stub_wait_then_final_state(monkeypatch, "behind")
         result = dependabot_review._process_pr_inside_worktree(
-            self._pr(), "owner/repo", Path("/tmp/wt"),
+            self._pr(), "owner/repo", tmp_path / "wt",
         )
         assert result == "errored"
         assert rebase_calls, "a `behind` PR must get a rebase request"
@@ -794,16 +814,16 @@ class TestWaitForMergeableTimeoutDeferred:
         assert len(polls) == 1, f"must bail on first poll, saw {len(polls)}"
         assert sleeps == [], "must not sleep through the poll interval"
 
-    def test_unknown_after_timeout_returns_deferred(self, monkeypatch):
+    def test_unknown_after_timeout_returns_deferred(self, monkeypatch, tmp_path):
         """`unknown` = GitHub still computing; also transient."""
         self._stub_to_wait_for_mergeable(monkeypatch)
         self._stub_wait_then_final_state(monkeypatch, "unknown")
         result = dependabot_review._process_pr_inside_worktree(
-            self._pr(), "owner/repo", Path("/tmp/wt"),
+            self._pr(), "owner/repo", tmp_path / "wt",
         )
         assert result == "deferred"
 
-    def test_dirty_returns_errored_with_rebase(self, monkeypatch):
+    def test_dirty_returns_errored_with_rebase(self, monkeypatch, tmp_path):
         """`dirty` = merge conflict, NOT transient. Existing behavior
         preserved: errored + @dependabot rebase requested."""
         self._stub_to_wait_for_mergeable(monkeypatch)
@@ -812,7 +832,7 @@ class TestWaitForMergeableTimeoutDeferred:
                             lambda pr, repo: rebase_calls.append((pr, repo)))
         self._stub_wait_then_final_state(monkeypatch, "dirty")
         result = dependabot_review._process_pr_inside_worktree(
-            self._pr(), "owner/repo", Path("/tmp/wt"),
+            self._pr(), "owner/repo", tmp_path / "wt",
         )
         assert result == "errored"
         assert rebase_calls == [(42, "owner/repo")], (
@@ -929,7 +949,7 @@ class TestPipelineSkippedForNonPythonPR:
             body="", head_ref="dependabot/docker/alpine-3.23.4",
         )
 
-    def test_non_python_pr_skips_install_and_test(self, monkeypatch, capsys):
+    def test_non_python_pr_skips_install_and_test(self, monkeypatch, capsys, tmp_path):
         """The headline #1400 contract: docker-only PR never invokes
         install_deps or run_tests."""
         self._stub_green_path(monkeypatch)
@@ -943,7 +963,7 @@ class TestPipelineSkippedForNonPythonPR:
                             lambda wt: tests_called.append(wt) or (0, ""))
 
         result = dependabot_review._process_pr_inside_worktree(
-            self._pr(), "owner/repo", Path("/tmp/wt"),
+            self._pr(), "owner/repo", tmp_path / "wt",
         )
 
         assert install_called == [], (
@@ -957,7 +977,7 @@ class TestPipelineSkippedForNonPythonPR:
         assert "skipping install/test gates" in out
         assert "#1400" in out
 
-    def test_python_pr_still_runs_install_and_test(self, monkeypatch):
+    def test_python_pr_still_runs_install_and_test(self, monkeypatch, tmp_path):
         """Existing behavior preserved for Python PRs."""
         self._stub_green_path(monkeypatch)
         monkeypatch.setattr(dependabot_review, "_pr_changed_files",
@@ -971,7 +991,7 @@ class TestPipelineSkippedForNonPythonPR:
                             lambda wt: tests_called.append(wt) or (0, ""))
 
         result = dependabot_review._process_pr_inside_worktree(
-            self._pr(), "owner/repo", Path("/tmp/wt"),
+            self._pr(), "owner/repo", tmp_path / "wt",
         )
 
         assert len(install_called) == 1, "install_deps must run for Python PRs"
@@ -1668,7 +1688,7 @@ class TestProcessPrJsFlow:
             number=99, title="bump chalk", author_login="app/dependabot",
             body="", head_ref="dependabot/npm_and_yarn/chalk-6")
 
-    def test_npm_only_pr_runs_js_gate_not_python(self, monkeypatch):
+    def test_npm_only_pr_runs_js_gate_not_python(self, monkeypatch, tmp_path):
         self._stub_green_path(monkeypatch)
         monkeypatch.setattr(
             dependabot_review, "_pr_changed_files",
@@ -1689,21 +1709,26 @@ class TestProcessPrJsFlow:
             (True, "npm test passed (exit 0) in 'dashboard'"))
 
         result = dependabot_review._process_pr_inside_worktree(
-            self._pr(), "owner/repo", Path("/tmp/wt"))
+            self._pr(), "owner/repo", tmp_path / "wt")
 
         assert result == "merged"
         assert installs == [] and tests == []
         assert js == [["dashboard"]]
         assert approvals and "npm test passed" in approvals[0]
 
-    def test_js_gate_failure_defers_with_reason(self, monkeypatch):
+    def test_js_gate_failure_defers_with_reason(self, monkeypatch, tmp_path):
         self._stub_green_path(monkeypatch)
         monkeypatch.setattr(dependabot_review, "_pr_changed_files",
                             lambda pr, repo: ["package.json"])
         monkeypatch.setattr(
             dependabot_review, "run_js_gate",
-            lambda wt, dirs, sink=None: (False, "no runnable npm test script in '.' -- "
-                              "not auto-merging unverified (#1839)"))
+            lambda wt, dirs, sink=None: (
+                False,
+                (
+                    "no runnable npm test script in '.' -- "
+                    "not auto-merging unverified (#1839)"
+                ),
+            ))
         reviews: list[str] = []
         monkeypatch.setattr(
             dependabot_review, "review_comment_on_pr",
@@ -1716,13 +1741,13 @@ class TestProcessPrJsFlow:
             lambda pr, repo, gate_desc: approvals.append(gate_desc) or True)
 
         result = dependabot_review._process_pr_inside_worktree(
-            self._pr(), "owner/repo", Path("/tmp/wt"))
+            self._pr(), "owner/repo", tmp_path / "wt")
 
         assert result == "deferred"
         assert approvals == []
         assert reviews and "no runnable npm test script" in reviews[0]
 
-    def test_grouped_pr_runs_both_gates(self, monkeypatch):
+    def test_grouped_pr_runs_both_gates(self, monkeypatch, tmp_path):
         self._stub_green_path(monkeypatch)
         monkeypatch.setattr(
             dependabot_review, "_pr_changed_files",
@@ -1745,14 +1770,14 @@ class TestProcessPrJsFlow:
             (True, "npm test passed (exit 0) in 'web'"))
 
         result = dependabot_review._process_pr_inside_worktree(
-            self._pr(), "owner/repo", Path("/tmp/wt"))
+            self._pr(), "owner/repo", tmp_path / "wt")
 
         assert result == "merged"
         assert js == [["web"]]
         assert "pytest passed (exit 0)" in approvals[0]
         assert "npm test passed" in approvals[0]
 
-    def test_python_failure_short_circuits_js_gate(self, monkeypatch):
+    def test_python_failure_short_circuits_js_gate(self, monkeypatch, tmp_path):
         self._stub_green_path(monkeypatch)
         monkeypatch.setattr(
             dependabot_review, "_pr_changed_files",
@@ -1773,7 +1798,7 @@ class TestProcessPrJsFlow:
                             lambda pr, repo: False)
 
         result = dependabot_review._process_pr_inside_worktree(
-            self._pr(), "owner/repo", Path("/tmp/wt"))
+            self._pr(), "owner/repo", tmp_path / "wt")
 
         assert result == "deferred"
         assert js == [], "js gate must not run when the Python gate failed"
@@ -2050,41 +2075,41 @@ class TestBaselineGateFlow:
                             lambda pr, repo: False)
         return approvals, reviews
 
-    def test_red_pr_on_red_base_merges_and_says_so(self, monkeypatch):
+    def test_red_pr_on_red_base_merges_and_says_so(self, monkeypatch, tmp_path):
         approvals, _ = self._wire(monkeypatch, (1, PYTEST_FAIL))
         result = dependabot_review._process_pr_inside_worktree(
-            self._pr(), "o/r", Path("/tmp/wt"))
+            self._pr(), "o/r", tmp_path / "wt")
         assert result == "merged"
         body = approvals[0]
         assert "exonerated" in body.lower()
         assert "already fail" in body.lower(), (
             "the audit trail must never imply a green suite")
 
-    def test_red_pr_on_green_base_still_defers(self, monkeypatch):
+    def test_red_pr_on_green_base_still_defers(self, monkeypatch, tmp_path):
         approvals, reviews = self._wire(monkeypatch, (0, ""))
         result = dependabot_review._process_pr_inside_worktree(
-            self._pr(), "o/r", Path("/tmp/wt"))
+            self._pr(), "o/r", tmp_path / "wt")
         assert result == "deferred"
         assert approvals == [], "a real regression must never be approved"
         assert reviews and "baseline check" in reviews[0]
 
-    def test_new_failure_against_red_base_defers(self, monkeypatch):
+    def test_new_failure_against_red_base_defers(self, monkeypatch, tmp_path):
         """Base is red, but the PR adds a failure the base does not have."""
         approvals, _ = self._wire(
             monkeypatch, (1, "FAILED tests/test_a.py::TestX::test_one\n"))
         result = dependabot_review._process_pr_inside_worktree(
-            self._pr(), "o/r", Path("/tmp/wt"))
+            self._pr(), "o/r", tmp_path / "wt")
         assert result == "deferred"
         assert approvals == []
 
-    def test_unparseable_baseline_defers(self, monkeypatch):
+    def test_unparseable_baseline_defers(self, monkeypatch, tmp_path):
         approvals, _ = self._wire(monkeypatch, (1, "something unparseable"))
         result = dependabot_review._process_pr_inside_worktree(
-            self._pr(), "o/r", Path("/tmp/wt"))
+            self._pr(), "o/r", tmp_path / "wt")
         assert result == "deferred"
         assert approvals == []
 
-    def test_passing_pr_never_runs_baseline(self, monkeypatch):
+    def test_passing_pr_never_runs_baseline(self, monkeypatch, tmp_path):
         """Cost control: the baseline must only run on the failure path."""
         called: list = []
         self._wire(monkeypatch, (1, PYTEST_FAIL))
@@ -2094,7 +2119,7 @@ class TestBaselineGateFlow:
             dependabot_review, "run_baseline_gate",
             lambda pr, w, py, js: called.append(1) or (0, ""))
         result = dependabot_review._process_pr_inside_worktree(
-            self._pr(), "o/r", Path("/tmp/wt"))
+            self._pr(), "o/r", tmp_path / "wt")
         assert result == "merged"
         assert called == [], "baseline must not run when the gate passes"
 
