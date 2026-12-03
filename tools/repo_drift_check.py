@@ -35,6 +35,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from assemblyzero.core import alert
 from assemblyzero.core.projects_root import PROJECTS, spellings
 
 # Match repo references in handoff bodies, in each spelling of the Projects root
@@ -158,6 +159,7 @@ def _run_git(args: list[str], cwd: Path) -> tuple[int, str, str]:
             capture_output=True,
             text=True,
             timeout=_GIT_TIMEOUT,
+            check=False,
         )
         return result.returncode, result.stdout.strip(), result.stderr.strip()
     except subprocess.TimeoutExpired:
@@ -168,10 +170,12 @@ def _run_git(args: list[str], cwd: Path) -> tuple[int, str, str]:
 
 def detect_default_branch(repo: Path) -> str:
     """
-    Resolve the repo's default branch via origin/HEAD. Falls back to 'main', then
-    'master' if origin/HEAD isn't set (rare, but happens on shallow clones).
+    Resolve the repo's default branch via origin/HEAD, then local main/master.
+    Raises RuntimeError if no default branch can be resolved.
     """
-    rc, stdout, _ = _run_git(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], repo)
+    rc, stdout, err_head = _run_git(
+        ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], repo
+    )
     if rc == 0 and stdout.startswith("origin/"):
         return stdout[len("origin/"):]
 
@@ -180,11 +184,19 @@ def detect_default_branch(repo: Path) -> str:
         if rc == 0:
             return candidate
 
-    return "main"
+    cause = f"could not resolve default branch for {repo} (origin/HEAD stderr={err_head!r})"
+    alert.alert_operator(
+        what=f"detect default branch for {repo.name}",
+        where="tools/repo_drift_check.py detect_default_branch",
+        cause=cause,
+        consequence="refusing to assume 'main' silently; drift check aborted for repo",
+        repo=repo.name,
+    )
+    raise RuntimeError(cause)
 
 
 def check_repo_drift(name: str) -> dict:
-    """Return a dict describing drift state for one repo. Always returns a dict; never raises."""
+    """Return a dict describing drift state for one repo."""
     path = PROJECTS_ROOT / name
     result: dict = {"name": name, "path": str(path)}
 
@@ -197,7 +209,12 @@ def check_repo_drift(name: str) -> dict:
         result["error"] = ".git not present"
         return result
 
-    branch = detect_default_branch(path)
+    try:
+        branch = detect_default_branch(path)
+    except RuntimeError as exc:
+        result["status"] = "branch_error"
+        result["error"] = str(exc)
+        return result
     result["branch"] = branch
 
     rc, _, stderr = _run_git(["fetch", "origin", "--quiet"], path)
@@ -213,8 +230,22 @@ def check_repo_drift(name: str) -> dict:
         result["error"] = f"rev-list failed (behind rc={rc_b}, ahead rc={rc_a})"
         return result
 
-    behind_n = int(behind or "0")
-    ahead_n = int(ahead or "0")
+    if not behind.strip() or not ahead.strip():
+        msg = (
+            f"git rev-list returned empty output for {name} "
+            f"(behind={behind!r}, ahead={ahead!r})"
+        )
+        alert.alert_operator(
+            what=f"count drift commits for {name}",
+            where="tools/repo_drift_check.py check_repo_drift",
+            cause=msg,
+            consequence="refusing to treat empty rev-list output as 0 commits behind/ahead",
+            repo=name,
+        )
+        raise ValueError(msg)
+
+    behind_n = int(behind)
+    ahead_n = int(ahead)
     result["behind"] = behind_n
     result["ahead"] = ahead_n
     if behind_n == 0 and ahead_n == 0:
@@ -274,7 +305,7 @@ def format_error_report(report: dict) -> str:
     ]
     if not error_repos:
         return ""
-    lines = ["Repos that could not be checked:"]
+    lines = ["ERROR: Repos that could not be checked:"]
     for r in error_repos:
         lines.append(f"  {r['name']}: {r['status']} ({r.get('error', 'no detail')})")
     return "\n".join(lines)
@@ -297,6 +328,12 @@ def main(argv: list[str] | None = None) -> int:
     handoff_path = Path(args.handoff)
     if not handoff_path.is_file():
         print(f"ERROR: handoff file not found: {handoff_path}", file=sys.stderr)
+        alert.alert_operator(
+            what="open handoff file for repo drift check",
+            where="tools/repo_drift_check.py main",
+            cause=f"handoff file not found: {handoff_path}",
+            consequence="repo drift check aborted with exit code 1",
+        )
         return 1
 
     handoff_text = handoff_path.read_text(encoding="utf-8", errors="replace")
@@ -314,6 +351,12 @@ def main(argv: list[str] | None = None) -> int:
     error_text = format_error_report(report)
     if error_text:
         print(error_text, file=sys.stderr)
+        alert.alert_operator(
+            what="check local-vs-origin drift for handoff repos",
+            where="tools/repo_drift_check.py main",
+            cause=error_text,
+            consequence="one or more repositories could not be checked; exiting non-zero",
+        )
 
     # #1566: distinct exit codes so callers can dispatch on failure class:
     #   0 = checked, clean or drift (the report is the answer)
@@ -328,5 +371,24 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+def _cli_entry(argv: list[str] | None = None) -> int:
+    """Entry-point wrapper that alerts the operator on unhandled exceptions."""
+    try:
+        return main(argv)
+    except Exception as exc:  # noqa: BLE001
+        print(
+            f"ERROR: Unhandled exception in repo_drift_check: "
+            f"{type(exc).__name__}: {exc}",
+            file=sys.stderr,
+        )
+        alert.alert_operator(
+            what="run repo drift check CLI",
+            where="tools/repo_drift_check.py _cli_entry",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence="repo drift check aborted with exit code 1",
+        )
+        return 1
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(_cli_entry())

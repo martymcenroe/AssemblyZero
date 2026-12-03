@@ -69,8 +69,14 @@ from pathlib import Path
 
 import requests
 
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _pat_session import classic_pat_session  # noqa: E402
+
+from _pat_session import classic_pat_session
+
+from assemblyzero.core import alert
 
 GH_API = "https://api.github.com"
 DEFAULT_OWNER = "martymcenroe"
@@ -133,9 +139,31 @@ def run(pat: str, cfg: argparse.Namespace) -> int:
         failed_at = _run(pat, cfg)
     except requests.RequestException as exc:
         print(f"  GitHub API error: {exc}")
+        print(
+            f"ERROR: GitHub API error for {cfg.owner}/{cfg.repo}@{cfg.branch}: {exc}",
+            file=sys.stderr,
+        )
+        alert.alert_operator(
+            what=f"query branch protection for {cfg.owner}/{cfg.repo}@{cfg.branch}",
+            where="tools/require_status_check.py run",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence="required status check update failed with exit code 1",
+            repo=cfg.repo,
+        )
         failed_at = "the GitHub API call"
     if failed_at:
         print(f"FAILED at: {failed_at} -- {PASTE}")
+        print(
+            f"ERROR: FAILED at: {failed_at} ({cfg.owner}/{cfg.repo}@{cfg.branch})",
+            file=sys.stderr,
+        )
+        alert.alert_operator(
+            what=f"require status check '{cfg.context}' on {cfg.owner}/{cfg.repo}@{cfg.branch}",
+            where="tools/require_status_check.py run",
+            cause=f"stopped at {failed_at}",
+            consequence="required status check was not added; exiting with code 1",
+            repo=cfg.repo,
+        )
         return 1
     print("OK")
     return 0
@@ -180,6 +208,18 @@ def _run(pat: str, cfg: argparse.Namespace) -> str | None:
         now = add_context(pat, cfg)
     except requests.RequestException as exc:
         print(f"  GitHub API error: {exc}")
+        print(
+            f"ERROR: Failed adding required check '{cfg.context}' on "
+            f"{cfg.owner}/{cfg.repo}@{cfg.branch}: {exc}",
+            file=sys.stderr,
+        )
+        alert.alert_operator(
+            what=f"add required status check '{cfg.context}' on {cfg.owner}/{cfg.repo}@{cfg.branch}",
+            where="tools/require_status_check.py _run",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence="required status check was not added",
+            repo=cfg.repo,
+        )
         return "adding the required check"
     print(f"  required status checks are now: {now}")
     print(f"  `mergeable_state: clean` on {cfg.branch} now includes {cfg.context}.")
@@ -211,5 +251,24 @@ def main(argv: list[str] | None = None) -> int:
         return run(pat, cfg)
 
 
+def _cli_entry(argv: list[str] | None = None) -> int:
+    """Entry-point wrapper that alerts the operator on unhandled exceptions."""
+    try:
+        return main(argv)
+    except Exception as exc:  # noqa: BLE001
+        print(
+            f"ERROR: Unhandled exception in require_status_check: "
+            f"{type(exc).__name__}: {exc}",
+            file=sys.stderr,
+        )
+        alert.alert_operator(
+            what="run require_status_check CLI",
+            where="tools/require_status_check.py _cli_entry",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence="required status check tool aborted with exit code 1",
+        )
+        return 1
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(_cli_entry())

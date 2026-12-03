@@ -30,7 +30,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 # Issue #424: Telemetry instrumentation
+from assemblyzero.core import alert
 from assemblyzero.telemetry import flush, track_tool
+
 atexit.register(flush)
 
 from assemblyzero.workflows.scout.graph import create_initial_state
@@ -41,11 +43,31 @@ from assemblyzero.workflows.scout.nodes import (
     gap_analyst_node,
     scribe_node,
 )
-from assemblyzero.workflows.scout.security import get_safe_write_path, validate_read_path
-from assemblyzero.workflows.scout.templates import generate_innovation_brief, generate_json_output
+from assemblyzero.workflows.scout.security import (
+    get_safe_write_path,
+    validate_read_path,
+)
+from assemblyzero.workflows.scout.templates import (
+    generate_innovation_brief,
+    generate_json_output,
+)
 
 
-def main():
+def _node_error_detail(result: dict) -> str | None:
+    """Return non-empty error description if a scout node reported failure."""
+    errors = result.get("errors")
+    if errors:
+        return "; ".join(str(err) for err in errors)
+    if result.get("error"):
+        return str(result["error"])
+    if result.get("search_failed"):
+        return "search_failed flag set"
+    if result.get("status") == "error":
+        return "node status='error'"
+    return None
+
+
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Scout Workflow - External Intelligence Gathering",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -117,11 +139,10 @@ def main():
         help="Verbose output",
     )
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     # #3729 (ADR 0236): every failure alerts, so a run whose alert channel
     # cannot work refuses before its first node. Offline runs too.
-    from assemblyzero.core import alert
     alert.require_alert_channel("tools/run_scout_workflow.py")
 
     print("Scout Workflow - External Intelligence Gathering")
@@ -139,8 +160,14 @@ def main():
             validated_path = validate_read_path(args.internal)
             internal_code = Path(validated_path).read_text(encoding="utf-8")
             print(f"[OK] Internal file loaded ({len(internal_code)} chars)")
-        except (ValueError, FileNotFoundError) as e:
-            print(f"[ERROR] Error loading internal file: {e}")
+        except (ValueError, FileNotFoundError, OSError) as e:
+            print(f"ERROR: Error loading internal file: {e}", file=sys.stderr)
+            alert.alert_operator(
+                what=f"load internal comparison file {args.internal}",
+                where="tools/run_scout_workflow.py main",
+                cause=f"{type(e).__name__}: {e}",
+                consequence="scout workflow aborted with exit code 1",
+            )
             return 1
 
     # Check confirmation for internal code
@@ -172,13 +199,40 @@ def main():
     # Run workflow nodes
     print("\n[1/5] Checking confirmation...")
     result = confirmation_node(state)
-    if result.get("errors"):
-        print(f"[ERROR] {result['errors'][0]}")
+    err = _node_error_detail(result)
+    if err:
+        print(f"ERROR: Confirmation failed: {err}", file=sys.stderr)
+        alert.alert_operator(
+            what="run scout confirmation node",
+            where="tools/run_scout_workflow.py main",
+            cause=err,
+            consequence="scout workflow aborted with exit code 1",
+        )
         return 1
     print("[OK] Confirmed")
 
     print("\n[2/5] Searching repositories...")
     result = explorer_node(state)
+    err = _node_error_detail(result)
+    if err:
+        print(f"ERROR: Explorer failed: {err}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"search repositories for topic {args.topic!r}",
+            where="tools/run_scout_workflow.py main",
+            cause=err,
+            consequence="scout workflow aborted with exit code 1",
+        )
+        return 1
+    if "found_repos" not in result:
+        msg = "explorer_node returned neither errors nor 'found_repos'"
+        print(f"ERROR: Explorer failed: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"search repositories for topic {args.topic!r}",
+            where="tools/run_scout_workflow.py main",
+            cause=msg,
+            consequence="scout workflow aborted with exit code 1",
+        )
+        return 1
     state["found_repos"] = result["found_repos"]
     print(f"[OK] Found {len(state['found_repos'])} repositories (limited to top {args.max_repos})")
 
@@ -192,17 +246,57 @@ def main():
 
     print("\n[3/5] Extracting content...")
     result = extractor_node(state)
+    err = _node_error_detail(result)
+    if err:
+        print(f"ERROR: Extractor failed: {err}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"extract repository content for topic {args.topic!r}",
+            where="tools/run_scout_workflow.py main",
+            cause=err,
+            consequence="scout workflow aborted with exit code 1",
+        )
+        return 1
     state.update(result)
     print(f"[OK] Extracted content from {len(state['found_repos'])} repositories")
     print(f"    Token usage: {state.get('current_token_usage', 0)}/{args.max_tokens}")
 
     print("\n[4/5] Analyzing gaps...")
     result = gap_analyst_node(state)
+    err = _node_error_detail(result)
+    if err:
+        print(f"ERROR: Gap analysis failed: {err}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"analyze gaps for topic {args.topic!r}",
+            where="tools/run_scout_workflow.py main",
+            cause=err,
+            consequence="scout workflow aborted with exit code 1",
+        )
+        return 1
     state.update(result)
+    if not state.get("gap_analysis"):
+        msg = "gap_analyst_node produced empty gap_analysis"
+        print(f"ERROR: Gap analysis failed: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"analyze gaps for topic {args.topic!r}",
+            where="tools/run_scout_workflow.py main",
+            cause=msg,
+            consequence="scout workflow aborted with exit code 1",
+        )
+        return 1
     print("[OK] Gap analysis complete")
 
     print("\n[5/5] Generating Innovation Brief...")
     result = scribe_node(state)
+    err = _node_error_detail(result)
+    if err:
+        print(f"ERROR: Scribe failed: {err}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"generate Innovation Brief for topic {args.topic!r}",
+            where="tools/run_scout_workflow.py main",
+            cause=err,
+            consequence="scout workflow aborted without writing brief; exit code 1",
+        )
+        return 1
     state.update(result)
 
     # Determine output path
@@ -245,6 +339,25 @@ def main():
     return 0
 
 
+def _cli_entry(argv: list[str] | None = None) -> int:
+    """Entry-point wrapper that alerts the operator on unhandled exceptions."""
+    try:
+        return main(argv)
+    except Exception as exc:  # noqa: BLE001
+        print(
+            f"ERROR: Unhandled exception in run_scout_workflow: "
+            f"{type(exc).__name__}: {exc}",
+            file=sys.stderr,
+        )
+        alert.alert_operator(
+            what="run scout workflow CLI",
+            where="tools/run_scout_workflow.py _cli_entry",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence="scout workflow aborted with exit code 1",
+        )
+        return 1
+
+
 if __name__ == "__main__":
     with track_tool("run_scout_workflow", repo="AssemblyZero"):
-        sys.exit(main())
+        sys.exit(_cli_entry())

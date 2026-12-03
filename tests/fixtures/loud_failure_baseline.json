@@ -1,5 +1,5 @@
 {
-  "count": 95,
+  "count": 94,
   "entries": {
     "assemblyzero/metrics/collector.py::count_gemini_verdicts::swallowed_handler::1": {
       "detail": "except Exception neither raises nor calls alert_operator",
@@ -456,12 +456,6 @@
       "issue": 3581,
       "kind": "swallowed_handler",
       "line": 790
-    },
-    "tools/run_janitor_workflow.py::main::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 164
     },
     "tools/speedrun_roll.py::_archive_successful_run::swallowed_handler::1": {
       "detail": "except Exception neither raises nor calls alert_operator",

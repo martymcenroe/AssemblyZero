@@ -23,6 +23,12 @@ import sys
 from pathlib import Path
 from typing import NoReturn
 
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from assemblyzero.core import alert
+
 REQUIRED = (
     "default-cache-ttl",
     "max-cache-ttl",
@@ -32,7 +38,13 @@ REQUIRED = (
 
 
 def die(msg: str) -> NoReturn:
-    print(f"FAIL: {msg}", file=sys.stderr)
+    print(f"ERROR: FAIL: {msg}", file=sys.stderr)
+    alert.alert_operator(
+        what="verify gpg-agent cache TTL configuration",
+        where="tools/verify_gpg_agent_ttl.py die",
+        cause=msg,
+        consequence="gpg-agent TTL verification aborted with exit code 2",
+    )
     sys.exit(2)
 
 
@@ -54,12 +66,16 @@ def _msys_to_windows(p: str) -> str:
 def gpg_homedir() -> Path:
     if not shutil.which("gpgconf"):
         die("gpgconf not on PATH (need GnuPG; on Windows it ships with Git for Windows)")
-    out = subprocess.run(
-        ["gpgconf", "--list-dirs", "homedir"],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.strip()
+    try:
+        out = subprocess.run(
+            ["gpgconf", "--list-dirs", "homedir"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+    except (subprocess.CalledProcessError, OSError) as exc:
+        stderr_text = (getattr(exc, "stderr", "") or "").strip()
+        die(f"gpgconf --list-dirs homedir failed: {stderr_text or exc}")
     if not out:
         die("gpgconf --list-dirs homedir returned an empty path")
     return Path(_msys_to_windows(out))
@@ -89,12 +105,16 @@ def query_running_agent() -> dict[str, str]:
     Each line is colon-separated; the LAST field is the configured value
     (empty string = unconfigured, agent uses compiled-in default).
     """
-    out = subprocess.run(
-        ["gpgconf", "--list-options", "gpg-agent"],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout
+    try:
+        out = subprocess.run(
+            ["gpgconf", "--list-options", "gpg-agent"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+    except (subprocess.CalledProcessError, OSError) as exc:
+        stderr_text = (getattr(exc, "stderr", "") or "").strip()
+        die(f"gpgconf --list-options gpg-agent failed: {stderr_text or exc}")
     found: dict[str, str] = {}
     for line in out.splitlines():
         parts = line.split(":")
@@ -153,11 +173,40 @@ def main() -> int:
         print("Remediation:")
         for f in sorted(set(failures)):
             print(f"  - {f}")
+        print(
+            f"ERROR: gpg-agent cache TTL non-compliant ({len(failures)} failure(s))",
+            file=sys.stderr,
+        )
+        alert.alert_operator(
+            what="verify gpg-agent cache TTL compliance",
+            where="tools/verify_gpg_agent_ttl.py main",
+            cause="; ".join(sorted(set(failures))),
+            consequence="gpg-agent cache TTL is non-compliant; exiting with code 1",
+        )
         return 1
 
     print("PASS: all four cache-TTL directives are 0 in both conf and running agent.")
     return 0
 
 
+def _cli_entry() -> int:
+    """Entry-point wrapper that alerts the operator on unhandled exceptions."""
+    try:
+        return main()
+    except Exception as exc:  # noqa: BLE001
+        print(
+            f"ERROR: Unhandled exception in verify_gpg_agent_ttl: "
+            f"{type(exc).__name__}: {exc}",
+            file=sys.stderr,
+        )
+        alert.alert_operator(
+            what="run gpg-agent TTL verification CLI",
+            where="tools/verify_gpg_agent_ttl.py _cli_entry",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence="gpg-agent TTL verification aborted with exit code 2",
+        )
+        return 2
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(_cli_entry())

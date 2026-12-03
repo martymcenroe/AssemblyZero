@@ -23,8 +23,14 @@ from pathlib import Path
 
 import requests
 
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _pat_session import classic_pat_session  # noqa: E402
+
+from _pat_session import classic_pat_session
+
+from assemblyzero.core import alert
 
 EXPECTED_LOGIN = "martymcenroe"
 REQUIRED_SCOPE = "repo"
@@ -81,10 +87,22 @@ def main() -> int:
             timeout=HTTP_TIMEOUT_S,
         )
     login = ""
-    try:
-        login = resp.json().get("login", "")
-    except ValueError:
-        pass
+    if resp.status_code == 200:
+        try:
+            payload = resp.json()
+        except ValueError as exc:
+            msg = f"GET /user returned non-JSON body (HTTP {resp.status_code}): {exc}"
+            print(f"FAIL  {msg}")
+            print("\nRESULT: FAIL -- see above")
+            print(f"ERROR: {msg}", file=sys.stderr)
+            alert.alert_operator(
+                what="parse GitHub /user response during PAT smoke test",
+                where="tools/pat_smoke_test.py main",
+                cause=f"ValueError: {exc}",
+                consequence="PAT rotation verification failed with exit code 1",
+            )
+            return 1
+        login = payload.get("login", "") if isinstance(payload, dict) else ""
     ok, lines = evaluate(
         resp.status_code,
         login,
@@ -93,8 +111,37 @@ def main() -> int:
     )
     print("\n".join(lines))
     print("\nRESULT: " + ("PASS -- rotation verified" if ok else "FAIL -- see above"))
-    return 0 if ok else 1
+    if not ok:
+        failures = "; ".join(line for line in lines if line.startswith("FAIL"))
+        print(f"ERROR: PAT smoke test failed: {failures}", file=sys.stderr)
+        alert.alert_operator(
+            what="verify classic PAT via smoke test",
+            where="tools/pat_smoke_test.py main",
+            cause=failures or "smoke test check failed",
+            consequence="PAT rotation verification failed with exit code 1",
+        )
+        return 1
+    return 0
+
+
+def _cli_entry() -> int:
+    """Entry-point wrapper that alerts the operator on unhandled exceptions."""
+    try:
+        return main()
+    except Exception as exc:  # noqa: BLE001
+        print(
+            f"ERROR: Unhandled exception in pat_smoke_test: "
+            f"{type(exc).__name__}: {exc}",
+            file=sys.stderr,
+        )
+        alert.alert_operator(
+            what="run classic PAT smoke test CLI",
+            where="tools/pat_smoke_test.py _cli_entry",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence="PAT smoke test aborted with exit code 1",
+        )
+        return 1
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(_cli_entry())
