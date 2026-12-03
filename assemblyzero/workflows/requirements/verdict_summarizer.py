@@ -13,7 +13,20 @@ from dataclasses import dataclass
 from difflib import SequenceMatcher
 from typing import Optional
 
+from assemblyzero.core.verdict_schema import VERDICT_SCHEMA
+
 logger = logging.getLogger(__name__)
+
+#: Blocking-issue text field defined by ``VERDICT_SCHEMA`` (#4258).
+_BLOCKING_ITEM_PROPS = (
+    VERDICT_SCHEMA["properties"]["blocking_issues"]["items"]["properties"]
+)
+BLOCKING_ISSUE_TEXT_FIELD = "issue"
+if BLOCKING_ISSUE_TEXT_FIELD not in _BLOCKING_ITEM_PROPS:  # pragma: no cover
+    raise RuntimeError(
+        f"VERDICT_SCHEMA blocking_issues item properties missing "
+        f"{BLOCKING_ISSUE_TEXT_FIELD!r}: {sorted(_BLOCKING_ITEM_PROPS)}"
+    )
 
 
 @dataclass
@@ -35,10 +48,11 @@ def extract_blocking_issues(verdict_text: str) -> list[str]:
     - Text format (current): regex extracts lines matching ``[BLOCKING]``
       or ``**BLOCKING**`` patterns
 
-    A JSON verdict is read strictly (#3585): text that starts with ``{`` and
-    is not JSON, a JSON verdict with no ``blocking_issues`` list, and an issue
-    item with no ``description`` each raise ValueError naming the problem.
-    They used to fall back to reading the JSON as prose, or to "0 issues".
+    A JSON verdict is read strictly (#3585, #4258): text that starts with ``{``
+    and is not JSON, a JSON verdict with no ``blocking_issues`` list, and an
+    issue item with no non-empty ``issue`` text (the field declared by
+    ``VERDICT_SCHEMA``) each raise ValueError naming the problem. They used to
+    fall back to reading the JSON as prose, or to "0 issues".
 
     Args:
         verdict_text: Raw verdict string (text or JSON format).
@@ -67,12 +81,18 @@ def extract_blocking_issues(verdict_text: str) -> list[str]:
             )
         descriptions = []
         for index, item in enumerate(issues):
-            if not isinstance(item, dict) or "description" not in item:
+            if not isinstance(item, dict) or BLOCKING_ISSUE_TEXT_FIELD not in item:
                 raise ValueError(
                     f"the JSON verdict's blocking_issues item {index} has no "
-                    f"'description': {item!r}"
+                    f"{BLOCKING_ISSUE_TEXT_FIELD!r}: {item!r}"
                 )
-            descriptions.append(item["description"])
+            text = item[BLOCKING_ISSUE_TEXT_FIELD]
+            if not isinstance(text, str) or not text.strip():
+                raise ValueError(
+                    f"the JSON verdict's blocking_issues item {index} has empty "
+                    f"or non-string {BLOCKING_ISSUE_TEXT_FIELD!r}: {item!r}"
+                )
+            descriptions.append(text)
         return descriptions
 
     # Text format extraction

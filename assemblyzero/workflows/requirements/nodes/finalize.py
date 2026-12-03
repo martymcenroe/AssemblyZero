@@ -328,21 +328,29 @@ def _commit_and_push_files(state: Dict[str, Any]) -> Dict[str, Any]:
                 # #3704: the driver opened, merged and cleaned up; the LLD is
                 # on the base branch and the worktree and branch are gone.
                 print(f"    LLD PR landed by the merge driver: {pr_url}")
-                # #3750: final_lld_path named the worktree copy, which the
-                # driver just removed; the durable copy is what remains.
-                # #3585: a landing with no durable copy left final_lld_path
-                # naming the removed copy, and the stage read that as an LLD
-                # that was never produced.
-                durable = durable_lld_path(target_repo, issue_number)
-                if not durable.is_file():
-                    return _halt(
-                        state,
-                        f"the LLD for issue #{issue_number} landed ({pr_url}) "
-                        f"but its durable copy {durable} is not on disk, so no "
-                        f"copy of the landed LLD survives on this machine "
-                        f"for the stages after it",
-                    )
-                state["final_lld_path"] = str(durable)
+
+            # #3750 / #4263: always check that the durable copy exists on disk
+            # after landing, whatever the driver returned, and report a missing
+            # PR URL as a failure naming what the driver returned.
+            durable = durable_lld_path(target_repo, issue_number)
+            durable_exists = durable.is_file()
+            problems: list[str] = []
+            if not pr_url:
+                problems.append(
+                    f"the merge driver returned no PR URL for issue #{issue_number} "
+                    f"(returned commit_sha={commit_sha!r}, pr_url={pr_url!r})"
+                )
+            if not durable_exists:
+                landed_ref = f" ({pr_url})" if pr_url else " (with no PR URL)"
+                problems.append(
+                    f"the LLD for issue #{issue_number} landed{landed_ref} "
+                    f"but its durable copy {durable} is not on disk, so no "
+                    f"copy of the landed LLD survives on this machine "
+                    f"for the stages after it"
+                )
+            if problems:
+                return _halt(state, "; ".join(problems))
+            state["final_lld_path"] = str(durable)
         else:
             # Issue workflow remains on the legacy direct-push path.
             commit_sha = commit_and_push(

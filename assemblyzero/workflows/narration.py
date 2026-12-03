@@ -170,14 +170,38 @@ def _record_entry(node_id: str, atlas: dict, total: int, stage: str, state) -> N
     operator with the path and the cause (#3585); this wrap lets it propagate,
     so the node does not run without its record.
 
-    A state with no ``repo_root`` records nothing: there is no repository to
-    put the record in, and guessing one would file it in the wrong store.
+    #4268: reads ``repo_root`` (or ``target_repo``, which the requirements
+    graph carries from entry, or ``worktree_path`` for testing-graph states
+    that carry only the worktree). A state that names none alerts and raises
+    ``ValueError`` rather than writing nothing.
     """
     from assemblyzero.speedrun.convergence import record_node_enter
 
-    repo_root = state.get("repo_root", "") if hasattr(state, "get") else ""
+    repo_root = (
+        (
+            state.get("repo_root")
+            or state.get("target_repo")
+            or state.get("worktree_path")
+            or ""
+        )
+        if hasattr(state, "get")
+        else ""
+    )
     if not repo_root:
-        return
+        exc = ValueError(
+            f"cannot record node.enter for {node_id} (stage {stage}): "
+            f"state names none of 'repo_root', 'target_repo', or 'worktree_path'"
+        )
+        alert.alert_operator(
+            what=f"record node.enter for {node_id} (stage {stage})",
+            where="assemblyzero/workflows/narration.py _record_entry",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence=(
+                f"node {node_id} does not run: its entry cannot be written "
+                f"to a convergence record without a repository root"
+            ),
+        )
+        raise exc
     record_node_enter(
         repo_root,
         stage,

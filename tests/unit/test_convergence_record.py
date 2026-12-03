@@ -310,17 +310,20 @@ class TestNarrationRecordsEveryNode:
         assert "NODE" in capsys.readouterr().out
         assert read_records(tmp_path) == []
 
-    def test_a_state_with_no_repo_root_records_nothing_rather_than_guessing(
-        self, tmp_path, tagged, capsys
+    def test_a_state_with_no_repo_root_raises_rather_than_writing_nothing(
+        self, tmp_path, tagged, capsys, operator_alerts
     ):
+        """#4268: a node entry that cannot name its repo raises rather than writing nothing."""
         from assemblyzero.workflows.narration import narrated
 
         wrapped = narrated(
             "N2_generate_spec", lambda s: {"ok": True}, self.ATLAS, 10,
             stage="spec",
         )
-        wrapped({})
+        with pytest.raises(ValueError, match="repo_root"):
+            wrapped({})
         capsys.readouterr()
+        assert len(operator_alerts) == 1
         assert read_records(tmp_path) == []
 
 

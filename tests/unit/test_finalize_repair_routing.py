@@ -547,7 +547,7 @@ class TestStepBudget:
     """
 
     @staticmethod
-    def _drive(monkeypatch, repairs: int, recursion_limit: int) -> int:
+    def _drive(monkeypatch, tmp_path, repairs: int, recursion_limit: int) -> int:
         """Run the real compiled graph with every model call stubbed out.
 
         Returns the number of super-steps consumed, or raises
@@ -611,39 +611,39 @@ class TestStepBudget:
                 "config_gates_verdict": False,
                 "max_iterations": 3,
                 "issue_number": 7,
-                "target_repo": "repo",
-                "audit_dir": "audit",
+                "target_repo": str(tmp_path),
+                "audit_dir": str(tmp_path / "audit"),
             },
             config={"recursion_limit": recursion_limit},
         ):
             steps += 1
         return steps
 
-    def test_a_clean_run_costs_nine_steps(self, monkeypatch, capsys):
-        assert self._drive(monkeypatch, repairs=0, recursion_limit=25) == 9
+    def test_a_clean_run_costs_nine_steps(self, monkeypatch, capsys, tmp_path):
+        assert self._drive(monkeypatch, tmp_path, repairs=0, recursion_limit=25) == 9
         capsys.readouterr()
 
-    def test_each_repair_costs_six_more(self, monkeypatch, capsys):
-        one = self._drive(monkeypatch, repairs=1, recursion_limit=25)
-        two = self._drive(monkeypatch, repairs=2, recursion_limit=25)
+    def test_each_repair_costs_six_more(self, monkeypatch, capsys, tmp_path):
+        one = self._drive(monkeypatch, tmp_path, repairs=1, recursion_limit=25)
+        two = self._drive(monkeypatch, tmp_path, repairs=2, recursion_limit=25)
         capsys.readouterr()
 
         assert (one, two) == (15, 21)
 
     @pytest.mark.parametrize("limit", [25, 22])
     def test_a_full_repair_budget_fit_the_old_caller_limits(
-        self, monkeypatch, capsys, limit
+        self, monkeypatch, capsys, tmp_path, limit
     ):
         """Why the clamp was two: both pre-#2245 limits, budget spent in full."""
         steps = self._drive(
-            monkeypatch, repairs=MAX_FINALIZE_REPAIRS, recursion_limit=limit
+            monkeypatch, tmp_path, repairs=MAX_FINALIZE_REPAIRS, recursion_limit=limit
         )
         capsys.readouterr()
 
         assert steps <= limit
 
     def test_one_repair_past_the_old_limit_died_namelessly(
-        self, monkeypatch, capsys
+        self, monkeypatch, capsys, tmp_path
     ):
         """Why #2233 clamped, and what #2245 then removed the need for.
 
@@ -660,7 +660,7 @@ class TestStepBudget:
 
         with pytest.raises(GraphRecursionError):
             self._drive(
-                monkeypatch, repairs=MAX_FINALIZE_REPAIRS + 1, recursion_limit=25
+                monkeypatch, tmp_path, repairs=MAX_FINALIZE_REPAIRS + 1, recursion_limit=25
             )
         capsys.readouterr()
 

@@ -303,9 +303,9 @@ def finalize(state: TestingWorkflowState) -> dict[str, Any]:
     # Issue #100: Move lineage from active/ to done/
     # #4526: and the state follows it. Every node after this one, and a HALT,
     # reads audit_dir: N8 recreated the old path, and a halt could not write
-    # its evidence or its contract into a folder that had moved. A done/
-    # folder that already exists is left alone by the move, and so is the
-    # lineage, which the state then still names correctly.
+    # its evidence or its contract into a folder that had moved. #4259: an
+    # existing done/ folder is merged non-destructively and active/ removed;
+    # the guard still checks `not audit_dir.exists()` before redirecting state.
     moved: dict[str, str] = {}
     if audit_dir.exists():
         done_dir = move_lineage_to_done(audit_dir, repo_root)

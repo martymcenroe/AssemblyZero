@@ -78,11 +78,14 @@ class TestLoadInputNode:
         from assemblyzero.workflows.requirements.nodes.load_input import load_input
         from assemblyzero.workflows.requirements.state import create_initial_state
 
-        # Mock gh CLI response
-        mock_run.return_value = Mock(
-            returncode=0,
-            stdout='{"title": "Add authentication", "body": "## Requirements\\n\\n- OAuth support"}',
-        )
+        # Mock gh CLI response and git origin remote
+        mock_run.side_effect = [
+            Mock(
+                returncode=0,
+                stdout='{"title": "Add authentication", "body": "## Requirements\\n\\n- OAuth support"}',
+            ),
+            Mock(returncode=0, stdout="https://github.com/owner/repo.git\n"),
+        ]
 
         state = create_initial_state(
             workflow_type="lld",
@@ -509,10 +512,13 @@ class TestLoadInputNodeAdditional:
         from assemblyzero.workflows.requirements.nodes.load_input import load_input
         from assemblyzero.workflows.requirements.state import create_initial_state
 
-        mock_run.return_value = Mock(
-            returncode=0,
-            stdout='{"title": "Test Issue", "body": "Description"}',
-        )
+        mock_run.side_effect = [
+            Mock(
+                returncode=0,
+                stdout='{"title": "Test Issue", "body": "Description"}',
+            ),
+            Mock(returncode=0, stdout="https://github.com/owner/repo.git\n"),
+        ]
 
         # Create context file
         ctx_file = tmp_path / "context.md"
@@ -2349,11 +2355,14 @@ class TestLineageProvenance:
         from assemblyzero.workflows.requirements.nodes.load_input import load_input
         from assemblyzero.workflows.requirements.state import create_initial_state
 
-        # Mock gh CLI response
-        mock_run.return_value = Mock(
-            returncode=0,
-            stdout='{"title": "Test Issue", "body": "Issue body content"}',
-        )
+        # Mock gh CLI response and git origin remote
+        mock_run.side_effect = [
+            Mock(
+                returncode=0,
+                stdout='{"title": "Test Issue", "body": "Issue body content"}',
+            ),
+            Mock(returncode=0, stdout="https://github.com/owner/repo.git\n"),
+        ]
 
         state = create_initial_state(
             workflow_type="lld",
@@ -2382,10 +2391,13 @@ class TestLineageProvenance:
         from assemblyzero.workflows.requirements.nodes.load_input import load_input
         from assemblyzero.workflows.requirements.state import create_initial_state
 
-        mock_run.return_value = Mock(
-            returncode=0,
-            stdout='{"title": "Test", "body": "Body"}',
-        )
+        mock_run.side_effect = [
+            Mock(
+                returncode=0,
+                stdout='{"title": "Test", "body": "Body"}',
+            ),
+            Mock(returncode=0, stdout="https://github.com/owner/repo.git\n"),
+        ]
 
         state = create_initial_state(
             workflow_type="lld",
@@ -2457,10 +2469,13 @@ class TestLineageProvenance:
         from assemblyzero.workflows.requirements.state import create_initial_state
         import re
 
-        mock_run.return_value = Mock(
-            returncode=0,
-            stdout='{"title": "Test", "body": "Body"}',
-        )
+        mock_run.side_effect = [
+            Mock(
+                returncode=0,
+                stdout='{"title": "Test", "body": "Body"}',
+            ),
+            Mock(returncode=0, stdout="https://github.com/owner/repo.git\n"),
+        ]
 
         state = create_initial_state(
             workflow_type="lld",
@@ -2484,10 +2499,13 @@ class TestLineageProvenance:
         from assemblyzero.workflows.requirements.nodes.load_input import load_input
         from assemblyzero.workflows.requirements.state import create_initial_state
 
-        mock_run.return_value = Mock(
-            returncode=0,
-            stdout='{"title": "My Test Issue", "body": "This is the body"}',
-        )
+        mock_run.side_effect = [
+            Mock(
+                returncode=0,
+                stdout='{"title": "My Test Issue", "body": "This is the body"}',
+            ),
+            Mock(returncode=0, stdout="https://github.com/owner/repo.git\n"),
+        ]
 
         state = create_initial_state(
             workflow_type="lld",

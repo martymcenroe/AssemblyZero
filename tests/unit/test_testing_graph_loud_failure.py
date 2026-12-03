@@ -145,7 +145,7 @@ def test_232_a_strict_blocked_plan_halts():
     assert graph.route_after_review(state) == "HALT"
 
 
-def test_232_the_strict_halt_is_recorded_by_n1(monkeypatch, capsys):
+def test_232_the_strict_halt_is_recorded_by_n1(monkeypatch, capsys, tmp_path):
     """The node records the reason the router halts on, so HALT's alert has it."""
     monkeypatch.setattr(
         graph,
@@ -157,7 +157,7 @@ def test_232_the_strict_halt_is_recorded_by_n1(monkeypatch, capsys):
         },
     )
     result = _node_fn("N1_review_test_plan")(
-        {"issue_number": 9, "test_plan_policy": "strict"}
+        {"issue_number": 9, "test_plan_policy": "strict", "repo_root": str(tmp_path)}
     )
     message = result["error_message"]
     assert message.startswith("Test plan revision budget spent")
@@ -208,26 +208,32 @@ def test_245_still_blocked_after_the_revision_cap_halts(capsys):
     assert f"{MAX_REVISION_CYCLES} revision cycle" in err
 
 
-def test_245_the_cap_halt_is_recorded_by_n1(monkeypatch):
+def test_245_the_cap_halt_is_recorded_by_n1(monkeypatch, tmp_path):
     monkeypatch.setattr(
         graph,
         "review_test_plan",
         lambda state: {"test_plan_status": "BLOCKED", "error_message": ""},
     )
     result = _node_fn("N1_review_test_plan")(
-        {"issue_number": 4, "test_plan_revision_count": MAX_REVISION_CYCLES}
+        {
+            "issue_number": 4,
+            "test_plan_revision_count": MAX_REVISION_CYCLES,
+            "repo_root": str(tmp_path),
+        }
     )
     assert result["error_message"].startswith("Test plan revision budget spent")
 
 
-def test_245_a_blocked_plan_under_the_cap_is_still_revised(monkeypatch):
+def test_245_a_blocked_plan_under_the_cap_is_still_revised(monkeypatch, tmp_path):
     """The revision loop is unchanged: under the cap nothing is recorded."""
     monkeypatch.setattr(
         graph,
         "review_test_plan",
         lambda state: {"test_plan_status": "BLOCKED", "error_message": ""},
     )
-    result = _node_fn("N1_review_test_plan")({"test_plan_revision_count": 1})
+    result = _node_fn("N1_review_test_plan")(
+        {"test_plan_revision_count": 1, "repo_root": str(tmp_path)}
+    )
     assert result["error_message"] == ""
     assert graph.route_after_review({**result, "test_plan_revision_count": 1}) == (
         "N1_5_revise_test_plan"
@@ -251,24 +257,28 @@ def test_318_an_escalation_with_no_reason_halts(capsys):
     assert "ERROR [N2.5]" in capsys.readouterr().err
 
 
-def test_318_the_escalation_is_recorded_by_n2_5(monkeypatch):
+def test_318_the_escalation_is_recorded_by_n2_5(monkeypatch, tmp_path):
     monkeypatch.setattr(
         graph,
         "validate_tests_mechanical_node",
         lambda state: {"scaffold_route": "escalate", "error_message": ""},
     )
-    result = _node_fn("N2_5_validate_tests")({"issue_number": 12})
+    result = _node_fn("N2_5_validate_tests")(
+        {"issue_number": 12, "repo_root": str(tmp_path)}
+    )
     assert "the generated test suite cannot be used" in result["error_message"]
     assert "issue 12" in result["error_message"]
 
 
-def test_318_an_unrecognised_carried_route_is_recorded(monkeypatch):
+def test_318_an_unrecognised_carried_route_is_recorded(monkeypatch, tmp_path):
     monkeypatch.setattr(
         graph,
         "validate_tests_mechanical_node",
         lambda state: {"scaffold_route": "sideways", "error_message": ""},
     )
-    result = _node_fn("N2_5_validate_tests")({"issue_number": 12})
+    result = _node_fn("N2_5_validate_tests")(
+        {"issue_number": 12, "repo_root": str(tmp_path)}
+    )
     assert result["error_message"].startswith("Unrecognised route after N2.5")
     assert "sideways" in result["error_message"]
 
@@ -290,11 +300,11 @@ def test_355_an_unrecognised_route_after_n3_halts(capsys):
     assert "N9_somewhere" in err
 
 
-def test_355_the_unrecognised_route_is_recorded_by_n3(monkeypatch):
+def test_355_the_unrecognised_route_is_recorded_by_n3(monkeypatch, tmp_path):
     monkeypatch.setattr(
         graph, "verify_red_phase", lambda state: {"next_node": "", "error_message": ""}
     )
-    result = _node_fn("N3_verify_red")({"issue_number": 3})
+    result = _node_fn("N3_verify_red")({"issue_number": 3, "repo_root": str(tmp_path)})
     assert result["error_message"].startswith("Unrecognised route after N3")
 
 
@@ -394,7 +404,7 @@ def test_488_an_unrecognised_route_after_n5_halts(capsys):
     assert "ERROR [N5] Unrecognised route after N5" in capsys.readouterr().err
 
 
-def test_488_n5_records_its_stop(monkeypatch):
+def test_488_n5_records_its_stop(monkeypatch, tmp_path):
     """The halt reaches HALT's alert because N5 records it."""
     monkeypatch.setattr(graph, "commit_checkpoint", lambda w, i, n: False)
     monkeypatch.setattr(
@@ -406,7 +416,9 @@ def test_488_n5_records_its_stop(monkeypatch):
             "error_message": "",
         },
     )
-    result = _node_fn("N5_verify_green")({"issue_number": 8, "max_iterations": 5})
+    result = _node_fn("N5_verify_green")(
+        {"issue_number": 8, "max_iterations": 5, "repo_root": str(tmp_path)}
+    )
     assert result["error_message"].startswith("Green phase failed after 5 iteration(s)")
     assert "issue 8" in result["error_message"]
 
@@ -431,14 +443,19 @@ def test_513_the_e2e_iteration_cap_halts(capsys):
     assert "ERROR [N6] E2E failed after 3 iteration(s)" in capsys.readouterr().err
 
 
-def test_513_the_e2e_cap_is_recorded_by_n6(monkeypatch):
+def test_513_the_e2e_cap_is_recorded_by_n6(monkeypatch, tmp_path):
     monkeypatch.setattr(
         graph,
         "e2e_validation",
         lambda state: {"next_node": "N4_implement_code", "error_message": ""},
     )
     result = _node_fn("N6_e2e_validation")(
-        {"issue_number": 6, "iteration_count": 2, "max_iterations": 2}
+        {
+            "issue_number": 6,
+            "iteration_count": 2,
+            "max_iterations": 2,
+            "repo_root": str(tmp_path),
+        }
     )
     assert result["error_message"].startswith("E2E failed after 2 iteration(s)")
 
