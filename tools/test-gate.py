@@ -15,7 +15,7 @@ Examples:
 from __future__ import annotations
 
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 # Ensure the project root is on sys.path so `tools.test_gate` resolves
@@ -25,6 +25,7 @@ if str(_PROJECT_ROOT) not in sys.path:
 
 from tools.test_gate.auditor import find_audit_block, validate_audit
 from tools.test_gate.parser import (
+    DEFAULT_PYTEST_TIMEOUT,
     detect_critical_tests,
     ensure_verbose_flag,
     parse_skipped_tests,
@@ -32,17 +33,30 @@ from tools.test_gate.parser import (
 )
 
 
+def _parse_timeout_value(raw: str) -> int:
+    try:
+        value = int(raw)
+    except ValueError:
+        print(f"ERROR: --timeout must be a non-negative integer, got {raw!r}", file=sys.stderr)
+        sys.exit(2)
+    if value < 0:
+        print(f"ERROR: --timeout must be >= 0 (0 disables timeout), got {value}", file=sys.stderr)
+        sys.exit(2)
+    return value
+
+
 def _parse_gate_args(
     args: list[str],
-) -> tuple[list[str], Path | None, bool, str | None]:
+) -> tuple[list[str], Path | None, bool, str | None, int]:
     """Separate gate-specific flags from pytest args.
 
-    Returns (pytest_args, audit_file, strict, bypass_reason).
+    Returns (pytest_args, audit_file, strict, bypass_reason, timeout).
     """
     pytest_args: list[str] = []
     audit_file: Path | None = None
     strict: bool = False
     bypass_reason: str | None = None
+    timeout: int = DEFAULT_PYTEST_TIMEOUT
 
     i = 0
     while i < len(args):
@@ -74,10 +88,24 @@ def _parse_gate_args(
                 )
                 sys.exit(2)
 
+        elif arg == "--timeout":
+            if i + 1 < len(args):
+                timeout = _parse_timeout_value(args[i + 1])
+                i += 2
+                continue
+            else:
+                print("ERROR: --timeout requires a non-negative integer (seconds)", file=sys.stderr)
+                sys.exit(2)
+
+        elif arg.startswith("--timeout="):
+            timeout = _parse_timeout_value(arg.split("=", 1)[1])
+            i += 1
+            continue
+
         pytest_args.append(arg)
         i += 1
 
-    return (pytest_args, audit_file, strict, bypass_reason)
+    return (pytest_args, audit_file, strict, bypass_reason, timeout)
 
 
 def main(args: list[str] | None = None) -> int:
@@ -85,22 +113,21 @@ def main(args: list[str] | None = None) -> int:
     if args is None:
         args = sys.argv[1:]
 
-    pytest_args, audit_file, strict, bypass_reason = _parse_gate_args(list(args))
+    pytest_args, audit_file, _strict, bypass_reason, timeout = _parse_gate_args(list(args))
 
     # Validate bypass reason if provided
-    if bypass_reason is not None:
-        if not bypass_reason.strip():
-            print(
-                "ERROR: --skip-gate-bypass requires a non-empty justification string",
-                file=sys.stderr,
-            )
-            return 2
+    if bypass_reason is not None and not bypass_reason.strip():
+        print(
+            "ERROR: --skip-gate-bypass requires a non-empty justification string",
+            file=sys.stderr,
+        )
+        return 2
 
     # Ensure verbose flag for skip detection
     pytest_args = ensure_verbose_flag(pytest_args)
 
     # Run pytest
-    exit_code, stdout, stderr = run_pytest(pytest_args)
+    exit_code, stdout, stderr = run_pytest(pytest_args, timeout=timeout)
 
     # Print pytest output through
     if stdout:
@@ -118,7 +145,7 @@ def main(args: list[str] | None = None) -> int:
 
     # Handle bypass
     if bypass_reason is not None:
-        timestamp = datetime.now(timezone.utc).isoformat()
+        timestamp = datetime.now(UTC).isoformat()
         print(
             f"\nWARNING: Test gate bypassed at {timestamp}",
             file=sys.stderr,
@@ -148,7 +175,7 @@ def main(args: list[str] | None = None) -> int:
             "\nCreate a .skip-audit.md file with the following format:",
             file=sys.stderr,
         )
-        print("", file=sys.stderr)
+        print(file=sys.stderr)
         print("  <!-- SKIPPED TEST AUDIT -->", file=sys.stderr)
         print(
             "  | Test | Status | Justification | Owner | Expires |",
