@@ -23,8 +23,14 @@ import os
 import stat
 import sys
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
+
+
+@pytest.fixture(autouse=True)
+def _fake_alert_transport(monkeypatch):
+    monkeypatch.setattr("assemblyzero.core.alert._ses_client", lambda: MagicMock())
 
 from assemblyzero.speedrun.archive import (
     _clear_readonly,
@@ -220,7 +226,8 @@ class TestTheClearingIsReported:
         assert str(locked) in readonly_clearings()
 
     def test_an_unclearable_path_is_not_recorded(self, tmp_path):
-        assert _clear_readonly(tmp_path / "does-not-exist") is False
+        with pytest.raises(OSError):
+            _clear_readonly(tmp_path / "does-not-exist")
         assert readonly_clearings() == []
 
     def test_the_ledger_resets_between_archives(self, tmp_path):

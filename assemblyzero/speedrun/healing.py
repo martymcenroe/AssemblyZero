@@ -17,8 +17,13 @@ every janitor.
 from __future__ import annotations
 
 import json
+import logging
 from datetime import datetime
 from pathlib import Path
+
+from assemblyzero.core.alert import alert_operator
+
+logger = logging.getLogger(__name__)
 
 HEALS_FILENAME = "heals.jsonl"
 
@@ -148,23 +153,52 @@ def record_heal(
         with path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(record) + "\n")
         return True
-    except Exception:  # noqa: BLE001 - the ledger must never cost a roll
-        return False
+    except Exception as exc:
+        cause = f"could not write heal record ({category}:{target}) to {heals_path(repo_root)}: {type(exc).__name__}: {exc}"
+        logger.error("%s", cause)
+        alert_operator(
+            what="failed to write healing ledger record",
+            where="assemblyzero/speedrun/healing.py:record_heal",
+            cause=cause,
+            consequence="raising exception; heal record was not persisted",
+            repo=str(repo_root),
+        )
+        raise
 
 
 def read_heals(repo_root: Path | str) -> list[dict]:
-    """Every readable record, in order. Corrupt lines are skipped, counted
-    by the caller via the length difference if it cares."""
+    """Every readable record, in order. Raises and alerts on corrupt lines (#4621)."""
     path = heals_path(repo_root)
     if not path.exists():
         return []
     records: list[dict] = []
-    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-        line = line.strip()
+    for lineno, raw_line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        line = raw_line.strip()
         if not line:
             continue
         try:
-            records.append(json.loads(line))
-        except ValueError:
-            continue
+            parsed = json.loads(line)
+        except ValueError as exc:
+            cause = f"corrupt JSON in heal ledger {path}:{lineno}: {exc}"
+            logger.error("%s", cause)
+            alert_operator(
+                what="corrupt line in healing ledger",
+                where="assemblyzero/speedrun/healing.py:read_heals",
+                cause=cause,
+                consequence="raising ValueError; refusing to drop heal records silently",
+                repo=str(repo_root),
+            )
+            raise ValueError(cause) from exc
+        if not isinstance(parsed, dict):
+            cause = f"non-object entry in heal ledger {path}:{lineno}: got {type(parsed).__name__}"
+            logger.error("%s", cause)
+            alert_operator(
+                what="malformed entry in healing ledger",
+                where="assemblyzero/speedrun/healing.py:read_heals",
+                cause=cause,
+                consequence="raising ValueError; refusing to drop heal records silently",
+                repo=str(repo_root),
+            )
+            raise TypeError(cause)
+        records.append(parsed)
     return records

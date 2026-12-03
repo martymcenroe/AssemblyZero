@@ -9,7 +9,14 @@ from __future__ import annotations
 import subprocess
 import sys
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _fake_alert_transport(monkeypatch):
+    monkeypatch.setattr("assemblyzero.core.alert._ses_client", lambda: MagicMock())
 
 TOOLS = Path(__file__).resolve().parents[2] / "tools"
 if str(TOOLS) not in sys.path:
@@ -45,19 +52,22 @@ class TestRecording:
         )
         assert read_heals(tmp_path)[0]["outcome"] == "partial"
 
-    def test_recording_never_raises(self, tmp_path):
-        """A file in the directory's place makes mkdir fail; the ledger
-        swallows it and reports False -- a ledger problem never costs a roll."""
+    def test_recording_failure_raises_loudly(self, tmp_path):
+        """ADR 0236 (#4621): a file in the directory's place makes mkdir fail;
+        record_heal logs ERROR, alerts, and raises instead of returning False."""
         blocker = tmp_path / "data"
         blocker.write_text("not a directory", encoding="utf-8")
-        assert record_heal(tmp_path, "sweep", "x", "healed") is False
+        with pytest.raises(OSError):
+            record_heal(tmp_path, "sweep", "x", "healed")
 
-    def test_corrupt_lines_are_skipped_not_fatal(self, tmp_path):
+    def test_corrupt_lines_raise_loudly(self, tmp_path):
+        """ADR 0236 (#4621): a corrupt line raises ValueError naming its line."""
         record_heal(tmp_path, "sweep", "a", "healed")
         with heals_path(tmp_path).open("a", encoding="utf-8") as fh:
             fh.write("{not json\n")
         record_heal(tmp_path, "sweep", "b", "healed")
-        assert [r["target"] for r in read_heals(tmp_path)] == ["a", "b"]
+        with pytest.raises(ValueError, match=":2:"):
+            read_heals(tmp_path)
 
     def test_the_ledger_lives_under_gitignored_telemetry(self, tmp_path):
         assert "telemetry" in str(heals_path(tmp_path))

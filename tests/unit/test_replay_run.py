@@ -10,9 +10,16 @@ recording's.
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
+
+
+@pytest.fixture(autouse=True)
+def _fake_alert_transport(monkeypatch):
+    monkeypatch.setattr("assemblyzero.core.alert._ses_client", lambda: MagicMock())
 
 from assemblyzero.speedrun.replay import (
     AUDIT_DIR_FMT,
@@ -47,7 +54,7 @@ from assemblyzero.workflows.implementation_spec.nodes.edit_script import (
 
 
 def _stamp(text: str) -> datetime:
-    return datetime.strptime(text, AUDIT_DIR_FMT).replace(tzinfo=timezone.utc)
+    return datetime.strptime(text, AUDIT_DIR_FMT).replace(tzinfo=UTC)
 
 
 # ---------------------------------------------------------------------------
@@ -307,18 +314,16 @@ class TestAssociatingDirectoriesWithRuns:
         assert chosen[KIND_SPEC].file_count == 26
         assert any("most files" in n for n in notes)
 
-    def test_two_different_directories_in_one_window_is_ambiguity_not_a_guess(self):
+    def test_two_different_directories_in_one_window_raises_ambiguity(self):
+        """ADR 0236 (#4623): ambiguous lineage directories raise instead of skipping."""
         dirs = [
-            AuditDir(KIND_SPEC, _stamp("2026-09-02T23-44-44Z"),
-                     __import__("pathlib").Path("a"), 26),
-            AuditDir(KIND_SPEC, _stamp("2026-09-02T23-50-00Z"),
-                     __import__("pathlib").Path("b"), 26),
+            AuditDir(KIND_SPEC, _stamp("2026-09-02T23-44-44Z"), Path("a"), 26),
+            AuditDir(KIND_SPEC, _stamp("2026-09-02T23-50-00Z"), Path("b"), 26),
         ]
-        chosen, notes = audit_dirs_for_run(
-            dirs, _stamp("2026-09-02T23-39-43Z"), _stamp("2026-09-03T00-23-46Z")
-        )
-        assert KIND_SPEC not in chosen
-        assert any("cannot be told apart" in n for n in notes)
+        with pytest.raises(ValueError, match="cannot be told apart"):
+            audit_dirs_for_run(
+                dirs, _stamp("2026-09-02T23-39-43Z"), _stamp("2026-09-03T00-23-46Z")
+            )
 
     def test_a_directory_outside_the_window_belongs_to_another_run(self):
         dirs = [

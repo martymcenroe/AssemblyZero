@@ -35,6 +35,7 @@ a corpse, and the next launch resumes instead of refusing or resetting.
 
 from __future__ import annotations
 
+import logging
 import os
 import signal
 import subprocess
@@ -42,6 +43,11 @@ import sys
 import threading
 from collections.abc import Callable
 from pathlib import Path
+from typing import Self
+
+from assemblyzero.core.alert import alert_operator
+
+logger = logging.getLogger(__name__)
 
 #: The launcher's exit code for an operator-ordered stop. Distinct from 0
 #: (success), 91 (a gate problem), 92 (a provider storm) and 93 (a requirements
@@ -81,15 +87,27 @@ def kill_file_candidates(repo_root: Path, issue: int | None = None) -> list[Path
 
 
 def find_kill_file(repo_root: Path, issue: int | None = None) -> Path | None:
-    """The kill file the operator has dropped, or None."""
+    """The kill file the operator has dropped, or None.
+
+    Logs at ERROR, alerts the operator, and raises if stat of a candidate fails
+    so an operator stop can never be silently missed (#4619).
+    """
     for candidate in kill_file_candidates(repo_root, issue):
         try:
             if candidate.exists():
                 return candidate
-        except OSError:
-            # An unreadable data dir must never be the reason a roll cannot be
-            # stopped, but it is equally never a reason to stop one.
-            continue
+        except OSError as exc:
+            cause = f"could not stat kill file {candidate}: {exc}"
+            logger.error("%s", cause)
+            alert_operator(
+                what="emergency stop kill-file check failed",
+                where="assemblyzero/speedrun/emergency_stop.py:find_kill_file",
+                cause=cause,
+                consequence="raising OSError; operator stop signal could be missed if ignored",
+                repo=str(repo_root),
+                issue=issue,
+            )
+            raise
     return None
 
 
@@ -98,7 +116,8 @@ def clear_kill_files(repo_root: Path, issue: int | None = None) -> list[Path]:
 
     Load-bearing: a kill file that outlives the run it stopped would stop the
     NEXT launch too, which the operator would experience as a launcher that
-    refuses to start and says nothing useful about why.
+    refuses to start and says nothing useful about why. Logs at ERROR, alerts,
+    and raises if removal fails (#4619).
     """
     removed: list[Path] = []
     for candidate in kill_file_candidates(repo_root, issue):
@@ -106,8 +125,18 @@ def clear_kill_files(repo_root: Path, issue: int | None = None) -> list[Path]:
             if candidate.exists():
                 candidate.unlink()
                 removed.append(candidate)
-        except OSError:
-            continue
+        except OSError as exc:
+            cause = f"could not clear kill file {candidate}: {exc}"
+            logger.error("%s", cause)
+            alert_operator(
+                what="failed to clear emergency stop kill file",
+                where="assemblyzero/speedrun/emergency_stop.py:clear_kill_files",
+                cause=cause,
+                consequence="raising OSError; stale kill file would abort the next launch",
+                repo=str(repo_root),
+                issue=issue,
+            )
+            raise
     return removed
 
 
@@ -167,6 +196,7 @@ def tree_kill(pid: int | str) -> tuple[bool, str]:
         env["MSYS_NO_PATHCONV"] = "1"
         result = subprocess.run(
             ["taskkill", "/PID", pid, "/T", "/F"],
+            check=False,
             capture_output=True, text=True, encoding="utf-8", errors="replace",
             env=env,
         )
@@ -197,6 +227,22 @@ def tree_kill(pid: int | str) -> tuple[bool, str]:
         return False, str(exc)
 
 
+def _default_on_kill(message: str) -> None:
+    """Default KillWatch handler: log to stderr and alert on kill failure (#4619)."""
+    if "would not die" in message or "ERROR" in message:
+        logger.error("%s", message)
+        print(f"ERROR: {message}", file=sys.stderr)
+        alert_operator(
+            what="emergency stop tree-kill failed",
+            where="assemblyzero/speedrun/emergency_stop.py:_default_on_kill",
+            cause=message,
+            consequence="child process tree may still have surviving processes",
+        )
+    else:
+        logger.info("%s", message)
+        print(message, file=sys.stderr)
+
+
 class KillWatch:
     """Watches for a kill file while a child runs, and kills it mid-call.
 
@@ -220,7 +266,7 @@ class KillWatch:
     ) -> None:
         self.repo_root = Path(repo_root)
         self.issue = issue
-        self.on_kill = on_kill or (lambda _m: None)
+        self.on_kill = on_kill if on_kill is not None else _default_on_kill
         self.poll_seconds = poll_seconds
         self.fired = False
         self.kill_file: Path | None = None
@@ -235,7 +281,7 @@ class KillWatch:
         self._thread.start()
         return self
 
-    def __enter__(self) -> KillWatch:
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *_exc: object) -> None:
@@ -281,16 +327,39 @@ class KillWatch:
                 f"pid {proc.pid} mid-call"
             )
         else:
-            self.on_kill(
+            msg = (
                 f"{KILLED_MARKER}: stop file {found.name} seen; pid "
                 f"{proc.pid} would not die ({detail or 'no detail'})"
             )
+            logger.error("%s", msg)
+            print(f"ERROR: {msg}", file=sys.stderr)
+            alert_operator(
+                what=f"emergency stop tree-kill failed for pid {proc.pid}",
+                where="assemblyzero/speedrun/emergency_stop.py:KillWatch._fire",
+                cause=msg,
+                consequence="attempting fallback proc.kill(); grandchildren may survive",
+                repo=str(self.repo_root),
+                issue=self.issue,
+            )
+            if self.on_kill is not _default_on_kill:
+                self.on_kill(msg)
             # A tree-kill that failed still means the operator said stop, so
             # the wait must not be allowed to run to completion.
             try:
                 proc.kill()
-            except OSError:
-                pass
+            except OSError as exc:
+                kill_cause = f"fallback proc.kill() failed for pid {proc.pid}: {exc}"
+                logger.error("%s", kill_cause)
+                print(f"ERROR: {kill_cause}", file=sys.stderr)
+                alert_operator(
+                    what=f"emergency stop fallback proc.kill() failed for pid {proc.pid}",
+                    where="assemblyzero/speedrun/emergency_stop.py:KillWatch._fire",
+                    cause=kill_cause,
+                    consequence="raising OSError; ordered stop may not have landed",
+                    repo=str(self.repo_root),
+                    issue=self.issue,
+                )
+                raise
 
 
 def killed_verdict_lines(issue: int | None, kill_file: Path | None) -> list[str]:

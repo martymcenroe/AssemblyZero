@@ -99,6 +99,18 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
 
+    errored = [r for r in results if r.errored]
+    if errored:
+        cause = "; ".join(f"{r.slug}: {r.detail}" for r in errored)
+        print(f"ERROR: golden disasters could not run: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="golden disasters corpus case could not run",
+            where="tools/golden_disasters.py:main",
+            cause=cause,
+            consequence="exiting 1 because one or more corpus cases errored",
+        )
+        return 1
+
     return 0 if all(r.passed for r in results) else 1
 
 

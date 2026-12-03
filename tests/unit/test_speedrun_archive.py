@@ -9,8 +9,14 @@ from __future__ import annotations
 import json
 import subprocess
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
+
+
+@pytest.fixture(autouse=True)
+def _fake_alert_transport(monkeypatch):
+    monkeypatch.setattr("assemblyzero.core.alert._ses_client", lambda: MagicMock())
 
 from assemblyzero.speedrun.archive import (
     RestoreRefused,
@@ -27,6 +33,7 @@ RUN = "hardening-run-test"
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
     result = subprocess.run(
         ["git", "-C", str(repo), *args],
+        check=False,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -137,6 +144,7 @@ def test_bundle_verifies_and_restore_reproduces_tip_sha(synthetic_run, tmp_path)
 
     verify = subprocess.run(
         ["git", "bundle", "verify", str(bundle)],
+        check=False,
         capture_output=True, text=True, encoding="utf-8", errors="replace",
     )
     assert verify.returncode == 0, verify.stderr
@@ -146,6 +154,7 @@ def test_bundle_verifies_and_restore_reproduces_tip_sha(synthetic_run, tmp_path)
 
     restored_sha = subprocess.run(
         ["git", "-C", str(dest / "repo"), "rev-parse", RUN],
+        check=False,
         capture_output=True, text=True, encoding="utf-8", errors="replace",
     ).stdout.strip()
     assert restored_sha == synthetic_run["integration_sha"]
@@ -163,6 +172,7 @@ def test_graveyard_branch_is_bundled(synthetic_run, tmp_path):
     restore_archive(result.path, dest)
     branches = subprocess.run(
         ["git", "-C", str(dest / "repo"), "branch", "-a"],
+        check=False,
         capture_output=True, text=True, encoding="utf-8", errors="replace",
     ).stdout
     assert f"graveyard/{RUN}-attempt1" in branches

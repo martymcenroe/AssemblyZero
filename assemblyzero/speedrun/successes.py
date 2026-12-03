@@ -34,8 +34,13 @@ classification and every janitor (standard 0027).
 from __future__ import annotations
 
 import json
+import logging
 from datetime import datetime
 from pathlib import Path
+
+from assemblyzero.core.alert import alert_operator
+
+logger = logging.getLogger(__name__)
 
 SUCCESSES_REL = Path("data") / "speedrun" / "successes.json"
 
@@ -47,22 +52,52 @@ def successes_path(repo_root: Path | str) -> Path:
 
 
 def read_successes(repo_root: Path | str) -> list[dict]:
-    """Every recorded success, oldest first. Never raises.
+    """Every recorded success, oldest first.
 
-    A malformed or absent ledger reads as empty: this gate exists to stop a
-    redraw, and refusing a launch because a cache could not be parsed would
-    make the cache load-bearing in the one direction it must never be.
+    Returns [] only when the ledger file does not exist. Raises and alerts when
+    an existing ledger cannot be read, is corrupt JSON, or has the wrong shape
+    (#4625).
     """
-    try:
-        raw = successes_path(repo_root).read_text(encoding="utf-8")
-    except OSError:
+    path = successes_path(repo_root)
+    if not path.exists():
         return []
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        cause = f"could not read success ledger {path}: {type(exc).__name__}: {exc}"
+        logger.error("%s", cause)
+        alert_operator(
+            what="success ledger could not be read",
+            where="assemblyzero/speedrun/successes.py:read_successes",
+            cause=cause,
+            consequence="raising exception; redraw guard cannot silently treat unreadable ledger as empty",
+            repo=str(repo_root),
+        )
+        raise
     try:
         data = json.loads(raw)
-    except ValueError:
-        return []
+    except ValueError as exc:
+        cause = f"corrupt JSON in success ledger {path}: {exc}"
+        logger.error("%s", cause)
+        alert_operator(
+            what="success ledger contains corrupt JSON",
+            where="assemblyzero/speedrun/successes.py:read_successes",
+            cause=cause,
+            consequence="raising ValueError; refusing to overwrite or ignore corrupt ledger",
+            repo=str(repo_root),
+        )
+        raise ValueError(cause) from exc
     if not isinstance(data, list):
-        return []
+        cause = f"success ledger {path} must be a JSON list, got {type(data).__name__}"
+        logger.error("%s", cause)
+        alert_operator(
+            what="success ledger has unexpected JSON shape",
+            where="assemblyzero/speedrun/successes.py:read_successes",
+            cause=cause,
+            consequence="raising ValueError; refusing to overwrite or ignore malformed ledger",
+            repo=str(repo_root),
+        )
+        raise TypeError(cause)
     return [e for e in data if isinstance(e, dict) and e.get("issue") is not None]
 
 
@@ -75,17 +110,15 @@ def record_success(
     prs: list[str] | None = None,
     ts: str | None = None,
 ) -> bool:
-    """Append one rc=0 outcome. Returns False (never raises) on failure.
-
-    The roll has already succeeded by the time this is called; a ledger problem
-    must not turn that into a failure.
-    """
+    """Append one rc=0 outcome. Raises and alerts on read/write failure (#4625)."""
     if not issue or not base_branch:
         # An entry with no arc cannot be scoped, and an unscoped entry would
         # fire the gate on every future arc. Better to record nothing.
         return False
+    # Read first outside the write handler so a corrupt or unreadable ledger
+    # raises its own diagnostic and is never overwritten.
+    entries = read_successes(repo_root)
     try:
-        entries = read_successes(repo_root)
         entries.append({
             "issue": int(issue),
             "base_branch": base_branch,
@@ -99,8 +132,18 @@ def record_success(
             json.dumps(entries, indent=2) + "\n", encoding="utf-8"
         )
         return True
-    except (OSError, TypeError, ValueError):
-        return False
+    except (OSError, TypeError, ValueError) as exc:
+        cause = f"could not write success ledger {successes_path(repo_root)} for #{issue}: {type(exc).__name__}: {exc}"
+        logger.error("%s", cause)
+        alert_operator(
+            what="failed to write success ledger",
+            where="assemblyzero/speedrun/successes.py:record_success",
+            cause=cause,
+            consequence="raising exception; completed roll was not recorded in success ledger",
+            repo=str(repo_root),
+            issue=int(issue),
+        )
+        raise
 
 
 def completed_on(

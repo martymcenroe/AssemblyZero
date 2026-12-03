@@ -14,13 +14,19 @@ import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
+
+
+@pytest.fixture(autouse=True)
+def _fake_alert_transport(monkeypatch):
+    monkeypatch.setattr("assemblyzero.core.alert._ses_client", lambda: MagicMock())
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 
 from assemblyzero.core.projects_root import PROJECTS
-from assemblyzero.speedrun.timing import (  # noqa: E402
+from assemblyzero.speedrun.timing import (
     AUTOMATION_OVERHEAD_SECONDS,
     CSV_COLUMNS,
     analysis_dir,
@@ -462,12 +468,14 @@ def test_az_commit_window_is_queried_in_local_time():
     assert "Z" not in joined and "+00:00" not in joined, "no UTC anywhere"
 
 
-def test_az_commit_query_failure_counts_as_zero():
+def test_az_commit_query_failure_raises_loudly():
+    """ADR 0236 (#4626): git log failure raises RuntimeError with rc and stderr."""
     from assemblyzero.speedrun.timing import az_commits_between
 
     def failing(args):
         return subprocess.CompletedProcess(args, 128, "", "not a repo")
 
-    assert az_commits_between(
-        ".", datetime(2026, 7, 31, 10, 0), datetime(2026, 7, 31, 12, 0), runner=failing
-    ) == 0
+    with pytest.raises(RuntimeError, match="rc=128.*not a repo"):
+        az_commits_between(
+            ".", datetime(2026, 7, 31, 10, 0), datetime(2026, 7, 31, 12, 0), runner=failing
+        )

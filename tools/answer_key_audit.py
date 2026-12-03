@@ -68,6 +68,21 @@ def main(argv: list[str] | None = None) -> int:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(text, encoding="utf-8")
             print(f"Saved to {target}")
+        not_run = [v for v in verdicts if v.not_run]
+        if coverage.files_missing or not_run:
+            parts: list[str] = []
+            if coverage.files_missing:
+                parts.append(
+                    f"{len(coverage.files_missing)} missing artifact(s): "
+                    f"{', '.join(coverage.files_missing)}"
+                )
+            if not_run:
+                parts.append(f"{len(not_run)} gate(s) not run")
+            print(
+                f"ERROR: answer-key audit incomplete: {'; '.join(parts)}",
+                file=sys.stderr,
+            )
+            return 1
         return 0
     except Exception as exc:  # noqa: BLE001
         cause = f"{type(exc).__name__}: {exc}"

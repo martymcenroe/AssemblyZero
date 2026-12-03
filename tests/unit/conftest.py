@@ -126,6 +126,35 @@ def _must_resolve_gate_answers_offline():
 
 
 @pytest.fixture(autouse=True)
+def _roll_blockers_gate_answers_offline(request):
+    """The launcher's roll-blocker gate never calls GitHub in unrelated unit tests (#4624).
+
+    Since #4624 the gate refuses the launch when any board cannot be consulted:
+    under ADR 0236 an uncheckable board is a failure, never a pass. A unit
+    test's target repo has no GitHub remote, so the real ``scan_roll_blockers``
+    always fails there, and tests driving ``speedrun_roll.main()`` for another
+    reason would refuse at the gate. The gate itself is tested directly in
+    ``test_roll_blocker_preflight.py`` and ``test_speedrun_loud_failure_4616.py``.
+    """
+    module = sys.modules.get("speedrun_roll")
+    if module is None or request.path.name in (
+        "test_roll_blocker_preflight.py",
+        "test_speedrun_loud_failure_4616.py",
+    ):
+        yield
+        return
+
+    from assemblyzero.speedrun.roll_blockers import BlockerScan
+
+    with patch.object(
+        module,
+        "scan_roll_blockers",
+        lambda *_a, **_k: BlockerScan((), ("unit/target", "unit/az"), ()),
+    ):
+        yield
+
+
+@pytest.fixture(autouse=True)
 def _bypass_box_health_preflight():
     """Unit tests never depend on the health of the machine running them (#2248).
 
