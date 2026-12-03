@@ -116,6 +116,7 @@ def build_initial_state(args: argparse.Namespace) -> JanitorState:
         unfixable_findings=[],
         report_url=None,
         exit_code=0,
+        halt_reason=None,
     )
 
 
@@ -135,7 +136,10 @@ def _print_summary(state: JanitorState) -> None:
         print(f"   Report:    {report_url}")
 
     exit_code = state.get("exit_code", 0)
-    if exit_code == 0:
+    halt_reason = state.get("halt_reason")
+    if halt_reason or exit_code == 2:
+        print(f"   Status:    [HALT] {halt_reason or 'Fatal error'}")
+    elif exit_code == 0:
         print("   Status:    [PASS] All clean")
     else:
         print("   Status:    [WARN] Unfixable issues remain")

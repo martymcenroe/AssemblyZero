@@ -17,11 +17,14 @@ Conditional edges:
 
 from __future__ import annotations
 
+import logging
+import sys
 from collections import defaultdict
 from datetime import datetime
 
 from langgraph.graph import END, StateGraph
 
+from assemblyzero.core.alert import alert_operator
 from assemblyzero.workflows.janitor import fixers as _fixers
 from assemblyzero.workflows.janitor.probes import get_probes, run_probe_safe
 from assemblyzero.workflows.janitor.reporter import (
@@ -33,6 +36,8 @@ from assemblyzero.workflows.janitor.state import (
     FixAction,
     JanitorState,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def n0_sweeper(state: JanitorState) -> dict:
@@ -48,6 +53,22 @@ def n0_sweeper(state: JanitorState) -> dict:
     all_findings: list[Finding] = []
     for pr in probe_results:
         all_findings.extend(pr.findings)
+
+    error_probes = [pr for pr in probe_results if pr.status == "error"]
+    if error_probes:
+        details = "; ".join(
+            f"{pr.probe}: {pr.error_message or 'unknown error'}"
+            for pr in error_probes
+        )
+        cause = f"Janitor probe failure(s): {details}"
+        logger.error("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        return {
+            "probe_results": probe_results,
+            "all_findings": all_findings,
+            "halt_reason": cause,
+            "exit_code": 2,
+        }
 
     return {
         "probe_results": probe_results,
@@ -97,9 +118,16 @@ def n1_fixer(state: JanitorState) -> dict:
         branch_name = f"janitor/fixes-{datetime.now().strftime('%Y-%m-%d-%H%M%S')}"
         msg = "chore: janitor auto-fixes (ref #94)"
         pr_url = _fixers.create_fix_pr(repo_root, branch_name, msg)
-        if pr_url:
-            # Add PR URL info (will be picked up by reporter if needed)
-            pass
+        if not pr_url:
+            cause = f"create_fix_pr returned no PR URL for branch {branch_name}"
+            logger.error("%s", cause)
+            print(f"ERROR: {cause}", file=sys.stderr)
+            return {
+                "fix_actions": fix_actions,
+                "unfixable_findings": unfixable,
+                "halt_reason": cause,
+                "exit_code": 2,
+            }
 
     return {
         "fix_actions": fix_actions,
@@ -109,6 +137,25 @@ def n1_fixer(state: JanitorState) -> dict:
 
 def n2_reporter(state: JanitorState) -> dict:
     """Report unfixable findings via the configured reporter backend."""
+    error_probes = [
+        pr for pr in state.get("probe_results", []) if pr.status == "error"
+    ]
+    if error_probes:
+        details = "; ".join(
+            f"{pr.probe}: {pr.error_message or 'unknown error'}"
+            for pr in error_probes
+        )
+        cause = f"Refusing to file normal report after probe failure(s): {details}"
+        logger.error("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert_operator(
+            what="report janitor findings",
+            where="assemblyzero/workflows/janitor/graph.py n2_reporter",
+            cause=cause,
+            consequence="janitor workflow halted with exit code 2",
+        )
+        raise RuntimeError(cause)
+
     reporter = get_reporter(state["reporter_type"], state["repo_root"])
 
     # When routing skips fixer (sweep → reporter), unfixable_findings
@@ -144,8 +191,44 @@ def n2_reporter(state: JanitorState) -> dict:
     }
 
 
+def janitor_halt_node(state: JanitorState) -> dict:
+    """Terminal halt node: log ERROR, alert operator, and set exit_code=2."""
+    reason = state.get("halt_reason")
+    if not reason:
+        error_probes = [
+            pr for pr in state.get("probe_results", []) if pr.status == "error"
+        ]
+        if error_probes:
+            details = "; ".join(
+                f"{pr.probe}: {pr.error_message or 'unknown error'}"
+                for pr in error_probes
+            )
+            reason = f"Janitor probe failure(s): {details}"
+        else:
+            reason = "Janitor workflow halted with unspecified error"
+
+    logger.error("Janitor workflow halted: %s", reason)
+    print(f"ERROR: Janitor workflow halted: {reason}", file=sys.stderr)
+    alert_operator(
+        what="complete janitor workflow",
+        where="assemblyzero/workflows/janitor/graph.py janitor_halt_node",
+        cause=reason,
+        consequence="janitor workflow halted with exit code 2",
+    )
+    return {
+        "halt_reason": reason,
+        "exit_code": 2,
+    }
+
+
 def route_after_sweep(state: JanitorState) -> str:
     """Conditional routing after n0_sweeper completes."""
+    if state.get("halt_reason"):
+        return "HALT"
+
+    if any(pr.status == "error" for pr in state.get("probe_results", [])):
+        return "HALT"
+
     all_findings = state.get("all_findings", [])
     if not all_findings:
         return "__end__"
@@ -161,6 +244,9 @@ def route_after_sweep(state: JanitorState) -> str:
 
 def route_after_fix(state: JanitorState) -> str:
     """Conditional routing after n1_fixer completes."""
+    if state.get("halt_reason"):
+        return "HALT"
+
     unfixable = state.get("unfixable_findings", [])
     if unfixable:
         return "n2_reporter"
@@ -175,6 +261,7 @@ def build_janitor_graph() -> StateGraph:
     graph.add_node("n0_sweeper", n0_sweeper)
     graph.add_node("n1_fixer", n1_fixer)
     graph.add_node("n2_reporter", n2_reporter)
+    graph.add_node("HALT", janitor_halt_node)
 
     # Set entry point
     graph.set_entry_point("n0_sweeper")
@@ -186,6 +273,7 @@ def build_janitor_graph() -> StateGraph:
         {
             "n1_fixer": "n1_fixer",
             "n2_reporter": "n2_reporter",
+            "HALT": "HALT",
             "__end__": END,
         },
     )
@@ -196,11 +284,13 @@ def build_janitor_graph() -> StateGraph:
         route_after_fix,
         {
             "n2_reporter": "n2_reporter",
+            "HALT": "HALT",
             "__end__": END,
         },
     )
 
-    # Reporter always goes to END
+    # Terminal edges
     graph.add_edge("n2_reporter", END)
+    graph.add_edge("HALT", END)
 
     return graph.compile()

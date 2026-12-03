@@ -5,21 +5,26 @@ Issue #94: Lu-Tze: The Janitor
 
 from __future__ import annotations
 
-from assemblyzero.utils.shell import run_command
 import abc
 import json
+import logging
 import os
 import subprocess
+import sys
 from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
+from assemblyzero.core.alert import alert_operator
+from assemblyzero.utils.shell import run_command
 from assemblyzero.workflows.janitor.state import (
     Finding,
     FixAction,
     ProbeResult,
     Severity,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class ReporterInterface(abc.ABC):
@@ -64,8 +69,17 @@ class GitHubReporter(ReporterInterface):
                 cwd=self.repo_root,
                 timeout=30,
             )
-        except subprocess.TimeoutExpired:
-            raise RuntimeError("gh auth status timed out after 30s")
+        except subprocess.TimeoutExpired as exc:
+            cause = "gh auth status timed out after 30s"
+            logger.error("%s", cause)
+            print(f"ERROR: {cause}", file=sys.stderr)
+            alert_operator(
+                what="validate gh CLI authentication for janitor reporter",
+                where="assemblyzero/workflows/janitor/reporter.py GitHubReporter._validate_gh_cli",
+                cause=cause,
+                consequence="janitor GitHub reporter cannot initialize",
+            )
+            raise RuntimeError(cause) from exc
         if result.returncode != 0:
             token = os.environ.get("GITHUB_TOKEN")
             if not token:
@@ -96,17 +110,70 @@ class GitHubReporter(ReporterInterface):
                 text=True,
                 timeout=30,
             )
-        except subprocess.TimeoutExpired:
-            return None
+        except subprocess.TimeoutExpired as exc:
+            cause = "gh issue list timed out after 30s"
+            logger.error("%s", cause)
+            print(f"ERROR: {cause}", file=sys.stderr)
+            alert_operator(
+                what="search for existing janitor report issue",
+                where="assemblyzero/workflows/janitor/reporter.py GitHubReporter.find_existing_report",
+                cause=cause,
+                consequence="refusing to risk creating a duplicate janitor report issue",
+            )
+            raise RuntimeError(cause) from exc
         if result.returncode != 0:
-            return None
+            stderr = (result.stderr or "").strip()
+            cause = f"gh issue list failed (rc={result.returncode}): {stderr or 'no stderr'}"
+            logger.error("%s", cause)
+            print(f"ERROR: {cause}", file=sys.stderr)
+            alert_operator(
+                what="search for existing janitor report issue",
+                where="assemblyzero/workflows/janitor/reporter.py GitHubReporter.find_existing_report",
+                cause=cause,
+                consequence="refusing to risk creating a duplicate janitor report issue",
+            )
+            raise RuntimeError(cause)
 
         try:
             issues = json.loads(result.stdout)
-            if issues:
-                return issues[0]["url"]
-        except (json.JSONDecodeError, KeyError, IndexError):
-            pass
+        except json.JSONDecodeError as exc:
+            cause = f"Failed to parse gh issue list JSON output: {result.stdout!r}"
+            logger.exception("%s", cause)
+            print(f"ERROR: {cause}", file=sys.stderr)
+            alert_operator(
+                what="parse gh issue list output for janitor report",
+                where="assemblyzero/workflows/janitor/reporter.py GitHubReporter.find_existing_report",
+                cause=cause,
+                consequence="refusing to risk creating a duplicate janitor report issue",
+            )
+            raise ValueError(cause) from exc
+
+        if not isinstance(issues, list):
+            cause = f"Unexpected gh issue list JSON type ({type(issues).__name__}): {result.stdout!r}"
+            logger.error("%s", cause)
+            print(f"ERROR: {cause}", file=sys.stderr)
+            alert_operator(
+                what="validate gh issue list output shape",
+                where="assemblyzero/workflows/janitor/reporter.py GitHubReporter.find_existing_report",
+                cause=cause,
+                consequence="refusing to risk creating a duplicate janitor report issue",
+            )
+            raise TypeError(cause)
+
+        if issues:
+            first = issues[0]
+            if not isinstance(first, dict) or "url" not in first:
+                cause = f"gh issue list entry missing 'url' field: {first!r}"
+                logger.error("%s", cause)
+                print(f"ERROR: {cause}", file=sys.stderr)
+                alert_operator(
+                    what="extract URL from gh issue list output",
+                    where="assemblyzero/workflows/janitor/reporter.py GitHubReporter.find_existing_report",
+                    cause=cause,
+                    consequence="refusing to risk creating a duplicate janitor report issue",
+                )
+                raise ValueError(cause)
+            return first["url"]
         return None
 
     def create_report(
@@ -131,10 +198,28 @@ class GitHubReporter(ReporterInterface):
                 text=True,
                 timeout=30,
             )
-        except subprocess.TimeoutExpired:
-            raise RuntimeError("gh issue create timed out after 30s")
+        except subprocess.TimeoutExpired as exc:
+            cause = "gh issue create timed out after 30s"
+            logger.error("%s", cause)
+            print(f"ERROR: {cause}", file=sys.stderr)
+            alert_operator(
+                what="create janitor GitHub report issue",
+                where="assemblyzero/workflows/janitor/reporter.py GitHubReporter.create_report",
+                cause=cause,
+                consequence="janitor findings were not published to GitHub",
+            )
+            raise RuntimeError(cause) from exc
         if result.returncode != 0:
-            raise RuntimeError(f"Failed to create GitHub issue: {result.stderr}")
+            cause = f"Failed to create GitHub issue: {result.stderr}"
+            logger.error("%s", cause)
+            print(f"ERROR: {cause}", file=sys.stderr)
+            alert_operator(
+                what="create janitor GitHub report issue",
+                where="assemblyzero/workflows/janitor/reporter.py GitHubReporter.create_report",
+                cause=cause,
+                consequence="janitor findings were not published to GitHub",
+            )
+            raise RuntimeError(cause)
         return result.stdout.strip()
 
     def update_report(
@@ -161,10 +246,28 @@ class GitHubReporter(ReporterInterface):
                 text=True,
                 timeout=30,
             )
-        except subprocess.TimeoutExpired:
-            raise RuntimeError("gh issue edit timed out after 30s")
+        except subprocess.TimeoutExpired as exc:
+            cause = "gh issue edit timed out after 30s"
+            logger.error("%s", cause)
+            print(f"ERROR: {cause}", file=sys.stderr)
+            alert_operator(
+                what="update janitor GitHub report issue",
+                where="assemblyzero/workflows/janitor/reporter.py GitHubReporter.update_report",
+                cause=cause,
+                consequence="janitor report issue was not updated",
+            )
+            raise RuntimeError(cause) from exc
         if result.returncode != 0:
-            raise RuntimeError(f"Failed to update GitHub issue: {result.stderr}")
+            cause = f"Failed to update GitHub issue: {result.stderr}"
+            logger.error("%s", cause)
+            print(f"ERROR: {cause}", file=sys.stderr)
+            alert_operator(
+                what="update janitor GitHub report issue",
+                where="assemblyzero/workflows/janitor/reporter.py GitHubReporter.update_report",
+                cause=cause,
+                consequence="janitor report issue was not updated",
+            )
+            raise RuntimeError(cause)
         return identifier
 
 
@@ -275,6 +378,18 @@ def build_report_body(
     # Probe Errors
     error_probes = [pr for pr in probe_results if pr.status == "error"]
     if error_probes:
+        details = "; ".join(
+            f"{pr.probe}: {pr.error_message or 'unknown error'}"
+            for pr in error_probes
+        )
+        logger.error("Janitor report includes probe errors: %s", details)
+        print(f"ERROR: Janitor probe errors in report: {details}", file=sys.stderr)
+        alert_operator(
+            what="build janitor report with errored probes",
+            where="assemblyzero/workflows/janitor/reporter.py build_report_body",
+            cause=details,
+            consequence="probe errors recorded; janitor workflow must halt on probe failure",
+        )
         lines.append("## Probe Errors")
         lines.append("")
         for pr in error_probes:

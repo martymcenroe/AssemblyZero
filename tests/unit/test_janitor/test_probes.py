@@ -5,9 +5,10 @@ Test IDs: T020-T100, T150-T220
 """
 
 import os
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock, patch
 
+import pytest
 
 from assemblyzero.workflows.janitor.probes import run_probe_safe
 from assemblyzero.workflows.janitor.probes.harvest import (
@@ -33,6 +34,11 @@ from assemblyzero.workflows.janitor.probes.worktrees import (
     probe_worktrees,
 )
 from assemblyzero.workflows.janitor.state import ProbeResult
+
+
+@pytest.fixture(autouse=True)
+def _fake_ses_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("assemblyzero.core.alert._ses_client", lambda: MagicMock())
 
 
 FIXTURES_DIR = os.path.join(
@@ -164,7 +170,7 @@ class TestProbeWorktrees:
 
     def test_probe_worktrees_detects_stale(self):
         """T050/T180: probe_worktrees returns finding for stale merged worktree."""
-        past_date = datetime.now(timezone.utc) - timedelta(days=15)
+        past_date = datetime.now(UTC) - timedelta(days=15)
 
         with patch(
             "assemblyzero.workflows.janitor.probes.worktrees.list_worktrees",
@@ -200,7 +206,7 @@ class TestProbeWorktrees:
 
     def test_probe_worktrees_ignores_active(self):
         """T060/T190: probe_worktrees returns no finding for active worktree."""
-        recent_date = datetime.now(timezone.utc) - timedelta(days=1)
+        recent_date = datetime.now(UTC) - timedelta(days=1)
 
         with patch(
             "assemblyzero.workflows.janitor.probes.worktrees.list_worktrees",
@@ -287,12 +293,13 @@ class TestProbeWorktrees:
         assert dt.day == 15
 
     def test_get_branch_last_commit_date_nonexistent(self):
-        """get_branch_last_commit_date returns None for nonexistent branch."""
+        """get_branch_last_commit_date raises RuntimeError for nonexistent branch."""
         with patch("subprocess.run") as mock_run:
-            mock_run.return_value = MagicMock(returncode=128, stdout="")
-            dt = get_branch_last_commit_date("/repo", "nonexistent")
-
-        assert dt is None
+            mock_run.return_value = MagicMock(
+                returncode=128, stdout="", stderr="fatal: ambiguous argument"
+            )
+            with pytest.raises(RuntimeError, match="git log failed"):
+                get_branch_last_commit_date("/repo", "nonexistent")
 
     def test_is_branch_merged(self):
         """is_branch_merged returns True for merged branch."""
@@ -316,7 +323,7 @@ class TestProbeTodo:
 
     def test_probe_todo_finds_stale(self):
         """T070/T200: probe_todo returns finding for TODO older than 30 days."""
-        past_date = datetime.now(timezone.utc) - timedelta(days=45)
+        past_date = datetime.now(UTC) - timedelta(days=45)
 
         with patch(
             "assemblyzero.workflows.janitor.probes.todo.find_source_files",
@@ -337,7 +344,7 @@ class TestProbeTodo:
 
     def test_probe_todo_ignores_recent(self):
         """T080/T210: probe_todo returns no finding for recent TODO."""
-        recent_date = datetime.now(timezone.utc) - timedelta(days=1)
+        recent_date = datetime.now(UTC) - timedelta(days=1)
 
         with patch(
             "assemblyzero.workflows.janitor.probes.todo.find_source_files",
@@ -390,30 +397,25 @@ class TestProbeTodo:
         assert dt.year == 2025
 
     def test_get_line_date_untracked(self):
-        """get_line_date returns None for untracked file."""
+        """get_line_date raises RuntimeError when git blame fails."""
         with patch("subprocess.run") as mock_run:
-            mock_run.return_value = MagicMock(returncode=128, stdout="")
-            dt = get_line_date("/repo", "untracked.py", 1)
-
-        assert dt is None
+            mock_run.return_value = MagicMock(
+                returncode=128, stdout="", stderr="fatal: no such path"
+            )
+            with pytest.raises(RuntimeError, match="git blame failed"):
+                get_line_date("/repo", "untracked.py", 1)
 
 
 class TestProbeHarvest:
     """Test harvest detection. T090, T220."""
 
     def test_probe_harvest_missing_script(self):
-        """T090/T220: probe_harvest returns info finding when script not found."""
+        """T090/T220: probe_harvest raises FileNotFoundError when script not found."""
         with patch(
             "assemblyzero.workflows.janitor.probes.harvest.find_harvest_script",
             return_value=None,
-        ):
-            result = probe_harvest("/repo")
-
-        assert result.status == "findings"
-        assert len(result.findings) == 1
-        assert result.findings[0].category == "harvest_missing"
-        assert result.findings[0].severity == "info"
-        assert result.findings[0].fixable is False
+        ), pytest.raises(FileNotFoundError, match="assemblyzero-harvest.py"):
+            probe_harvest("/repo")
 
     def test_parse_harvest_output_drift_lines(self):
         """parse_harvest_output extracts DRIFT lines."""

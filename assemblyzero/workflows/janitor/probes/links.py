@@ -5,12 +5,16 @@ Issue #94: Lu-Tze: The Janitor
 
 from __future__ import annotations
 
-from assemblyzero.utils.shell import run_command
+import logging
 import os
 import re
+import sys
 from pathlib import Path
 
+from assemblyzero.utils.shell import run_command
 from assemblyzero.workflows.janitor.state import Finding, ProbeResult
+
+logger = logging.getLogger(__name__)
 
 
 def probe_links(repo_root: str) -> ProbeResult:
@@ -63,7 +67,14 @@ def find_markdown_files(repo_root: str) -> list[str]:
         text=True,
     )
     if result.returncode != 0:
-        return []
+        stderr = (result.stderr or "").strip()
+        cause = (
+            f"git ls-files *.md failed in {repo_root} "
+            f"(rc={result.returncode}): {stderr or 'no stderr'}"
+        )
+        logger.error("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        raise RuntimeError(cause)
     files = result.stdout.strip().splitlines()
     return [os.path.join(repo_root, f) for f in files if f]
 
@@ -92,8 +103,13 @@ def extract_internal_links(file_path: str) -> list[tuple[int, str, str]]:
                     if link_target.startswith("#"):
                         continue
                     results.append((line_num, link_text, link_target))
-    except OSError:
-        pass
+    except OSError as exc:
+        logger.exception("Failed to read markdown file %s", file_path)
+        print(
+            f"ERROR: Failed to read markdown file {file_path}: {exc}",
+            file=sys.stderr,
+        )
+        raise
     return results
 
 
@@ -141,7 +157,14 @@ def find_likely_target(broken_target: str, repo_root: str) -> str | None:
         text=True,
     )
     if result.returncode != 0:
-        return None
+        stderr = (result.stderr or "").strip()
+        cause = (
+            f"git ls-files failed in {repo_root} while resolving {broken_target!r} "
+            f"(rc={result.returncode}): {stderr or 'no stderr'}"
+        )
+        logger.error("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        raise RuntimeError(cause)
 
     candidates = [
         f
