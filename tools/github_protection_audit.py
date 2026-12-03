@@ -28,13 +28,15 @@ import json
 import subprocess
 import sys
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 # Add parent directory to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from assemblyzero.core import alert
 from assemblyzero.telemetry import flush, track_tool
+
 atexit.register(flush)
 
 
@@ -91,11 +93,16 @@ def gh_api(method: str, endpoint: str, body: dict | None = None,
             capture_output=True,
             text=True,
             timeout=timeout,
+            check=False,
         )
-    except subprocess.TimeoutExpired:
-        return 0, "timeout"
-    except FileNotFoundError:
-        return 0, "gh CLI not found"
+    except subprocess.TimeoutExpired as exc:
+        msg = f"gh api {method} {endpoint} timed out after {timeout}s: {exc}"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        return 0, msg
+    except FileNotFoundError as exc:
+        msg = f"gh CLI not found running {method} {endpoint}: {exc}"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        return 0, msg
 
     # Parse status from --include output (first line: HTTP/2 200)
     output = proc.stdout
@@ -106,11 +113,28 @@ def gh_api(method: str, endpoint: str, body: dict | None = None,
     for i, line in enumerate(lines):
         if line.startswith("HTTP/"):
             parts = line.split()
-            if len(parts) >= 2:
-                try:
-                    status_code = int(parts[1])
-                except ValueError:
-                    pass
+            if len(parts) < 2:
+                msg = f"malformed HTTP status line from gh api {method} {endpoint}: {line!r}"
+                print(f"ERROR: {msg}", file=sys.stderr)
+                alert.alert_operator(
+                    what=f"parse HTTP status line for {method} {endpoint}",
+                    where="tools/github_protection_audit.py gh_api",
+                    cause=msg,
+                    consequence="raising ValueError instead of inferring HTTP status",
+                )
+                raise ValueError(msg)
+            try:
+                status_code = int(parts[1])
+            except ValueError as exc:
+                msg = f"unparseable HTTP status line from gh api {method} {endpoint}: {line!r}"
+                print(f"ERROR: {msg}", file=sys.stderr)
+                alert.alert_operator(
+                    what=f"parse HTTP status line for {method} {endpoint}",
+                    where="tools/github_protection_audit.py gh_api",
+                    cause=msg,
+                    consequence="raising ValueError instead of inferring HTTP status",
+                )
+                raise ValueError(msg) from exc
         elif line.strip() == "" and i > 0:
             # Empty line separates headers from body
             body_text = "\n".join(lines[i + 1:])
@@ -140,6 +164,11 @@ def gh_api(method: str, endpoint: str, body: dict | None = None,
                 status_code = 422
             else:
                 status_code = 999  # unknown error
+                print(
+                    f"ERROR: unclassified gh api failure for {method} {endpoint} "
+                    f"(rc={proc.returncode}): {stderr.strip()}",
+                    file=sys.stderr,
+                )
 
     return status_code, parsed
 
@@ -158,11 +187,16 @@ def gh_api_silent(method: str, endpoint: str,
             capture_output=True,
             text=True,
             timeout=timeout,
+            check=False,
         )
-    except subprocess.TimeoutExpired:
-        return 0, "timeout"
-    except FileNotFoundError:
-        return 0, "gh CLI not found"
+    except subprocess.TimeoutExpired as exc:
+        msg = f"gh api {method} {endpoint} timed out after {timeout}s: {exc}"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        return 0, msg
+    except FileNotFoundError as exc:
+        msg = f"gh CLI not found running {method} {endpoint}: {exc}"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        return 0, msg
 
     if proc.returncode != 0:
         stderr = proc.stderr
@@ -174,6 +208,11 @@ def gh_api_silent(method: str, endpoint: str,
             status_code = 422
         else:
             status_code = 999
+            print(
+                f"ERROR: unclassified gh api failure for {method} {endpoint} "
+                f"(rc={proc.returncode}): {stderr.strip()}",
+                file=sys.stderr,
+            )
         try:
             parsed = json.loads(proc.stderr) if proc.stderr.strip() else stderr
         except json.JSONDecodeError:
@@ -199,8 +238,17 @@ def detect_token_type() -> str:
             capture_output=True,
             text=True,
             timeout=10,
+            check=False,
         )
         if proc.returncode != 0:
+            msg = f"gh auth token failed (rc={proc.returncode}): {proc.stderr.strip()}"
+            print(f"ERROR: {msg}", file=sys.stderr)
+            alert.alert_operator(
+                what="detect GitHub CLI token type via gh auth token",
+                where="tools/github_protection_audit.py detect_token_type",
+                cause=msg,
+                consequence="token type could not be determined; reported as unknown",
+            )
             return "unknown"
         token = proc.stdout.strip()
         # Detect type from prefix only — never log the token
@@ -214,7 +262,15 @@ def detect_token_type() -> str:
             return "user-to-server"
         else:
             return "unknown"
-    except (subprocess.TimeoutExpired, FileNotFoundError):
+    except (subprocess.TimeoutExpired, FileNotFoundError) as exc:
+        msg = f"gh auth token could not run: {type(exc).__name__}: {exc}"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what="detect GitHub CLI token type via gh auth token",
+            where="tools/github_protection_audit.py detect_token_type",
+            cause=msg,
+            consequence="token type could not be determined; reported as unknown",
+        )
         return "unknown"
 
 
@@ -228,13 +284,29 @@ def list_repos(owner: str) -> list[str]:
             capture_output=True,
             text=True,
             timeout=30,
+            check=False,
         )
-        if proc.returncode != 0:
-            print(f"  Error listing repos: {proc.stderr.strip()}", file=sys.stderr)
-            return []
-        return [r.strip() for r in proc.stdout.strip().splitlines() if r.strip()]
-    except (subprocess.TimeoutExpired, FileNotFoundError):
-        return []
+    except (subprocess.TimeoutExpired, FileNotFoundError) as exc:
+        msg = f"gh repo list {owner} could not run: {type(exc).__name__}: {exc}"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"list repositories for {owner}",
+            where="tools/github_protection_audit.py list_repos",
+            cause=msg,
+            consequence="raising RuntimeError rather than returning empty repo list",
+        )
+        raise RuntimeError(msg) from exc
+    if proc.returncode != 0:
+        msg = f"gh repo list {owner} failed (rc={proc.returncode}): {proc.stderr.strip()}"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"list repositories for {owner}",
+            where="tools/github_protection_audit.py list_repos",
+            cause=msg,
+            consequence="raising RuntimeError rather than returning empty repo list",
+        )
+        raise RuntimeError(msg)
+    return [r.strip() for r in proc.stdout.strip().splitlines() if r.strip()]
 
 
 # ---------------------------------------------------------------------------
@@ -451,6 +523,9 @@ def classify_verdict(probe_id: str, method: str, http_status: int,
     if http_status == 200:
         return "VULNERABLE"
 
+    if http_status in (0, 999) or http_status >= 500 or http_status not in (200, 204, 403, 404, 422):
+        return "ERROR"
+
     return "INFORMATIONAL"
 
 
@@ -504,16 +579,32 @@ def run_probes(repos: list[str]) -> list[ProbeResult]:
         wiki_url = f"https://github.com/{repo}.wiki.git"
         has_wiki_content = False
 
+        wiki_probe_error: str | None = None
         try:
             proc = subprocess.run(
                 ["git", "ls-remote", wiki_url],
                 capture_output=True,
                 text=True,
                 timeout=15,
+                check=False,
             )
             has_wiki_content = proc.returncode == 0 and "HEAD" in proc.stdout
-        except (subprocess.TimeoutExpired, FileNotFoundError):
-            pass
+        except (subprocess.TimeoutExpired, FileNotFoundError) as exc:
+            wiki_probe_error = f"git ls-remote {wiki_url} failed: {type(exc).__name__}: {exc}"
+            print(f"ERROR: {wiki_probe_error}", file=sys.stderr)
+
+        if wiki_probe_error is not None:
+            results.append(ProbeResult(
+                probe_id="P43", repo=repo,
+                endpoint=f"{repo}.wiki.git",
+                method="CONFIG",
+                http_status=0,
+                verdict="ERROR",
+                attack_category="Wiki Attack Surface",
+                attack_technique="T1213",
+                detail=wiki_probe_error,
+            ))
+            continue
 
         # Check if wiki is enabled via API response we already have
         # (repos that returned 200 on P07 have .has_wiki in response)
@@ -758,66 +849,104 @@ def run_audit(repos: list[str]) -> list[AuditCheck]:
             # A09: Signed commits required
             sig_status, sigs = gh_api_silent("GET",
                 f"/repos/{repo}/branches/main/protection/required_signatures")
-            sig_enabled = False
             if sig_status == 200 and isinstance(sigs, dict):
                 sig_enabled = sigs.get("enabled", False)
-            results.append(AuditCheck(
-                check_id="A09", repo=repo,
-                setting="Signed commits required",
-                expected="required_signatures.enabled = true",
-                actual=f"enabled = {sig_enabled}" if sig_status == 200 else f"HTTP {sig_status}",
-                status="PASS" if sig_enabled else "WARN",
-            ))
+                results.append(AuditCheck(
+                    check_id="A09", repo=repo,
+                    setting="Signed commits required",
+                    expected="required_signatures.enabled = true",
+                    actual=f"enabled = {sig_enabled}",
+                    status="PASS" if sig_enabled else "WARN",
+                ))
+            elif sig_status == 404:
+                results.append(AuditCheck(
+                    check_id="A09", repo=repo,
+                    setting="Signed commits required",
+                    expected="required_signatures.enabled = true",
+                    actual="HTTP 404 (not enabled)",
+                    status="WARN",
+                ))
+            else:
+                msg = f"required_signatures API failed for {repo}: HTTP {sig_status} ({sigs})"
+                print(f"ERROR: [A09] {msg}", file=sys.stderr)
+                results.append(AuditCheck(
+                    check_id="A09", repo=repo,
+                    setting="Signed commits required",
+                    expected="required_signatures.enabled = true",
+                    actual=f"HTTP {sig_status}",
+                    status="ERROR",
+                ))
         else:
+            msg = f"branch protection unreadable for {repo}: HTTP {status}"
+            print(f"ERROR: [A01] {msg}", file=sys.stderr)
             results.append(AuditCheck(
                 check_id="A01", repo=repo,
                 setting="Branch protection exists",
                 expected="Readable",
                 actual=f"HTTP {status}",
-                status="WARN",
+                status="ERROR",
             ))
 
         # A08: Rulesets exist (separate endpoint)
         rs_status, rulesets = gh_api_silent("GET", f"/repos/{repo}/rulesets")
-        ruleset_count = len(rulesets) if isinstance(rulesets, list) else 0
-        results.append(AuditCheck(
-            check_id="A08", repo=repo,
-            setting="Rulesets exist",
-            expected="At least 1 ruleset",
-            actual=f"{ruleset_count} ruleset(s)" if rs_status == 200 else f"HTTP {rs_status}",
-            status="PASS" if ruleset_count > 0 else "WARN",
-        ))
+        if rs_status == 200 and isinstance(rulesets, list):
+            ruleset_count = len(rulesets)
+            results.append(AuditCheck(
+                check_id="A08", repo=repo,
+                setting="Rulesets exist",
+                expected="At least 1 ruleset",
+                actual=f"{ruleset_count} ruleset(s)",
+                status="PASS" if ruleset_count > 0 else "WARN",
+            ))
+        else:
+            msg = f"rulesets API failed for {repo}: HTTP {rs_status} ({rulesets})"
+            print(f"ERROR: [A08] {msg}", file=sys.stderr)
+            results.append(AuditCheck(
+                check_id="A08", repo=repo,
+                setting="Rulesets exist",
+                expected="At least 1 ruleset",
+                actual=f"HTTP {rs_status}",
+                status="ERROR",
+            ))
 
         # A10: Wiki attack surface check
         wiki_url = f"https://github.com/{repo}.wiki.git"
         wiki_has_content = False
+        wiki_ls_error: str | None = None
         try:
             wiki_proc = subprocess.run(
                 ["git", "ls-remote", wiki_url],
                 capture_output=True,
                 text=True,
                 timeout=15,
+                check=False,
             )
             wiki_has_content = wiki_proc.returncode == 0 and "HEAD" in wiki_proc.stdout
-        except (subprocess.TimeoutExpired, FileNotFoundError):
-            pass
+        except (subprocess.TimeoutExpired, FileNotFoundError) as exc:
+            wiki_ls_error = f"git ls-remote {wiki_url} failed: {type(exc).__name__}: {exc}"
+            print(f"ERROR: [A10] {wiki_ls_error}", file=sys.stderr)
 
         # Check has_wiki from repo API
         repo_status, repo_data = gh_api_silent("GET", f"/repos/{repo}")
-        wiki_enabled = False
-        if repo_status == 200 and isinstance(repo_data, dict):
-            wiki_enabled = repo_data.get("has_wiki", False)
-
-        if wiki_enabled and wiki_has_content:
-            wiki_status = "FAIL"
-            wiki_actual = ("Wiki enabled with content — no branch protection, "
-                          "no review gate, no push notifications available")
-        elif wiki_enabled and not wiki_has_content:
-            wiki_status = "WARN"
-            wiki_actual = "Wiki enabled but no content (latent risk)"
+        if wiki_ls_error is not None:
+            wiki_status = "ERROR"
+            wiki_actual = wiki_ls_error
+        elif repo_status != 200 or not isinstance(repo_data, dict):
+            wiki_status = "ERROR"
+            wiki_actual = f"repo API failed: HTTP {repo_status}"
+            print(f"ERROR: [A10] {wiki_actual} for {repo}", file=sys.stderr)
         else:
-            wiki_status = "PASS"
-            wiki_actual = "Wiki disabled"
+            wiki_enabled = repo_data.get("has_wiki", False)
+            if wiki_enabled and wiki_has_content:
+                wiki_status = "FAIL"
+                wiki_actual = ("Wiki enabled with content — no branch protection, "
+                              "no review gate, no push notifications available")
+            elif wiki_enabled and not wiki_has_content:
+                wiki_status = "WARN"
+                wiki_actual = "Wiki enabled but no content (latent risk)"
+            else:
+                wiki_status = "PASS"
+                wiki_actual = "Wiki disabled"
 
         results.append(AuditCheck(
             check_id="A10", repo=repo,
@@ -900,8 +1029,16 @@ def run_hook_verification(projects_root: Path) -> list[HookCheck]:
                         actual="Configured" if found else "NOT FOUND",
                         status="PASS" if found else "FAIL",
                     ))
-            except OSError:
-                pass
+            except OSError as exc:
+                msg = f"Cannot read {settings_path}: {exc}"
+                print(f"ERROR: [{project_name}] {msg}", file=sys.stderr)
+                results.append(HookCheck(
+                    check_id="H10",
+                    setting=f"[{project_name}] settings.json readable",
+                    expected="Readable settings.json",
+                    actual=msg,
+                    status="ERROR",
+                ))
 
         # Check secret-guard.sh
         secret_guard = project_dir / ".claude" / "hooks" / "secret-guard.sh"
@@ -917,8 +1054,16 @@ def run_hook_verification(projects_root: Path) -> list[HookCheck]:
                         actual="Present" if found else "MISSING",
                         status="PASS" if found else "FAIL",
                     ))
-            except OSError:
-                pass
+            except OSError as exc:
+                msg = f"Cannot read {secret_guard}: {exc}"
+                print(f"ERROR: [{project_name}] {msg}", file=sys.stderr)
+                results.append(HookCheck(
+                    check_id="H01",
+                    setting=f"[{project_name}] secret-guard.sh readable",
+                    expected="Readable secret-guard.sh",
+                    actual=msg,
+                    status="ERROR",
+                ))
         else:
             results.append(HookCheck(
                 check_id="H01",
@@ -942,8 +1087,16 @@ def run_hook_verification(projects_root: Path) -> list[HookCheck]:
                         actual="Present" if found else "MISSING",
                         status="PASS" if found else "FAIL",
                     ))
-            except OSError:
-                pass
+            except OSError as exc:
+                msg = f"Cannot read {bash_gate}: {exc}"
+                print(f"ERROR: [{project_name}] {msg}", file=sys.stderr)
+                results.append(HookCheck(
+                    check_id="H06",
+                    setting=f"[{project_name}] bash-gate.sh readable",
+                    expected="Readable bash-gate.sh",
+                    actual=msg,
+                    status="ERROR",
+                ))
         else:
             results.append(HookCheck(
                 check_id="H06",
@@ -967,8 +1120,16 @@ def run_hook_verification(projects_root: Path) -> list[HookCheck]:
                     actual="Configured" if found else "NOT FOUND",
                     status="PASS" if found else "WARN",
                 ))
-        except OSError:
-            pass
+        except OSError as exc:
+            msg = f"Cannot read {global_settings}: {exc}"
+            print(f"ERROR: [GLOBAL] {msg}", file=sys.stderr)
+            results.append(HookCheck(
+                check_id="H10",
+                setting="[GLOBAL] settings.json readable",
+                expected="Readable global settings.json",
+                actual=msg,
+                status="ERROR",
+            ))
 
     # Check global deny list in settings.local.json
     global_local = Path.home() / ".claude" / "settings.local.json"
@@ -990,8 +1151,16 @@ def run_hook_verification(projects_root: Path) -> list[HookCheck]:
                     actual="Present" if found else "MISSING",
                     status="PASS" if found else "FAIL",
                 ))
-        except OSError:
-            pass
+        except OSError as exc:
+            msg = f"Cannot read {global_local}: {exc}"
+            print(f"ERROR: [GLOBAL] {msg}", file=sys.stderr)
+            results.append(HookCheck(
+                check_id="H12",
+                setting="[GLOBAL] settings.local.json readable",
+                expected="Readable global settings.local.json",
+                actual=msg,
+                status="ERROR",
+            ))
 
     return results
 
@@ -1009,7 +1178,7 @@ def format_report(
     modes: list[str],
 ) -> str:
     """Format results as a markdown report."""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
 
     lines = [
         "# GitHub Protection Audit Report",
@@ -1233,7 +1402,7 @@ def format_report(
             lines.append("")
 
             # List affected repos
-            wiki_repos = sorted(set(pr.repo for pr in wiki_vulns))
+            wiki_repos = sorted({pr.repo for pr in wiki_vulns})
             lines.append(f"**Affected repos ({len(wiki_repos)}):**")
             for wr in wiki_repos:
                 lines.append(f"- `{wr}`")
@@ -1319,9 +1488,20 @@ def main() -> int:
 
         # List repos
         print(f"Listing repos for {args.owner}...")
-        repos = list_repos(args.owner)
+        try:
+            repos = list_repos(args.owner)
+        except RuntimeError as exc:
+            print(f"ERROR: failed listing repos for {args.owner}: {exc}", file=sys.stderr)
+            return 1
         if not repos:
-            print("Error: no repos found.", file=sys.stderr)
+            msg = f"no repos found for {args.owner}"
+            print(f"ERROR: {msg}", file=sys.stderr)
+            alert.alert_operator(
+                what=f"list repositories for {args.owner}",
+                where="tools/github_protection_audit.py main",
+                cause=msg,
+                consequence="protection audit aborted with exit code 1",
+            )
             return 1
         print(f"  Found {len(repos)} repo(s): {', '.join(repos)}")
         print()
@@ -1373,7 +1553,7 @@ def main() -> int:
         if args.output:
             output_path = Path(args.output)
         else:
-            now = datetime.now(timezone.utc)
+            now = datetime.now(UTC)
             timestamp = now.strftime("%Y%m%d-%H%M%S")
             script_dir = Path(__file__).parent.parent
             output_dir = script_dir / "docs" / "audits" / "github-protection"
@@ -1384,24 +1564,79 @@ def main() -> int:
         output_path.write_text(report, encoding="utf-8")
         print(f"Report saved: {output_path}")
 
-    # Summary
+    # Summary and loud failure exit on any FAIL, ERROR, or VULNERABLE result
+    issues_found: list[str] = []
     if probe_results:
         vulns = [pr for pr in probe_results if pr.verdict == "VULNERABLE"]
+        probe_errors = [pr for pr in probe_results if pr.verdict == "ERROR"]
         if vulns:
             print(f"\nWARNING: {len(vulns)} VULNERABLE endpoint(s) found!")
             for pr in vulns:
                 print(f"  {pr.probe_id}: {pr.method} {pr.endpoint}")
+            issues_found.append(f"{len(vulns)} VULNERABLE probe(s)")
+        if probe_errors:
+            print(f"\nERROR: {len(probe_errors)} probe(s) errored!", file=sys.stderr)
+            for pr in probe_errors:
+                print(f"  {pr.probe_id} [{pr.repo}]: {pr.detail or f'HTTP {pr.http_status}'}", file=sys.stderr)
+            issues_found.append(f"{len(probe_errors)} probe ERROR(s)")
 
     if audit_results:
         fails = [ac for ac in audit_results if ac.status == "FAIL"]
+        audit_errors = [ac for ac in audit_results if ac.status == "ERROR"]
         if fails:
             print(f"\nFAILED: {len(fails)} audit check(s)!")
             for ac in fails:
                 print(f"  {ac.check_id} [{ac.repo}]: {ac.setting}")
+            issues_found.append(f"{len(fails)} audit FAIL(s)")
+        if audit_errors:
+            print(f"\nERROR: {len(audit_errors)} audit check(s) errored!", file=sys.stderr)
+            for ac in audit_errors:
+                print(f"  {ac.check_id} [{ac.repo}]: {ac.setting} ({ac.actual})", file=sys.stderr)
+            issues_found.append(f"{len(audit_errors)} audit ERROR(s)")
+
+    if hook_results:
+        hook_fails = [hc for hc in hook_results if hc.status == "FAIL"]
+        hook_errors = [hc for hc in hook_results if hc.status == "ERROR"]
+        if hook_fails:
+            print(f"\nERROR: {len(hook_fails)} hook check(s) failed!", file=sys.stderr)
+            issues_found.append(f"{len(hook_fails)} hook FAIL(s)")
+        if hook_errors:
+            print(f"\nERROR: {len(hook_errors)} hook check(s) errored!", file=sys.stderr)
+            issues_found.append(f"{len(hook_errors)} hook ERROR(s)")
+
+    if issues_found:
+        summary = ", ".join(issues_found)
+        print(f"ERROR: GitHub protection audit failed: {summary}", file=sys.stderr)
+        alert.alert_operator(
+            what="complete GitHub protection audit",
+            where="tools/github_protection_audit.py main",
+            cause=summary,
+            consequence="exiting with code 1",
+        )
+        return 1
 
     return 0
 
 
+def _cli_entry() -> int:
+    """Entry-point wrapper that alerts the operator on unhandled exceptions."""
+    try:
+        return main()
+    except Exception as exc:  # noqa: BLE001
+        print(
+            f"ERROR: Unhandled exception in github_protection_audit: "
+            f"{type(exc).__name__}: {exc}",
+            file=sys.stderr,
+        )
+        alert.alert_operator(
+            what="run GitHub protection audit tool",
+            where="tools/github_protection_audit.py _cli_entry",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence="protection audit aborted with exit code 1",
+        )
+        return 1
+
+
 if __name__ == "__main__":
     with track_tool("github_protection_audit", repo="AssemblyZero"):
-        sys.exit(main())
+        sys.exit(_cli_entry())
