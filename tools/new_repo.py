@@ -512,11 +512,16 @@ def _poetry_env(base: dict[str, str] | None = None) -> dict[str, str]:
     return env
 
 
+DEFAULT_COMMAND_TIMEOUT_SECONDS = 60
+POETRY_ADD_TIMEOUT_SECONDS = 300
+
+
 def run_command(
     cmd: list[str],
     cwd: Path | None = None,
     check: bool = True,
     env: dict[str, str] | None = None,
+    timeout: int = DEFAULT_COMMAND_TIMEOUT_SECONDS,
 ) -> subprocess.CompletedProcess:
     """
     Run a shell command.
@@ -530,6 +535,7 @@ def run_command(
         cwd: Working directory
         check: Whether to raise on non-zero exit
         env: Optional explicit environment mapping
+        timeout: Subprocess timeout in seconds (default: 60)
 
     Returns:
         CompletedProcess result
@@ -538,7 +544,7 @@ def run_command(
     if effective_env is None and cmd and Path(cmd[0]).name.lower().startswith("poetry"):
         effective_env = _poetry_env()
     return subprocess.run(
-        cmd, cwd=cwd, capture_output=True, text=True, check=check, timeout=60,
+        cmd, cwd=cwd, capture_output=True, text=True, check=check, timeout=timeout,
         stdin=subprocess.DEVNULL, env=effective_env,
     )
 
@@ -618,11 +624,9 @@ def project_json_content(project_path: Path, name: str, github_user: str) -> dic
     # Every path naming the repository comes from where it is (#4763), never
     # from the Projects root: a repository on ext4 is not under that root.
     project_unix = _spellings(project_path)["unix"]
-    # AssemblyZero's own location, wherever the new repository is (#4763). Its
-    # Windows spelling, C:\... or on ext4 the POSIX path: assemblyzero-generate
-    # reads either on both sides (#4775), as it reads every file written so far.
-    assemblyzero_root_windows = config.assemblyzero_root()
-
+    # #4806: never write AssemblyZero's absolute location into a new
+    # repository's tracked project.json; assemblyzero-generate resolves the
+    # logical name "AssemblyZero" from the per-machine setting at run time.
     return {
         "variables": {
             "PROJECT_ROOT": project_unix,
@@ -634,7 +638,7 @@ def project_json_content(project_path: Path, name: str, github_user: str) -> dic
             "TOOLS_DIR": f"{project_unix}/tools",
             "WORKTREE_PATTERN": f"{name}-{{ID}}"
         },
-        "inherit_from": assemblyzero_root_windows,
+        "inherit_from": "AssemblyZero",
         # Whose spelling PROJECT_ROOT and TOOLS_DIR hold (#4180). Git Bash
         # writes /c/..., Ubuntu writes /mnt/c/..., and Ubuntu opens both
         # through its /c symlink (ADR-0004).
@@ -1691,15 +1695,26 @@ def create_python_project(
             print(f"  WARNING: could not normalize pyproject.toml: {e}")
             return False
 
-    # Step 2: poetry add dev deps (also generates poetry.lock)
+    # Step 2: poetry add dev deps (also generates poetry.lock).
+    # Uses POETRY_ADD_TIMEOUT_SECONDS (not run_command's 60s default) so a cold
+    # cache or slow resolver finishes (#4810).
     add_cmd = ["poetry", "add", "--group", "dev", "pytest", "pytest-cov"]
     try:
-        r = run_command(add_cmd, cwd=project_path, check=False)
+        r = run_command(
+            add_cmd, cwd=project_path, check=False, timeout=POETRY_ADD_TIMEOUT_SECONDS,
+        )
         if r.returncode != 0:
             print(f"  WARNING: poetry add dev deps failed: "
                   f"{(r.stderr or '').strip()}")
             return False
-    except (subprocess.TimeoutExpired, OSError) as e:
+    except subprocess.TimeoutExpired:
+        print(
+            f"  WARNING: poetry add timed out after {POETRY_ADD_TIMEOUT_SECONDS}s "
+            f"(limit: {POETRY_ADD_TIMEOUT_SECONDS}s); scaffold preserved — run "
+            f"`poetry --directory '{project_path.resolve()}' add --group dev pytest pytest-cov` manually"
+        )
+        return False
+    except OSError as e:
         print(f"  WARNING: poetry add errored: {e}")
         return False
 
@@ -2216,7 +2231,7 @@ def configure_branch_protection(github_user: str, repo_name: str, pat: str) -> b
         )
         if check.returncode != 0:
             print("    Remote branch 'main' not found — skipping branch protection.")
-            print("    Push to main first, then re-run or configure manually.")
+            print("    Push to main first, then configure branch protection manually.")
             return False
     except (subprocess.TimeoutExpired, FileNotFoundError):
         return False
@@ -3868,7 +3883,11 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
                     except Exception as e:
                         print(f"  WARNING: git push failed: {e}")
                         print("  Diagnose: `gh auth status` + `git remote -v`.")
-                        print("  Re-run the script after fixing -- it will resume against this repo.")
+                        print(
+                            "  Note: a second run of new_repo.py stops on the existing local "
+                            "directory and GitHub repo (it does not resume); push manually "
+                            "with `git push -u origin main` once diagnosed."
+                        )
 
                 # Step 14: Star the repo (non-fatal, uses pat via REST).
                 if github_created:
@@ -4060,8 +4079,11 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
                 if isinstance(e, FileNotFoundError):
                     pat_failure = f"classic PAT not configured: {e}"
                     print(f"\n  ERROR: {pat_failure}", file=sys.stderr)
-                    print("  Local scaffold preserved. Set up classic PAT per ADR-0216 /")
-                    print("  runbook 0927, then re-run this script.")
+                    print("  Local scaffold preserved. Set up classic PAT per ADR-0216 / runbook 0927.")
+                    print(
+                        "  Note: a second run of new_repo.py stops because the local directory "
+                        "already exists (it does not resume)."
+                    )
                 elif isinstance(e, PinentryUnavailable):
                     # No passphrase was ever asked for, so "re-enter it" is wrong (#4135).
                     pat_failure = f"gpg could not prompt for the passphrase: {e}"
@@ -4069,7 +4091,10 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
                 elif isinstance(e, RuntimeError):
                     pat_failure = f"gpg decrypt failed: {e}"
                     print(f"\n  ERROR: {pat_failure}", file=sys.stderr)
-                    print("  Re-enter passphrase carefully and re-run.")
+                    print(
+                        "  Local scaffold preserved. Note: a second run of new_repo.py stops "
+                        "because the local directory already exists (it does not resume)."
+                    )
                 else:
                     pat_failure = f"classic PAT session failed: {type(e).__name__}: {e}"
                     print(f"\n  ERROR: {pat_failure}", file=sys.stderr)
@@ -4219,7 +4244,7 @@ def _emit_summary_and_failed(
         print(f"  Push:               {'OK' if push_succeeded else 'FAILED'}")
         print(f"  Workflows:          {'OK' if workflows_deployed else 'FAILED'}")
         print(f"  Repo settings:      {'OK' if repo_settings_ok else 'FAILED — configure manually'}")
-        print(f"  Branch protection:  {'OK' if protection_ok else 'FAILED — configure manually or re-run with classic PAT'}")
+        print(f"  Branch protection:  {'OK' if protection_ok else 'FAILED — configure manually'}")
         if labels_counts is not None:
             lc, lt = labels_counts
             print(f"  Canonical labels:   {'OK' if lc >= lt else 'FAILED'} ({lc}/{lt})")
@@ -4271,37 +4296,17 @@ def _emit_summary_and_failed(
         # a mutated lowercased form. The local dir on the `cd` line above
         # and this URL must agree, both matching the actual GitHub repo.
         print(f"  # Repository: https://github.com/{github_user}/{args.name}")
-        if pat_failure is not None:
-            # The classic-PAT session never opened, so the GitHub repo was
-            # never created and nothing was pushed. The push advice below
-            # names causes that were not this one (#4136).
-            print("  # IMPORTANT: the classic-PAT session never opened, so the")
-            print("  # GitHub repo was not created and nothing was pushed.")
-            print(f"  # Cause: {pat_failure}")
-            print("  # Fix that cause, then re-run the script; it resumes")
-            print("  # against this scaffold.")
-        elif body_exception is not None and github_created:
-            print(f"  # IMPORTANT: the GitHub repository already exists at "
-                  f"https://github.com/{github_user}/{args.name},")
-            print(f"  # but setup stopped with: {body_exception}")
-            print("  # Inspect the summary above to see which remaining steps did not complete.")
-        elif body_exception is not None:
-            print(f"  # IMPORTANT: GitHub setup stopped before the repository was created: "
-                  f"{body_exception}")
-        elif not push_succeeded:
-            print("  # IMPORTANT: Initial push failed.")
-            print("  # Diagnose first -- the push uses git's credential helper")
-            print("  # (typically `gh` with the fine-grained PAT), and the initial")
-            print("  # commit contains NO workflow files so the fine-grained PAT")
-            print("  # has sufficient scope. Common causes:")
-            print("  #   - gh auth not configured: `gh auth status`")
-            print("  #   - remote URL wrong: `git remote -v`")
-            print("  #   - network / proxy issue")
-            print("  # Then re-run the script; it will resume against this repo.")
-            print("  # DO NOT escalate to env GH_TOKEN or `gh auth login` swap --")
-            print("  # those violate ADR-0216 (PAT in env block / globally-")
-            print("  # visible gh storage). The fine-grained PAT is sufficient")
-            print("  # for this push; if it isn't, the problem is elsewhere.")
+        if failed:
+            for line in stopped_run_guidance(
+                project_path=project_path,
+                github_user=github_user,
+                repo_name=args.name,
+                github_created=github_created,
+                push_succeeded=push_succeeded,
+                pat_failure=pat_failure,
+                body_exception=body_exception,
+            ):
+                print(f"  # {line}")
     # No Cerberus secret is deployed, so none is reported (#4724, #4728):
     # nothing reads those secrets, and the pr-sentinel Worker approves the new
     # repo's PRs as Cerberus with no per-repo setup.
@@ -4320,6 +4325,116 @@ def _emit_summary_and_failed(
         repo_name=args.name,
     )
     return failed
+
+
+def stopped_run_guidance(
+    *,
+    project_path: Path,
+    github_user: str,
+    repo_name: str,
+    github_created: bool,
+    push_succeeded: bool,
+    pat_failure: str | None = None,
+    body_exception: str | None = None,
+) -> list[str]:
+    """Honest next-step lines for every stopped-run state (#4802).
+
+    `main()` and `_create_repo()` pre-flight refuse both an existing local
+    directory and an existing GitHub repository; a second run does not resume
+    from any partial state. Each branch states what a second run actually does
+    and names the concrete operator next step for that state:
+      1. Local scaffold only (`not github_created`).
+      2. GitHub repo created, nothing pushed (`github_created and not push_succeeded`).
+      3. Pushed and not fully configured (`github_created and push_succeeded`).
+    """
+    abs_path = project_path.resolve()
+    repo_url = f"https://github.com/{github_user}/{repo_name}"
+
+    if not github_created:
+        lines: list[str] = []
+        if pat_failure is not None:
+            lines.extend([
+                "IMPORTANT: the classic-PAT session never opened, so the",
+                "GitHub repo was not created and nothing was pushed.",
+                f"Cause: {pat_failure}",
+            ])
+        elif body_exception is not None:
+            lines.append(
+                f"IMPORTANT: GitHub setup stopped before the repository was created: "
+                f"{body_exception}"
+            )
+        else:
+            lines.append(
+                "IMPORTANT: GitHub repository creation failed; only the local scaffold exists."
+            )
+        lines.extend([
+            "State: local scaffold only.",
+            (
+                f"A second run of new_repo.py will stop at pre-flight because {abs_path} "
+                "already exists — it does not resume."
+            ),
+            (
+                f"Next step: fix the cause, then either remove {abs_path} and run "
+                f"new_repo.py again, or create {repo_url} and push from {abs_path} manually."
+            ),
+        ])
+        return lines
+
+    if not push_succeeded:
+        lines = [
+            (
+                f"IMPORTANT: GitHub repository already exists at {repo_url}, "
+                "but the initial push did not succeed."
+            ),
+        ]
+        if body_exception is not None:
+            lines.append(f"Cause: {body_exception}")
+        lines.extend([
+            "State: GitHub repository created and nothing pushed.",
+            (
+                f"A second run of new_repo.py will stop at pre-flight because both {abs_path} "
+                f"and {repo_url} already exist — it does not resume."
+            ),
+            "Diagnose first -- the push uses git's credential helper",
+            "(typically `gh` with the fine-grained PAT), and the initial",
+            "commit contains NO workflow files so the fine-grained PAT",
+            "has sufficient scope. Common causes:",
+            "  - gh auth not configured: `gh auth status`",
+            "  - remote URL wrong: `git remote -v`",
+            "  - network / proxy issue",
+            "DO NOT escalate to env GH_TOKEN or `gh auth login` swap --",
+            "those violate ADR-0216 (PAT in env block / globally-",
+            "visible gh storage). The fine-grained PAT is sufficient",
+            "for this push; if it isn't, the problem is elsewhere.",
+            (
+                f"Next step: push manually from {abs_path} (`git push -u origin main`) and "
+                f"complete remaining settings on {repo_url}, or delete both {abs_path} and "
+                f"the empty repository {repo_url} before running new_repo.py again."
+            ),
+        ])
+        return lines
+
+    lines = [
+        (
+            f"IMPORTANT: initial commit was pushed to {repo_url}, "
+            "but one or more post-push configuration steps failed."
+        ),
+    ]
+    if body_exception is not None:
+        lines.append(f"Cause: {body_exception}")
+    lines.extend([
+        "State: pushed and not configured.",
+        (
+            f"A second run of new_repo.py will stop at pre-flight because both {abs_path} "
+            f"and {repo_url} already exist — it does not resume."
+        ),
+        (
+            "Next step: inspect the SUMMARY above and complete only the failed configuration "
+            f"step(s) on {repo_url} (for example `tools/enable_dependabot.py --repo "
+            f"{github_user}/{repo_name} --apply`, branch protection, repo settings, or hooks)."
+        ),
+    ])
+    return lines
 
 
 def failed_steps(

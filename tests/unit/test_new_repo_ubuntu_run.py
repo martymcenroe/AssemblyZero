@@ -29,7 +29,7 @@ from new_repo import (
     resolve_project_path,
 )
 
-from tests.unit.test_assemblyzero_generate import inherit_from_path
+from tests.unit.test_assemblyzero_generate import generate as az_generate
 from tests.unit.test_no_spelled_projects_root import SPELLINGS as GUARD_SPELLINGS
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -56,7 +56,7 @@ def _real_config(monkeypatch, path: Path, content=None):
     return assemblyzero_config.AssemblyZeroConfig()
 
 
-def _real_git_init(cmd, cwd=None, check=True):
+def _real_git_init(cmd, cwd=None, check=True, **_kwargs):
     """run_command that really runs `git init` and answers everything else as a
     success, as test_new_repo.run_with_real_git_init does (#4136)."""
     if cmd[:2] == ["git", "init"]:
@@ -385,14 +385,16 @@ def test_a_repository_on_a_windows_drive_keeps_its_drive_spellings(tmp_path, mon
 
 
 class TestInheritFromIsReadOnBothSides:
-    """T2 (#4775). project_json_content() keeps writing config.assemblyzero_root(),
-    and the generator's reader accepts it on Ubuntu and on Windows."""
+    """T2 (#4775, updated #4806). project_json_content() writes logical
+    "AssemblyZero" (no absolute path), and the generator resolves it from the
+    per-machine setting on both Ubuntu and Windows."""
 
     def test_assemblyzero_on_a_drive(self, tmp_path, monkeypatch):
         mount = tmp_path / "mnt"
         az = mount / "c" / "Users" / "someone" / "Projects" / "AssemblyZero"
         (az / ".claude" / "templates").mkdir(parents=True)
-        monkeypatch.setattr(new_repo, "config", _real_config(monkeypatch, tmp_path / "c.json", {
+        cfg_file = tmp_path / "c.json"
+        monkeypatch.setattr(new_repo, "config", _real_config(monkeypatch, cfg_file, {
             "version": "1.0",
             "paths": {"assemblyzero_root": {
                 "windows": "C:\\Users\\someone\\Projects\\AssemblyZero",
@@ -401,37 +403,44 @@ class TestInheritFromIsReadOnBothSides:
         }))
         inherit_from = new_repo.project_json_content(
             Path("/home/someone/Projects/Foo"), "Foo", "someone")["inherit_from"]
+        assert inherit_from == "AssemblyZero"
 
-        on_ubuntu = inherit_from_path(inherit_from, windows=False, mount_root=mount.as_posix())
-        assert (Path(on_ubuntu) / ".claude" / "templates").is_dir()
-        assert inherit_from_path(inherit_from, windows=True) == (
-            "C:\\Users\\someone\\Projects\\AssemblyZero")
+        on_ubuntu = az_generate.resolve_inherit_from(
+            inherit_from, windows=False, mount_root=mount.as_posix())
+        assert (on_ubuntu / ".claude" / "templates").is_dir()
+        assert str(on_ubuntu) == az.as_posix()
 
     @pytest.mark.skipif(sys.platform == "win32", reason="an ext4 root exists only off Windows")
     def test_assemblyzero_on_ext4(self, tmp_path, monkeypatch):
         az = tmp_path / "AssemblyZero"
         (az / ".claude" / "templates").mkdir(parents=True)
-        monkeypatch.setattr(new_repo, "config", _real_config(monkeypatch, tmp_path / "c.json", {
+        cfg_file = tmp_path / "c.json"
+        monkeypatch.setattr(new_repo, "config", _real_config(monkeypatch, cfg_file, {
             "version": "1.0",
             "paths": {"assemblyzero_root": {"windows": str(az), "unix": str(az)}},
         }))
         inherit_from = new_repo.project_json_content(
             tmp_path / "Foo", "Foo", "someone")["inherit_from"]
+        assert inherit_from == "AssemblyZero"
 
-        on_ubuntu = inherit_from_path(inherit_from, windows=False)
-        assert (Path(on_ubuntu) / ".claude" / "templates").is_dir()
-        on_windows = inherit_from_path(inherit_from, windows=True)
-        assert on_windows == "\\\\wsl.localhost\\Ubuntu" + az.as_posix().replace("/", "\\")
+        on_ubuntu = az_generate.resolve_inherit_from(inherit_from, windows=False)
+        assert (on_ubuntu / ".claude" / "templates").is_dir()
+        assert on_ubuntu == az
 
     def test_this_checkout_by_default(self, tmp_path, monkeypatch):
-        """With no config file, inherit_from names this checkout, which the
-        reader opens on the side this test runs on."""
-        monkeypatch.setattr(new_repo, "config", _real_config(monkeypatch, tmp_path / "absent.json"))
+        """With no config file, inherit_from resolves to this checkout on the side this test runs on."""
+        from assemblyzero.core import projects_root as pr
+
+        cfg_file = tmp_path / "absent.json"
+        monkeypatch.setattr(new_repo, "config", _real_config(monkeypatch, cfg_file))
+        monkeypatch.setattr(pr, "CONFIG_PATH", cfg_file)
         inherit_from = new_repo.project_json_content(
             tmp_path / "Foo", "Foo", "someone")["inherit_from"]
-        here = inherit_from_path(inherit_from, windows=sys.platform == "win32")
-        assert Path(here).resolve() == REPO_ROOT
-        assert (Path(here) / ".claude" / "templates").is_dir()
+        assert inherit_from == "AssemblyZero"
+        here = az_generate.resolve_inherit_from(
+            inherit_from, windows=sys.platform == "win32")
+        assert here.resolve() == REPO_ROOT
+        assert (here / ".claude" / "templates").is_dir()
 
 
 # ===========================================================================

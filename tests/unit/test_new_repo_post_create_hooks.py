@@ -20,9 +20,9 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent.parent / "tools"))
 
-import _pat_session  # noqa: E402
+import _pat_session
 import new_repo
-from new_repo import read_post_create_hooks, run_post_create_hooks  # noqa: E402
+from new_repo import read_post_create_hooks, run_post_create_hooks
 
 FAKE_PAT = "ghp_fake_classic_pat_for_testing_only"
 FAKE_SECRET = "github_pat_fake_read_only_token_for_testing"
@@ -128,7 +128,7 @@ class TestGpgSecretSession:
 # ---------------------------------------------------------------------------
 
 
-def _git_init_really(cmd, cwd=None, check=True):
+def _git_init_really(cmd, cwd=None, check=True, **_kwargs):
     """run_command that really runs `git init` (the scaffold's own checks ask
     real git) and answers everything else as a success."""
     if cmd[:2] == ["git", "init"]:

@@ -20,14 +20,17 @@ Files processed:
 Besides project.json's variables, templates get {{ASSEMBLYZERO_ROOT}}: AssemblyZero's
 root, read from project.json's inherit_from on the side this runs on (#4775, #4776).
 """
+import argparse
 import json
 import os
 import sys
 from pathlib import Path, PurePosixPath, PureWindowsPath
-import argparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from assemblyzero.core.projects_root import locate_repo  # #4775 R3
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import assemblyzero_config
+
+from assemblyzero.core.projects_root import locate_repo, roots_source  # #4775 R3, #4806
 
 #: Where Windows names a path on Ubuntu's own disk.
 WSL_SHARE = "//wsl.localhost/"
@@ -89,6 +92,72 @@ def inherit_from_path(value: str, *, windows: bool, mount_root: str = "/mnt",
             return "\\\\wsl.localhost\\" + distro + text.replace("/", "\\")
         return text
     return value
+
+
+def _is_path_spelling(value: str) -> bool:
+    """True when `value` is an explicit path (absolute or relative) rather than a bare repo name (#4806)."""
+    stripped = value.strip()
+    return (
+        "/" in stripped
+        or "\\" in stripped
+        or ":" in stripped
+        or stripped in (".", "..")
+    )
+
+
+def resolve_inherit_from(
+    value: str | None,
+    *,
+    windows: bool,
+    mount_root: str = "/mnt",
+    distro: str = "Ubuntu",
+) -> Path:
+    """Resolve `project.json`'s `inherit_from` to AssemblyZero's root directory (#4806, #4775).
+
+    - Legacy absolute or relative paths (`C:\\...`, `/mnt/c/...`, `/home/...`,
+      `\\\\wsl.localhost\\...`, `../AZ`) continue to work via `inherit_from_path()`.
+    - A bare logical name such as `"AssemblyZero"` (written by `new_repo.py` since
+      #4806 so tracked files hold no absolute path) is resolved from the per-machine
+      setting at run time: `paths.assemblyzero_root` in `~/.assemblyzero/config.json`
+      when configured, otherwise `locate_repo(name)` over the configured Projects
+      roots. Stops with a `RuntimeError` naming the setting when not found.
+    """
+    text = (value or "").strip()
+    if text and _is_path_spelling(text):
+        return Path(
+            inherit_from_path(text, windows=windows, mount_root=mount_root, distro=distro)
+        )
+
+    repo_name = text or "AssemblyZero"
+    cfg = assemblyzero_config.AssemblyZeroConfig()
+    if cfg.load_error:
+        raise RuntimeError(
+            f"cannot locate {repo_name}: {assemblyzero_config.CONFIG_PATH} {cfg.load_error}"
+        )
+
+    configured_paths = cfg._config.get("paths", {})
+    if repo_name == "AssemblyZero" and "assemblyzero_root" in configured_paths:
+        fmt = "windows" if windows else "unix"
+        raw = cfg.assemblyzero_root(fmt=fmt)
+        candidate = Path(
+            inherit_from_path(raw, windows=windows, mount_root=mount_root, distro=distro)
+        )
+        if not candidate.is_dir():
+            raise RuntimeError(
+                f"{repo_name} not found at {candidate} "
+                f"(from {assemblyzero_config.CONFIG_PATH} paths.assemblyzero_root)"
+            )
+        return candidate
+
+    candidate = locate_repo(repo_name)
+    if not candidate.is_dir():
+        source = roots_source(windows=windows)
+        raise RuntimeError(
+            f"{repo_name} not found at {candidate} "
+            f"(from {source}; set paths.assemblyzero_root or paths.projects_roots_file "
+            f"in {assemblyzero_config.CONFIG_PATH})"
+        )
+    return candidate
 
 
 def root_variable(root: str, *, windows: bool) -> str:
@@ -287,11 +356,18 @@ Examples:
     config = load_project_config(project_path)
     variables = dict(config.get("variables", {}))
 
-    # AssemblyZero's root, from inherit_from in whatever spelling the file holds
-    # (#4775).
+    # AssemblyZero's root, from inherit_from: logical name resolved from the
+    # per-machine setting (#4806), or a legacy path in whatever spelling the
+    # file holds (#4775).
     windows = os.name == "nt"
     if "inherit_from" in config:
-        assemblyzero_root = Path(inherit_from_path(config["inherit_from"], windows=windows))
+        try:
+            assemblyzero_root = resolve_inherit_from(
+                config["inherit_from"], windows=windows,
+            )
+        except RuntimeError as e:
+            print(f"ERROR: {e}", file=sys.stderr)
+            sys.exit(1)
         default_templates = assemblyzero_root / ".claude" / "templates"
     else:
         # Default: parent directory's templates
