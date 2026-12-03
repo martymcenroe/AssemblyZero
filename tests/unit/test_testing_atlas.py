@@ -17,6 +17,8 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+import pytest
+
 from assemblyzero.speedrun.convergence import (
     EVENT_NODE_ENTER,
     furthest_by_run,
@@ -139,11 +141,14 @@ class TestEnteringANodeWritesTheRecord:
             "run-issue4-172600": ("impl", "N5_verify_green")
         }
 
-    def test_a_run_with_no_repo_root_records_nothing_and_still_runs(self):
-        """Narration and recording never cost a run. A node invoked with no
-        repository to write to returns its result and files nothing."""
+    def test_a_run_with_no_repo_root_raises_rather_than_writing_nothing(
+        self, operator_alerts,
+    ):
+        """#4268: a node entry that cannot name its repo alerts and raises."""
         wrapped = narrated(
             "N0_load_lld", lambda state: {"ok": True},
             ATLAS, TOTAL_STEPS, stage="impl",
         )
-        assert wrapped({}) == {"ok": True}
+        with pytest.raises(ValueError, match="repo_root"):
+            wrapped({})
+        assert len(operator_alerts) == 1

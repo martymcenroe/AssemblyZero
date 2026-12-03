@@ -227,7 +227,7 @@ def route_after_validate_mechanical(
         max_iterations = state.get("max_iterations", 3)
         if iteration_count >= max_iterations:
             print(f"    [ROUTING] Max iterations ({max_iterations}) reached with validation errors - halting")
-            emit("workflow.halt_and_plan", repo=state.get("repo_root", ""), metadata={"reason": "max_iterations_mechanical", "issue": state.get("issue_number")})
+            emit("workflow.halt_and_plan", repo=state.get("repo_root") or state.get("target_repo", ""), metadata={"reason": "max_iterations_mechanical", "issue": state.get("issue_number")})
             return "HALT"
         print("    [ROUTING] Mechanical validation failed - returning to drafter")
         return "N1_generate_draft"
@@ -409,7 +409,7 @@ def route_after_review(
             # #3864: this used to hand the unanswered questions to the verdict
             # gate, which in auto mode finalizes; the cap is a failure.
             print(f"    [ROUTING] Max iterations ({max_iterations}) reached with unanswered questions - halting")
-            emit("workflow.halt_and_plan", repo=state.get("repo_root", ""), metadata={"reason": "max_iterations_open_questions", "issue": state.get("issue_number")})
+            emit("workflow.halt_and_plan", repo=state.get("repo_root") or state.get("target_repo", ""), metadata={"reason": "max_iterations_open_questions", "issue": state.get("issue_number")})
             return "HALT"
         print("    [ROUTING] Open questions unanswered - looping back to drafter for revision")
         return "N1_generate_draft"
@@ -431,7 +431,7 @@ def route_after_review(
                 from assemblyzero.core.verdict_schema import same_blocking_issues
                 if same_blocking_issues(current_feedback, previous_feedback):
                     print("    [HALT] Two consecutive BLOCKED verdicts with same issues. Halting.")
-                    emit("workflow.halt_and_plan", repo=state.get("repo_root", ""), metadata={"reason": "stagnation", "issue": state.get("issue_number")})
+                    emit("workflow.halt_and_plan", repo=state.get("repo_root") or state.get("target_repo", ""), metadata={"reason": "stagnation", "issue": state.get("issue_number")})
                     return "HALT"
 
             # Check max iterations before looping back.
@@ -446,7 +446,7 @@ def route_after_review(
                 # #3864: the cap reached with a draft that is still not
                 # APPROVED used to go to N5 and finalize it; it halts.
                 print(f"    [ROUTING] Max iterations ({max_iterations}) reached with verdict {lld_status} - halting")
-                emit("workflow.halt_and_plan", repo=state.get("repo_root", ""), metadata={"reason": "max_iterations_review", "issue": state.get("issue_number")})
+                emit("workflow.halt_and_plan", repo=state.get("repo_root") or state.get("target_repo", ""), metadata={"reason": "max_iterations_review", "issue": state.get("issue_number")})
                 return "HALT"
             return "N1_generate_draft"
 

@@ -30,6 +30,7 @@ from assemblyzero.workflows.testing.nodes.validate_tests_mechanical import (
 
 # The nodes package re-exports the function under the module's name.
 cleanup_module = importlib.import_module("assemblyzero.workflows.testing.nodes.cleanup")
+finalize_module = importlib.import_module("assemblyzero.workflows.testing.nodes.finalize")
 
 VALID_SUITE = '''\
 import pytest
@@ -228,15 +229,28 @@ class TestTheStateFollowsTheLineage:
         assert (audit_dir / "005-red-phase.txt").is_file()
 
     def test_a_move_n7_did_not_make_leaves_the_state_alone(self, tmp_path):
-        """A done/ folder that is already there (an earlier run of the issue)
-        keeps the move from happening, and the lineage is still where the
-        state says."""
-        (tmp_path / "docs" / "lineage" / "done" / "42-testing").mkdir(parents=True)
+        """If the move leaves active/ in place, N7 keeps audit_dir pointing there."""
+        done = tmp_path / "docs" / "lineage" / "done" / "42-testing"
+        done.mkdir(parents=True)
 
-        result, active = _n7(tmp_path)
+        with patch.object(finalize_module, "move_lineage_to_done", return_value=done):
+            result, active = _n7(tmp_path)
 
         assert active.is_dir()
         assert "audit_dir" not in result
+
+    def test_existing_done_merges_and_updates_audit_dir(self, tmp_path):
+        """#4259: an existing done/ dir is merged non-destructively and state follows it."""
+        done = tmp_path / "docs" / "lineage" / "done" / "42-testing"
+        done.mkdir(parents=True)
+        (done / "001-prior.md").write_text("prior\n", encoding="utf-8")
+
+        result, active = _n7(tmp_path)
+
+        assert not active.exists()
+        assert Path(result["audit_dir"]) == done
+        assert (done / "001-prior.md").read_text(encoding="utf-8") == "prior\n"
+        assert (done / "005-red-phase.txt").is_file()
 
     def test_n9_writes_the_learning_summary_where_n7_put_the_lineage(self, tmp_path):
         """N9 looked only in active/, which N8 had recreated."""

@@ -94,7 +94,9 @@ def test_160_the_withdrawn_tag_is_gone():
     assert "fail-open" not in source
 
 
-def test_181_a_call_context_that_cannot_be_set_alerts_and_raises(monkeypatch, operator_alerts, capsys):
+def test_181_a_call_context_that_cannot_be_set_alerts_and_raises(
+    tmp_path, monkeypatch, operator_alerts, capsys,
+):
     from assemblyzero.core import call_recording
 
     def _refuse(*_args, **_kwargs):
@@ -105,7 +107,7 @@ def test_181_a_call_context_that_cannot_be_set_alerts_and_raises(monkeypatch, op
     wrapped = narrated("A_first", lambda state: ran.append(state), ATLAS, 1, stage="lld")
 
     with pytest.raises(RuntimeError):
-        wrapped({"audit_dir": "x"})
+        wrapped({"repo_root": str(tmp_path), "audit_dir": "x"})
 
     assert ran == []
     assert len(operator_alerts) == 1
@@ -124,9 +126,13 @@ def test_a_healthy_node_narrates_records_and_runs(tmp_path, operator_alerts, cap
     assert operator_alerts == []
 
 
-def test_a_state_with_no_repo_root_records_nothing_and_runs(operator_alerts, capsys):
-    """Kept: there is no repository to put the record in. See the docstring."""
-    wrapped = narrated("A_first", lambda state: "ran", ATLAS, 1, stage="lld")
+def test_a_state_with_no_repo_root_alerts_and_raises(operator_alerts, capsys):
+    """#4268: a node entry that cannot name its repo raises rather than writing nothing."""
+    ran = []
+    wrapped = narrated("A_first", lambda state: ran.append(state) or "ran", ATLAS, 1, stage="lld")
 
-    assert wrapped({}) == "ran"
-    assert operator_alerts == []
+    with pytest.raises(ValueError, match="repo_root"):
+        wrapped({})
+
+    assert ran == []
+    assert len(operator_alerts) == 1

@@ -383,31 +383,83 @@ def _lineage_relative_path(audit_dir: Path, target_repo: Path) -> Path:
     return source.relative_to(active_root)
 
 
+def _next_noncolliding_path(dst_dir: Path, entry: Path) -> Path:
+    """Return a non-colliding destination path inside ``dst_dir`` (#4259).
+
+    Preserves every pre-existing file under ``done/`` untouched by appending
+    ``-dup1``, ``-dup2``, ... to a colliding entry's stem (or directory name).
+    """
+    candidate = dst_dir / entry.name
+    if not candidate.exists():
+        return candidate
+
+    counter = 1
+    while True:
+        if entry.is_dir():
+            name = f"{entry.name}-dup{counter}"
+        else:
+            name = f"{entry.stem}-dup{counter}{entry.suffix}"
+        candidate = dst_dir / name
+        if not candidate.exists():
+            return candidate
+        counter += 1
+
+
+def _merge_tree_into_done(src_dir: Path, dst_dir: Path) -> None:
+    """Recursively merge ``src_dir`` into an existing ``dst_dir`` (#4259).
+
+    Merge rule (non-destructive, never modifies existing files under ``done/``):
+    - Subdirectories that exist in both trees merge recursively.
+    - Non-colliding entries move directly into ``dst_dir``.
+    - Colliding filenames move beside the existing file with a deterministic
+      ``-dup{N}`` suffix so neither historical ``done/`` content nor new
+      ``active/`` content is lost.
+    - After all entries move out, ``src_dir`` is removed with ``rmdir()``, so
+      ``active/`` never remains behind after a successful move.
+    """
+    for entry in sorted(src_dir.iterdir(), key=lambda p: p.name):
+        target = dst_dir / entry.name
+        if entry.is_dir() and target.is_dir():
+            _merge_tree_into_done(entry, target)
+            continue
+        dest = _next_noncolliding_path(dst_dir, entry)
+        shutil.move(str(entry), str(dest))
+    src_dir.rmdir()
+
+
 def move_lineage_to_done(audit_dir: Path, target_repo: Path) -> Path:
     """Move a lineage directory from active/ to done/ on workflow completion.
 
     Issue #100: All 4 workflows create docs/lineage/active/{id}/ and save
     artifacts there, but none moved to done/ on completion.
 
+    When ``done/`` already exists as a directory (for example, an earlier run
+    for the same issue or ``_archive_workflow_artifacts`` moving ``001-lld.md``
+    ahead of lineage archival), ``audit_dir`` is merged non-destructively into
+    ``done_dir`` (#4259): existing files under ``done/`` are never overwritten,
+    colliding filenames land beside them with a ``-dup{N}`` suffix, and the
+    emptied ``audit_dir`` is removed so ``active/`` never remains on success.
+
     Args:
         audit_dir: The active lineage directory (e.g., target_repo/docs/lineage/active/42-lld).
         target_repo: Target repository root.
 
     Returns:
-        Path to the done/ directory: where the lineage was moved, or where it
-        already was.
+        Path to the done/ directory where the lineage was moved or merged.
 
     Raises:
         FileNotFoundError: the lineage directory does not exist (#3585). Every
             caller checks for it first, so reaching here without one is a
             failure; it used to be an INFO "skipping" and None.
+        FileExistsError: the destination under ``done/`` already exists as a
+            non-directory file (#4259), naming both paths.
         LineageSourceError: `audit_dir` is not a directory strictly inside
             `<target_repo>/docs/lineage/active/`, or it holds the working
             directory or the target repository (#4303). Raised before anything
             on disk changes. It used to fall back to `audit_dir.name`, which
             for `Path(".")` is empty, so `done/` itself became the destination.
-        OSError: the move failed (#3585); it used to be logged without the
-            repo and returned None, and the caller went on.
+        OSError: the move or merge failed (#3585); it used to be logged without
+            the repo and returned None, and the caller went on.
 
     Every failure alerts the operator, naming the directory and the repo.
     """
@@ -441,9 +493,26 @@ def move_lineage_to_done(audit_dir: Path, target_repo: Path) -> Path:
     done_dir = target_repo / AUDIT_DONE_DIR / relative
     done_dir.parent.mkdir(parents=True, exist_ok=True)
 
-    # Idempotent: if done/ target already exists, skip
+    # #4259: never report success while active/ remains behind. When done_dir
+    # already exists as a directory, merge active/ into it non-destructively
+    # and remove active/. If done_dir is not a directory, raise naming both.
     if done_dir.exists():
-        logger.info("Lineage already in done/, skipping: %s", done_dir)
+        if not done_dir.is_dir():
+            collision = FileExistsError(
+                f"cannot move lineage {audit_dir} to {done_dir}: destination "
+                f"exists and is not a directory (repo {target_repo})"
+            )
+            _alert(
+                collision,
+                "the workflow stops at finalize; active/ was not moved and done/ was not modified",
+            )
+            raise collision
+        try:
+            _merge_tree_into_done(audit_dir, done_dir)
+        except OSError as exc:
+            _alert(exc, "the lineage merge stopped partway; active/ still remains")
+            raise
+        logger.info("Merged lineage into existing done: %s -> %s", audit_dir.name, done_dir)
         return done_dir
 
     try:

@@ -31,10 +31,27 @@ from pathlib import Path
 from typing import Any
 
 from assemblyzero.core import alert
-from assemblyzero.workflows.requirements.audit import (
-    next_file_number,
-    save_audit_file,
-)
+
+# #4269: resolved lazily inside _audit_helpers() so cold-importing
+# assemblyzero.workflows.telemetry does not pull in the requirements package
+# at module load time (circular import). Exposed as module attributes so tests
+# can still monkeypatch hallucination_log.save_audit_file / next_file_number.
+next_file_number = None
+save_audit_file = None
+
+
+def _audit_helpers():
+    """Return (next_file_number, save_audit_file), importing lazily if unset."""
+    nfn = next_file_number
+    saf = save_audit_file
+    if nfn is None or saf is None:
+        from assemblyzero.workflows.requirements import audit as _req_audit
+
+        if nfn is None:
+            nfn = _req_audit.next_file_number
+        if saf is None:
+            saf = _req_audit.save_audit_file
+    return nfn, saf
 
 # Suffix for the per-invocation audit file (numbered NNN- by save_audit_file).
 AUDIT_SUFFIX = "hallucination-check.json"
@@ -119,8 +136,9 @@ def record_hallucination_event(
             failures.append(missing)
         else:
             try:
-                file_num = next_file_number(audit_dir)
-                save_audit_file(
+                _next_file_number, _save_audit_file = _audit_helpers()
+                file_num = _next_file_number(audit_dir)
+                _save_audit_file(
                     audit_dir,
                     file_num,
                     AUDIT_SUFFIX,

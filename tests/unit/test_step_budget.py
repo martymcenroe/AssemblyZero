@@ -103,6 +103,18 @@ def _drive(monkeypatch, *, repairs=0, revisions=0, max_iterations=3, limit=500):
     return steps
 
 
+_CURRENT_TMP_REPO: str = ""
+
+
+@pytest.fixture(autouse=True)
+def _isolate_step_budget_repo(tmp_path):
+    """#4268: narration records node.enter under target_repo, so keep it in tmp_path."""
+    global _CURRENT_TMP_REPO
+    _CURRENT_TMP_REPO = str(tmp_path)
+    yield
+    _CURRENT_TMP_REPO = ""
+
+
 def _state(max_iterations=3):
     return {
         "workflow_type": "lld",
@@ -110,7 +122,7 @@ def _state(max_iterations=3):
         "config_gates_verdict": False,
         "max_iterations": max_iterations,
         "issue_number": 7,
-        "target_repo": "repo",
+        "target_repo": _CURRENT_TMP_REPO or "repo",
         "audit_dir": "audit",
     }
 

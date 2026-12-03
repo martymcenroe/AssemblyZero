@@ -31,10 +31,10 @@ class TestJsonBlockingIssues:
         with pytest.raises(ValueError, match="not a list"):
             vs.extract_blocking_issues('{"verdict": "BLOCKED", "blocking_issues": "two"}')
 
-    def test_64_an_item_without_a_description_raises(self):
-        with pytest.raises(ValueError, match="description") as raised:
+    def test_64_an_item_without_an_issue_raises(self):
+        with pytest.raises(ValueError, match="issue") as raised:
             vs.extract_blocking_issues(
-                '{"verdict": "BLOCKED", "blocking_issues": [{"issue": "no rollback"}]}'
+                '{"verdict": "BLOCKED", "blocking_issues": [{"description": "no rollback"}]}'
             )
         assert "item 0" in str(raised.value)
 
@@ -47,8 +47,11 @@ class TestJsonBlockingIssues:
         assert any(r.levelno == logging.ERROR for r in caplog.records)
 
     def test_a_json_verdict_with_its_issues_is_read(self):
-        """Kept: the documented JSON shape."""
-        text = '{"verdict": "BLOCKED", "blocking_issues": [{"description": "no rollback"}]}'
+        """Kept: the documented VERDICT_SCHEMA JSON shape (#4258)."""
+        text = (
+            '{"verdict": "BLOCKED", "blocking_issues": '
+            '[{"section": "3.1", "issue": "no rollback", "severity": "BLOCKING"}]}'
+        )
         assert vs.extract_blocking_issues(text) == ["no rollback"]
 
 

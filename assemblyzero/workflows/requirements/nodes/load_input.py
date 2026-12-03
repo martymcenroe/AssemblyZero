@@ -140,6 +140,7 @@ def _load_brief(state: RequirementsWorkflowState) -> Dict[str, Any]:
     repo_structure = get_repo_structure(target_repo) if target_repo else ""
 
     return {
+        "repo_root": str(target_repo),
         "brief_content": brief_content,
         "slug": slug,
         "audit_dir": str(audit_dir),
@@ -272,6 +273,7 @@ def _load_issue(state: RequirementsWorkflowState) -> Dict[str, Any]:
     repo_structure = get_repo_structure(str(target_repo))
 
     return {
+        "repo_root": str(target_repo),
         "issue_title": issue_title,
         "issue_body": issue_body,
         "context_content": context_content,
@@ -339,6 +341,7 @@ This is a mock issue for testing.
     repo_structure = get_repo_structure(str(target_repo))
 
     return {
+        "repo_root": str(target_repo),
         "issue_title": mock_title,
         "issue_body": mock_body,
         "context_content": "",
@@ -357,12 +360,11 @@ def _get_repo_name(target_repo: str) -> str:
         target_repo: Path to the target repository.
 
     Returns:
-        Repository name in format 'owner/repo'; 'unknown/unknown' for an
-        origin that is not on GitHub, whose name this cannot parse.
+        Repository name in format 'owner/repo'.
 
     Raises:
-        RepoNameError: git exits non-zero (with its stderr) or cannot be run
-            (#3585). Both used to fall through to 'unknown/unknown'.
+        RepoNameError: git exits non-zero (with its stderr), cannot be run
+            (#3585), or origin is not a parseable GitHub URL (#4262).
     """
     try:
         result = run_command(
@@ -385,10 +387,19 @@ def _get_repo_name(target_repo: str) -> str:
         ))
     url = result.stdout.strip()
     # Parse: https://github.com/owner/repo.git or git@github.com:owner/repo.git
+    # #4262: strip only the exact '.git' suffix (not trailing . / g / i / t
+    # characters) and raise on unparseable/non-GitHub origins instead of
+    # returning 'unknown/unknown'.
     if "github.com" in url:
-        parts = url.rstrip(".git").split("github.com")[-1]
-        return parts.lstrip("/").lstrip(":")
-    return "unknown/unknown"
+        path_part = url.split("github.com", 1)[-1].lstrip("/:")
+        path_part = path_part.rstrip("/").removesuffix(".git")
+        segments = [seg for seg in path_part.split("/") if seg]
+        if len(segments) == 2:
+            return f"{segments[0]}/{segments[1]}"
+    raise RepoNameError(_loud(
+        f"cannot parse GitHub owner/repo from origin remote {url!r} of "
+        f"{target_repo} for the lineage provenance"
+    ))
 
 
 def _create_issue_frontmatter(repo_name: str, issue_number: int) -> str:

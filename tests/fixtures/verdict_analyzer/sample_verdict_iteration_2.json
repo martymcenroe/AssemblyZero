@@ -1,7 +1,8 @@
 {
     "verdict": "BLOCKED",
+    "rationale": "Blocking defects remain.",
     "blocking_issues": [
-        {"id": 1, "description": "No rollback plan for database migration"},
-        {"id": 2, "description": "Test coverage section missing edge cases"}
+        {"section": "3.1", "issue": "No rollback plan for database migration", "severity": "BLOCKING"},
+        {"section": "5.1", "issue": "Test coverage section missing edge cases", "severity": "BLOCKING"}
     ]
 }

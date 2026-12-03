@@ -58,8 +58,9 @@ def _make_large_verdict(token_target: int = 1500) -> str:
     for i in range(50):
         issues.append(
             {
-                "id": i + 1,
-                "description": f"Issue number {i + 1}: " + "x" * 40,
+                "section": f"2.{i + 1}",
+                "issue": f"Issue number {i + 1}: " + "x" * 40,
+                "severity": "BLOCKING",
             }
         )
     return json.dumps({"verdict": "BLOCKED", "blocking_issues": issues})
@@ -220,7 +221,11 @@ class TestTokenStability:
             {
                 "verdict": "BLOCKED",
                 "blocking_issues": [
-                    {"id": i, "description": f"Blocking issue {i}: " + "detail " * 20}
+                    {
+                        "section": f"2.{i}",
+                        "issue": f"Blocking issue {i}: " + "detail " * 20,
+                        "severity": "BLOCKING",
+                    }
                     for i in range(1, 4)
                 ],
             }

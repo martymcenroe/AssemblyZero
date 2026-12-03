@@ -165,6 +165,7 @@ class RequirementsWorkflowState(TypedDict, total=False):
     workflow_type: Literal["issue", "lld"]
     assemblyzero_root: str  # ALWAYS set, NEVER empty
     target_repo: str  # ALWAYS set, NEVER empty
+    repo_root: str  # #4268: mirrors target_repo for narration and telemetry emit()
     # Attempt-branch model (#1754): the integration branch the target repo
     # was standing on at invocation. LLD PRs target this branch, never a
     # hardcoded main. Empty string → consumer detects from target_repo.
@@ -369,6 +370,7 @@ def create_initial_state(
         "workflow_type": workflow_type,
         "assemblyzero_root": assemblyzero_root,
         "target_repo": target_repo,
+        "repo_root": target_repo,
         "base_branch": base_branch,
         "config_drafter": drafter or default_spec("requirements.draft"),
         "config_reviewer": reviewer or default_spec("requirements.review"),

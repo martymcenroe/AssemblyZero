@@ -54,22 +54,49 @@ def test_dir_not_found(tmp_path: Path, operator_alerts) -> None:
     assert len(operator_alerts) == 1
 
 
-def test_dest_exists_skip(tmp_path: Path) -> None:
-    """Returns existing done/ path when destination already exists (idempotent)."""
+def test_dest_exists_merges_without_overwriting_and_removes_active(
+    tmp_path: Path, operator_alerts
+) -> None:
+    """Merges active/ into existing done/ non-destructively and removes active/ (#4259).
+
+    Existing done/ files are never overwritten, colliding filenames land beside
+    them with a ``-dup{N}`` suffix, and active/ never remains on success.
+    """
     target_repo, active_dir, done_parent = _setup_lineage(tmp_path)
 
-    # Pre-create done target
+    # Pre-create done target with both a distinct file and a colliding filename
     done_dir = done_parent / "42-lld"
     done_dir.mkdir(parents=True)
     (done_dir / "old-file.md").write_text("old content")
+    (done_dir / "001-brief.md").write_text("prior brief")
 
     result = move_lineage_to_done(active_dir, target_repo)
 
     assert result == done_dir
-    # Active dir should still exist (wasn't moved)
-    assert active_dir.exists()
-    # Done dir should still have old content (wasn't overwritten)
+    assert not active_dir.exists()
+    assert operator_alerts == []
+    # Existing done/ files untouched; incoming colliding file preserved as -dup1
     assert (done_dir / "old-file.md").read_text() == "old content"
+    assert (done_dir / "001-brief.md").read_text() == "prior brief"
+    assert (done_dir / "001-brief-dup1.md").read_text() == "# Brief\n"
+
+
+def test_dest_exists_as_file_raises_naming_both(tmp_path: Path, operator_alerts) -> None:
+    """Raises FileExistsError naming both paths when done/ target is a file (#4259)."""
+    target_repo, active_dir, done_parent = _setup_lineage(tmp_path)
+    done_parent.mkdir(parents=True)
+    done_file = done_parent / "42-lld"
+    done_file.write_text("not a dir")
+
+    with pytest.raises(FileExistsError) as exc_info:
+        move_lineage_to_done(active_dir, target_repo)
+
+    msg = str(exc_info.value)
+    assert str(active_dir) in msg
+    assert str(done_file) in msg
+    assert len(operator_alerts) == 1
+    assert active_dir.exists()
+    assert done_file.read_text() == "not a dir"
 
 
 def test_os_error_alerts_and_raises(tmp_path: Path, monkeypatch, operator_alerts) -> None:

@@ -81,7 +81,8 @@ def test_010(mock_subprocess_run, mock_state):
         "title": "Test Issue",
         "body": "Test body with Unicode: ├── ✓"
     })
-    mock_subprocess_run.return_value = mock_result
+    mock_git_remote = Mock(returncode=0, stdout="https://github.com/owner/repo.git\n")
+    mock_subprocess_run.side_effect = [mock_result, mock_git_remote]
 
     with patch("assemblyzero.workflows.requirements.nodes.load_input.create_audit_dir") as mock_audit_dir, \
          patch("assemblyzero.workflows.requirements.nodes.load_input.next_file_number") as mock_file_num, \
@@ -147,7 +148,8 @@ def test_030(mock_subprocess_run, mock_state):
         "title": "Feature Request",
         "body": unicode_content
     })
-    mock_subprocess_run.return_value = mock_result
+    mock_git_remote = Mock(returncode=0, stdout="https://github.com/owner/repo.git\n")
+    mock_subprocess_run.side_effect = [mock_result, mock_git_remote]
 
     with patch("assemblyzero.workflows.requirements.nodes.load_input.create_audit_dir") as mock_audit_dir, \
          patch("assemblyzero.workflows.requirements.nodes.load_input.next_file_number") as mock_file_num, \
@@ -177,7 +179,8 @@ def test_040(mock_subprocess_run, mock_state):
         "title": "Release v1.0 🎉",
         "body": emoji_content
     })
-    mock_subprocess_run.return_value = mock_result
+    mock_git_remote = Mock(returncode=0, stdout="https://github.com/owner/repo.git\n")
+    mock_subprocess_run.side_effect = [mock_result, mock_git_remote]
 
     with patch("assemblyzero.workflows.requirements.nodes.load_input.create_audit_dir") as mock_audit_dir, \
          patch("assemblyzero.workflows.requirements.nodes.load_input.next_file_number") as mock_file_num, \
@@ -208,7 +211,8 @@ def test_050(mock_subprocess_run, mock_state):
         "title": "Simple Issue",
         "body": ascii_content
     })
-    mock_subprocess_run.return_value = mock_result
+    mock_git_remote = Mock(returncode=0, stdout="https://github.com/owner/repo.git\n")
+    mock_subprocess_run.side_effect = [mock_result, mock_git_remote]
 
     with patch("assemblyzero.workflows.requirements.nodes.load_input.create_audit_dir") as mock_audit_dir, \
          patch("assemblyzero.workflows.requirements.nodes.load_input.next_file_number") as mock_file_num, \
