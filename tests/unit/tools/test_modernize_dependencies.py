@@ -7,12 +7,13 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 from pathlib import Path
 from unittest import mock
 
+import pytest
 
 # Import under test — we need to add tools/ to sys.path
-import sys
 sys.path.insert(0, str(Path(__file__).parent.parent.parent.parent / "tools"))
 
 from modernize_dependencies import (
@@ -22,7 +23,6 @@ from modernize_dependencies import (
     save_lockfiles,
     update_package,
 )
-
 
 SAMPLE_POETRY_OUTPUT = """\
 langchain-core  0.3.50  0.3.52  Core APIs for LangChain
@@ -74,8 +74,8 @@ class TestDiscoverOutdated:
         mock_run.return_value = subprocess.CompletedProcess(
             args=[], returncode=1, stdout="", stderr="error"
         )
-        result = discover_outdated(tmp_path)
-        assert result == []
+        with pytest.raises(RuntimeError, match="poetry show --outdated failed"):
+            discover_outdated(tmp_path)
 
 
 class TestSaveRestoreLockfiles:
@@ -93,7 +93,8 @@ class TestSaveRestoreLockfiles:
         pyproject.write_text("modified")
         lock.write_text("modified")
 
-        with mock.patch("modernize_dependencies.subprocess.run"):
+        ok = subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
+        with mock.patch("modernize_dependencies.subprocess.run", return_value=ok):
             restore_lockfiles(tmp_path, saved_pyproject, saved_lock)
 
         assert pyproject.read_text() == "[tool.poetry]\nname = 'test'\n"
@@ -103,7 +104,7 @@ class TestSaveRestoreLockfiles:
         pyproject = tmp_path / "pyproject.toml"
         pyproject.write_text("[tool.poetry]")
 
-        saved_pyproject, saved_lock = save_lockfiles(tmp_path)
+        _saved_pyproject, saved_lock = save_lockfiles(tmp_path)
         assert saved_lock == ""
 
 
@@ -124,7 +125,7 @@ class TestUpdatePackage:
         mock_run.return_value = subprocess.CompletedProcess(
             args=[], returncode=1, stdout="", stderr="Conflict"
         )
-        success, output = update_package(tmp_path, "bad-pkg")
+        success, _output = update_package(tmp_path, "bad-pkg")
         assert success is False
 
 

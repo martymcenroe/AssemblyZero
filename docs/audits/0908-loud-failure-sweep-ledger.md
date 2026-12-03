@@ -2421,20 +2421,20 @@ A file is marked read only after every line of it has been read. Each finding is
 | `tools/secret-inventory.sh:84` | git check-ignore errors | error hidden and reported as **NO** | loud, logged, stops, alerts | Distinguish exit 1 from other codes and fail. |
 | `tools/secret-inventory.sh:106` | find errors (permissions, bad dir) | stderr discarded; process substitution failure ignored by set -e; inventory incomplete, exit 0 | loud, logged, stops, alerts | Capture find status and fail. |
 | `tools/secret-inventory.sh:140` | grep errors | stderr discarded and status forced true | loud, logged, stops, alerts | Treat exit codes above 1 as failure. |
-| `tools/sentinel_migrate.py:71` | audit CSV missing | unhandled, no alert | alerts | Catch at main, alert, exit 1. |
-| `tools/sentinel_migrate.py:166` | field missing from the GET response | default written into the PUT | logged, stops, alerts | Raise on a missing field. |
-| `tools/sentinel_migrate.py:209` | GET protection fails | ERROR string printed to stdout, main exits 0 | loud, stops, alerts | Exit 1 with an alert. |
-| `tools/sentinel_migrate.py:215` | unexpected protection shape | REFUSING string, exit 0 | loud, stops, alerts | Exit 1 with an alert. |
-| `tools/sentinel_migrate.py:222` | worker check not green | REFUSING string, exit 0 | loud, stops, alerts | Exit 1 with an alert. |
-| `tools/sentinel_migrate.py:239` | PUT fails | ERROR string, exit 0 | loud, stops, alerts | Exit 1 with an alert. |
-| `tools/sentinel_migrate.py:246` | post-PUT verification fails | string, exit 0 | loud, stops, alerts | Exit 1 with an alert. |
-| `tools/sentinel_migrate.py:271` | after any ERROR or REFUSING result | always exits 0 | stops, alerts | Track failures and exit non-zero. |
-| `tools/speedrun_archive.py:97` | archive incomplete | stdout, exit 1 | loud, alerts | ERROR to stderr and alert. |
-| `tools/speedrun_archive.py:111` | restore refused | stdout, exit 2 | loud, alerts | ERROR to stderr and alert. |
-| `tools/speedrun_archive.py:113` | restore fails | stdout, no type, exit 2 | loud, logged, alerts | ERROR to stderr with type and alert. |
-| `tools/speedrun_archive.py:120` | restore from an incomplete archive | warning, exit 0 | loud, stops, alerts | Exit non-zero with an alert. |
-| `tools/speedrun_archive.py:136` | verify cannot run | stdout, exit 1 | loud, alerts | ERROR to stderr and alert. |
-| `tools/speedrun_archive.py:159` | verify fails | stdout, exit 1 | loud, alerts | ERROR to stderr and alert. |
+| `tools/sentinel_migrate.py:71` | audit CSV missing | unhandled, no alert | alerts | FIXED (#4103, `test_ops_tools_loud_failure_4046.py`) |
+| `tools/sentinel_migrate.py:166` | field missing from the GET response | default written into the PUT | logged, stops, alerts | FIXED (#4103, `test_ops_tools_loud_failure_4046.py`) |
+| `tools/sentinel_migrate.py:209` | GET protection fails | ERROR string printed to stdout, main exits 0 | loud, stops, alerts | FIXED (#4103, `test_ops_tools_loud_failure_4046.py`) |
+| `tools/sentinel_migrate.py:215` | unexpected protection shape | REFUSING string, exit 0 | loud, stops, alerts | FIXED (#4103, `test_ops_tools_loud_failure_4046.py`) |
+| `tools/sentinel_migrate.py:222` | worker check not green | REFUSING string, exit 0 | loud, stops, alerts | FIXED (#4103, `test_ops_tools_loud_failure_4046.py`) |
+| `tools/sentinel_migrate.py:239` | PUT fails | ERROR string, exit 0 | loud, stops, alerts | FIXED (#4103, `test_ops_tools_loud_failure_4046.py`) |
+| `tools/sentinel_migrate.py:246` | post-PUT verification fails | string, exit 0 | loud, stops, alerts | FIXED (#4103, `test_ops_tools_loud_failure_4046.py`) |
+| `tools/sentinel_migrate.py:271` | after any ERROR or REFUSING result | always exits 0 | stops, alerts | FIXED (#4103, `test_ops_tools_loud_failure_4046.py`) |
+| `tools/speedrun_archive.py:97` | archive incomplete | stdout, exit 1 | loud, alerts | FIXED (#4104, `test_ops_tools_loud_failure_4046.py`) |
+| `tools/speedrun_archive.py:111` | restore refused | stdout, exit 2 | loud, alerts | FIXED (#4104, `test_ops_tools_loud_failure_4046.py`) |
+| `tools/speedrun_archive.py:113` | restore fails | stdout, no type, exit 2 | loud, logged, alerts | FIXED (#4104, `test_ops_tools_loud_failure_4046.py`) |
+| `tools/speedrun_archive.py:120` | restore from an incomplete archive | warning, exit 0 | loud, stops, alerts | FIXED (#4104, `test_ops_tools_loud_failure_4046.py`) |
+| `tools/speedrun_archive.py:136` | verify cannot run | stdout, exit 1 | loud, alerts | FIXED (#4104, `test_ops_tools_loud_failure_4046.py`) |
+| `tools/speedrun_archive.py:159` | verify fails | stdout, exit 1 | loud, alerts | FIXED (#4104, `test_ops_tools_loud_failure_4046.py`) |
 | `tools/update-doc-refs.py:158` | a markdown file unreadable | Warning on stdout, file skipped, exit 0 | loud, logged, stops, alerts | Raise, alert, exit 1. |
 | `tools/update-doc-refs.py:219` | file update fails | stdout, returns 0, run exits 0 | loud, logged, stops, alerts | Raise, alert, exit 1. |
 | `tools/update-doc-refs.py:261` | bad project path | stdout, exit 1 | loud, alerts | ERROR to stderr and alert. |
@@ -2651,13 +2651,13 @@ A file is marked read only after every line of it has been read. Each finding is
 | `tools/mine_verdict_patterns.py:64` | the verdict line is not found | defaults to "UNKNOWN", counted among failing verdicts | loud, logged, stops, alerts | raise a parse error naming the file |
 | `tools/mine_verdict_patterns.py:375` | the lineage dir is missing | stderr, exit 1 | loud, alerts | ERROR plus alert |
 | `tools/mine_verdict_patterns.py:381` | no verdicts | stderr, exit 1 | loud, alerts | ERROR plus alert |
-| `tools/modernize_dependencies.py:45` | poetry show fails | warning on stdout; [] makes the tool print "All dependencies are up to date!" and exit 0 | loud, logged, stops, alerts | raise; ERROR, alert, exit 1 |
-| `tools/modernize_dependencies.py:101` | the rollback reinstall fails | return code ignored; the venv may not match the restored lock | loud, logged, stops, alerts | check rc; ERROR plus alert, then stop |
-| `tools/modernize_dependencies.py:150` | git add fails | return code ignored | loud, logged, stops, alerts | check rc and raise |
-| `tools/modernize_dependencies.py:230` | poetry add fails | stdout; recorded failed; exit 1 at the end | loud, alerts | stderr ERROR plus alert |
-| `tools/modernize_dependencies.py:245` | tests fail after an update | stdout; rollback; exit 1 at the end | loud, alerts | stderr ERROR plus alert |
-| `tools/modernize_dependencies.py:259` | git commit fails | prints OK, counts updated, exits 0 | loud, logged, stops, alerts | treat as failure, ERROR, alert, exit 1 |
-| `tools/modernize_dependencies.py:304` | no pyproject | stderr, exit 1 | loud, alerts | ERROR plus alert |
+| `tools/modernize_dependencies.py:45` | poetry show fails | warning on stdout; [] makes the tool print "All dependencies are up to date!" and exit 0 | loud, logged, stops, alerts | FIXED (#4082, `test_ops_tools_loud_failure_4046.py`) |
+| `tools/modernize_dependencies.py:101` | the rollback reinstall fails | return code ignored; the venv may not match the restored lock | loud, logged, stops, alerts | FIXED (#4082, `test_ops_tools_loud_failure_4046.py`) |
+| `tools/modernize_dependencies.py:150` | git add fails | return code ignored | loud, logged, stops, alerts | FIXED (#4082, `test_ops_tools_loud_failure_4046.py`) |
+| `tools/modernize_dependencies.py:230` | poetry add fails | stdout; recorded failed; exit 1 at the end | loud, alerts | FIXED (#4082, `test_ops_tools_loud_failure_4046.py`) |
+| `tools/modernize_dependencies.py:245` | tests fail after an update | stdout; rollback; exit 1 at the end | loud, alerts | FIXED (#4082, `test_ops_tools_loud_failure_4046.py`) |
+| `tools/modernize_dependencies.py:259` | git commit fails | prints OK, counts updated, exits 0 | loud, logged, stops, alerts | FIXED (#4082, `test_ops_tools_loud_failure_4046.py`) |
+| `tools/modernize_dependencies.py:304` | no pyproject | stderr, exit 1 | loud, alerts | FIXED (#4082, `test_ops_tools_loud_failure_4046.py`) |
 | `tools/replay_run.py:162` | the recording has no final LLD | recorded as a divergence row; exit 0 | loud, stops, alerts | FIXED (#4093): logs ERROR to stderr, calls alert_operator, and main() exits 1; test_162_missing_final_lld_logs_error_and_alerts in tests/unit/test_reporting_tools_loud_failure_4128.py |
 | `tools/replay_run.py:232` | the graph raises during replay | recorded as divergence text in the table; exit 0 | loud, stops, alerts | FIXED (#4093): logs ERROR with traceback to stderr, calls alert_operator, and main() exits 1; test_232_graph_crash_logs_error_traceback_and_alerts in tests/unit/test_reporting_tools_loud_failure_4128.py |
 | `tools/replay_run.py:368` | no runs | stdout, exit 1 | loud, alerts | FIXED (#4093): logs ERROR to stderr and calls alert_operator before returning 1; test_368_no_runs_matched_errors_alerts_and_exits_1 in tests/unit/test_reporting_tools_loud_failure_4128.py |
@@ -2798,18 +2798,18 @@ A file is marked read only after every line of it has been read. Each finding is
 | `tools/derive_stage_nominals.py:115` | no data | stdout, return 1 | loud, alerts | stderr ERROR plus alert_operator. |
 | `tools/derive_stage_nominals.py:149` | unhandled exceptions | traceback, no alert | alerts | Entry-point handler that calls alert_operator. |
 | `tools/enable_dependabot.py:60` | first import of _pat_session | retries with a path fix; the second import raises if it fails | compliant | none |
-| `tools/enable_dependabot.py:112` | GET repo fails | ok=False result printed on stdout; next repo; exit 2 at end | loud, alerts | ERROR on stderr per repo plus alert_operator. |
-| `tools/enable_dependabot.py:120` | GET raises | converted into an action string, stdout, exit 2 | loud, alerts | ERROR on stderr plus alert_operator. |
-| `tools/enable_dependabot.py:146` | PATCH fails | recorded, then still runs the two PUTs for that repo | loud, stops, alerts | Stop the repo's remaining steps and fail loudly. |
-| `tools/enable_dependabot.py:151` | PATCH raises | recorded, continues to the PUTs | loud, stops, alerts | Stop the repo's remaining steps and fail loudly. |
-| `tools/enable_dependabot.py:169` | PUT vulnerability-alerts fails | recorded, continues to automated-security-fixes | loud, stops, alerts | Stop and fail loudly. |
-| `tools/enable_dependabot.py:172` | PUT raises | recorded, continues | loud, stops, alerts | Stop and fail loudly. |
-| `tools/enable_dependabot.py:186` | PUT automated-security-fixes fails | recorded on stdout, exit 2 | loud, alerts | ERROR on stderr plus alert_operator. |
-| `tools/enable_dependabot.py:189` | PUT raises | recorded on stdout, exit 2 | loud, alerts | ERROR on stderr plus alert_operator. |
-| `tools/enable_dependabot.py:219` | gh repo list fails | stderr, exit 1, no alert | alerts | Call alert_operator. |
-| `tools/enable_dependabot.py:278` | bad argument | stderr, return 1, no alert | alerts | Call alert_operator. |
-| `tools/enable_dependabot.py:300` | per-repo failures | WARNING on stdout, return 2 | loud, alerts | ERROR on stderr plus alert_operator. |
-| `tools/enable_dependabot.py:310` | unhandled exceptions (json.loads, PAT session) | traceback, no alert | alerts | Entry-point handler that calls alert_operator. |
+| `tools/enable_dependabot.py:112` | GET repo fails | ok=False result printed on stdout; next repo; exit 2 at end | loud, alerts | FIXED (#4046, `test_ops_tools_loud_failure_4046.py`) |
+| `tools/enable_dependabot.py:120` | GET raises | converted into an action string, stdout, exit 2 | loud, alerts | FIXED (#4046, `test_ops_tools_loud_failure_4046.py`) |
+| `tools/enable_dependabot.py:146` | PATCH fails | recorded, then still runs the two PUTs for that repo | loud, stops, alerts | FIXED (#4046, `test_ops_tools_loud_failure_4046.py`) |
+| `tools/enable_dependabot.py:151` | PATCH raises | recorded, continues to the PUTs | loud, stops, alerts | FIXED (#4046, `test_ops_tools_loud_failure_4046.py`) |
+| `tools/enable_dependabot.py:169` | PUT vulnerability-alerts fails | recorded, continues to automated-security-fixes | loud, stops, alerts | FIXED (#4046, `test_ops_tools_loud_failure_4046.py`) |
+| `tools/enable_dependabot.py:172` | PUT raises | recorded, continues | loud, stops, alerts | FIXED (#4046, `test_ops_tools_loud_failure_4046.py`) |
+| `tools/enable_dependabot.py:186` | PUT automated-security-fixes fails | recorded on stdout, exit 2 | loud, alerts | FIXED (#4046, `test_ops_tools_loud_failure_4046.py`) |
+| `tools/enable_dependabot.py:189` | PUT raises | recorded on stdout, exit 2 | loud, alerts | FIXED (#4046, `test_ops_tools_loud_failure_4046.py`) |
+| `tools/enable_dependabot.py:219` | gh repo list fails | stderr, exit 1, no alert | alerts | FIXED (#4046, `test_ops_tools_loud_failure_4046.py`) |
+| `tools/enable_dependabot.py:278` | bad argument | stderr, return 1, no alert | alerts | FIXED (#4046, `test_ops_tools_loud_failure_4046.py`) |
+| `tools/enable_dependabot.py:300` | per-repo failures | WARNING on stdout, return 2 | loud, alerts | FIXED (#4046, `test_ops_tools_loud_failure_4046.py`) |
+| `tools/enable_dependabot.py:310` | unhandled exceptions (json.loads, PAT session) | traceback, no alert | alerts | FIXED (#4046, `test_ops_tools_loud_failure_4046.py`) |
 | `tools/fix_az_workflow_concurrency.py:53` | workflow file absent on a target branch | skipped silently; the run still prints "All branches updated" | loud, logged, alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
 | `tools/fix_az_workflow_concurrency.py:97` | main branch fix fails | stdout, return 1 | loud, alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
 | `tools/fix_az_workflow_concurrency.py:104` | a branch fix fails after main was already changed | stdout, return 1 | loud, alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |

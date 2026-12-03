@@ -51,9 +51,15 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 import requests
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from assemblyzero.core import alert
 
 try:
     from _pat_session import classic_pat_session
@@ -81,6 +87,18 @@ class EnableResult:
     ok: bool  # True iff all actions succeeded (or all were dry-run)
 
 
+def _fail_repo_step(repo: str, endpoint: str, detail: str, consequence: str) -> None:
+    """Emit a loud stderr ERROR and alert the operator for a failed repo step."""
+    print(f"ERROR: enable_dependabot {repo} ({endpoint}): {detail}", file=sys.stderr)
+    alert.alert_operator(
+        what=f"Dependabot enablement failed on {endpoint}",
+        where="tools/enable_dependabot.py:enable_dependabot_for_repo",
+        cause=detail,
+        consequence=consequence,
+        repo=repo,
+    )
+
+
 def enable_dependabot_for_repo(
     owner: str,
     name: str,
@@ -92,7 +110,7 @@ def enable_dependabot_for_repo(
 
     apply=False is a dry-run: reads current state, reports what would
     change, makes NO mutations.
-    apply=True executes the three API calls.
+    apply=True executes the three API calls, stopping on the first failure.
     """
     repo = f"{owner}/{name}"
     headers = {
@@ -110,24 +128,37 @@ def enable_dependabot_for_repo(
             headers=headers, timeout=HTTP_TIMEOUT_S,
         )
         if r.status_code != 200:
+            detail = f"HTTP {r.status_code} — {r.text[:200]}"
+            _fail_repo_step(
+                repo,
+                "GET /repos",
+                detail,
+                "stopped Dependabot enablement for this repo",
+            )
             return EnableResult(
                 repo=repo,
                 before={},
-                actions={"GET /repos": f"HTTP {r.status_code} — {r.text[:200]}"},
+                actions={"GET /repos": detail},
                 ok=False,
             )
         before = r.json().get("security_and_analysis") or {}
     except requests.RequestException as e:
+        detail = f"ERROR: {type(e).__name__}: {e}"
+        _fail_repo_step(
+            repo,
+            "GET /repos",
+            detail,
+            "stopped Dependabot enablement for this repo",
+        )
         return EnableResult(
             repo=repo,
             before={},
-            actions={"GET /repos": f"ERROR: {e}"},
+            actions={"GET /repos": detail},
             ok=False,
         )
 
-    all_ok = True
-
     # Step 2: PATCH security_and_analysis to enable dependabot_security_updates.
+    patch_ep = "PATCH security_and_analysis.dependabot_security_updates"
     if apply:
         try:
             r = requests.patch(
@@ -140,59 +171,97 @@ def enable_dependabot_for_repo(
                 },
                 timeout=HTTP_TIMEOUT_S,
             )
-            actions["PATCH security_and_analysis.dependabot_security_updates"] = (
-                f"HTTP {r.status_code}"
-            )
             if r.status_code not in (200, 204):
-                actions["PATCH security_and_analysis.dependabot_security_updates"] += (
-                    f" — {r.text[:200]}"
+                detail = f"HTTP {r.status_code} — {r.text[:200]}"
+                actions[patch_ep] = detail
+                _fail_repo_step(
+                    repo,
+                    patch_ep,
+                    detail,
+                    "stopped remaining Dependabot steps for this repo",
                 )
-                all_ok = False
+                return EnableResult(repo=repo, before=before, actions=actions, ok=False)
+            actions[patch_ep] = f"HTTP {r.status_code}"
         except requests.RequestException as e:
-            actions["PATCH security_and_analysis.dependabot_security_updates"] = (
-                f"ERROR: {e}"
+            detail = f"ERROR: {type(e).__name__}: {e}"
+            actions[patch_ep] = detail
+            _fail_repo_step(
+                repo,
+                patch_ep,
+                detail,
+                "stopped remaining Dependabot steps for this repo",
             )
-            all_ok = False
+            return EnableResult(repo=repo, before=before, actions=actions, ok=False)
     else:
-        actions["PATCH security_and_analysis.dependabot_security_updates"] = (
+        actions[patch_ep] = (
             "DRY-RUN (would PATCH dependabot_security_updates.status=enabled)"
         )
 
     # Step 3: PUT /vulnerability-alerts (no body — toggle).
+    alerts_ep = "PUT vulnerability-alerts"
     if apply:
         try:
             r = requests.put(
                 f"https://api.github.com/repos/{owner}/{name}/vulnerability-alerts",
                 headers=headers, timeout=HTTP_TIMEOUT_S,
             )
-            actions["PUT vulnerability-alerts"] = f"HTTP {r.status_code}"
             if r.status_code not in (204,):
-                actions["PUT vulnerability-alerts"] += f" — {r.text[:200]}"
-                all_ok = False
+                detail = f"HTTP {r.status_code} — {r.text[:200]}"
+                actions[alerts_ep] = detail
+                _fail_repo_step(
+                    repo,
+                    alerts_ep,
+                    detail,
+                    "stopped remaining Dependabot steps for this repo",
+                )
+                return EnableResult(repo=repo, before=before, actions=actions, ok=False)
+            actions[alerts_ep] = f"HTTP {r.status_code}"
         except requests.RequestException as e:
-            actions["PUT vulnerability-alerts"] = f"ERROR: {e}"
-            all_ok = False
+            detail = f"ERROR: {type(e).__name__}: {e}"
+            actions[alerts_ep] = detail
+            _fail_repo_step(
+                repo,
+                alerts_ep,
+                detail,
+                "stopped remaining Dependabot steps for this repo",
+            )
+            return EnableResult(repo=repo, before=before, actions=actions, ok=False)
     else:
-        actions["PUT vulnerability-alerts"] = "DRY-RUN (would PUT)"
+        actions[alerts_ep] = "DRY-RUN (would PUT)"
 
     # Step 4: PUT /automated-security-fixes (no body — toggle).
+    fixes_ep = "PUT automated-security-fixes"
     if apply:
         try:
             r = requests.put(
                 f"https://api.github.com/repos/{owner}/{name}/automated-security-fixes",
                 headers=headers, timeout=HTTP_TIMEOUT_S,
             )
-            actions["PUT automated-security-fixes"] = f"HTTP {r.status_code}"
             if r.status_code not in (204,):
-                actions["PUT automated-security-fixes"] += f" — {r.text[:200]}"
-                all_ok = False
+                detail = f"HTTP {r.status_code} — {r.text[:200]}"
+                actions[fixes_ep] = detail
+                _fail_repo_step(
+                    repo,
+                    fixes_ep,
+                    detail,
+                    "Dependabot automated security fixes were not enabled for this repo",
+                )
+                return EnableResult(repo=repo, before=before, actions=actions, ok=False)
+            actions[fixes_ep] = f"HTTP {r.status_code}"
         except requests.RequestException as e:
-            actions["PUT automated-security-fixes"] = f"ERROR: {e}"
-            all_ok = False
+            detail = f"ERROR: {type(e).__name__}: {e}"
+            actions[fixes_ep] = detail
+            _fail_repo_step(
+                repo,
+                fixes_ep,
+                detail,
+                "Dependabot automated security fixes were not enabled for this repo",
+            )
+            return EnableResult(repo=repo, before=before, actions=actions, ok=False)
     else:
-        actions["PUT automated-security-fixes"] = "DRY-RUN (would PUT)"
+        actions[fixes_ep] = "DRY-RUN (would PUT)"
 
-    return EnableResult(repo=repo, before=before, actions=actions, ok=all_ok)
+    return EnableResult(repo=repo, before=before, actions=actions, ok=True)
 
 
 # ────────────────────────────────────────────────────────────────────
@@ -213,10 +282,18 @@ def list_fleet_repos(user: str = GITHUB_USER) -> list[str]:
         ["gh", "repo", "list", user,
          "--limit", str(FLEET_REPO_LIMIT),
          "--json", "name,nameWithOwner,isArchived,isFork"],
-        capture_output=True, text=True, timeout=60,
+        check=False, capture_output=True, text=True, timeout=60,
     )
     if result.returncode != 0:
-        sys.exit(f"Failed to list fleet repos: {result.stderr}")
+        detail = result.stderr.strip() or f"exit code {result.returncode}"
+        print(f"ERROR: Failed to list fleet repos for {user}: {detail}", file=sys.stderr)
+        alert.alert_operator(
+            what="Failed to list fleet repos via gh",
+            where="tools/enable_dependabot.py:list_fleet_repos",
+            cause=f"gh repo list exited {result.returncode}: {detail}",
+            consequence="enable_dependabot exited 1",
+        )
+        sys.exit(1)
     repos = json.loads(result.stdout or "[]")
     return [
         r["nameWithOwner"] for r in repos
@@ -244,7 +321,7 @@ def _format_result(r: EnableResult, apply: bool) -> str:
     return "\n".join(lines)
 
 
-def main(argv: Optional[list[str]] = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Enable Dependabot on existing repos via REST API (#1331). "
                     "Per ADR-0216 — operator runs, not the agent.",
@@ -273,37 +350,62 @@ def main(argv: Optional[list[str]] = None) -> int:
     args = parser.parse_args(argv)
 
     # Resolve targets.
-    if args.repo:
-        if "/" not in args.repo:
-            print(f"ERROR: --repo expects OWNER/NAME format, got {args.repo!r}", file=sys.stderr)
-            return 1
-        targets = [args.repo]
-    else:
-        targets = list_fleet_repos(args.user)
+    try:
+        if args.repo:
+            if "/" not in args.repo:
+                msg = f"ERROR: --repo expects OWNER/NAME format, got {args.repo!r}"
+                print(msg, file=sys.stderr)
+                alert.alert_operator(
+                    what="Invalid --repo argument",
+                    where="tools/enable_dependabot.py:main",
+                    cause=msg,
+                    consequence="enable_dependabot exited 1",
+                )
+                return 1
+            targets = [args.repo]
+        else:
+            targets = list_fleet_repos(args.user)
 
-    print(f"Targets: {len(targets)} repo(s)")
-    if not args.apply:
-        print("DRY-RUN MODE (no mutations will be made). Pass --apply to enable.")
-    print()
+        print(f"Targets: {len(targets)} repo(s)")
+        if not args.apply:
+            print("DRY-RUN MODE (no mutations will be made). Pass --apply to enable.")
+        print()
 
-    n_errored = 0
-    with classic_pat_session() as pat:
-        for target in targets:
-            owner, name = target.split("/", 1)
-            result = enable_dependabot_for_repo(owner, name, pat, args.apply)
-            print(_format_result(result, args.apply))
-            print()
-            if not result.ok:
-                n_errored += 1
+        n_errored = 0
+        with classic_pat_session() as pat:
+            for target in targets:
+                owner, name = target.split("/", 1)
+                result = enable_dependabot_for_repo(owner, name, pat, args.apply)
+                print(_format_result(result, args.apply))
+                print()
+                if not result.ok:
+                    n_errored += 1
 
-    if n_errored:
-        print(f"WARNING: {n_errored} of {len(targets)} repo(s) had errors")
-        return 2
-    if args.apply:
-        print(f"Done. {len(targets)} repo(s) processed.")
-    else:
-        print(f"Dry-run complete. {len(targets)} repo(s) inspected. Re-run with --apply to mutate.")
-    return 0
+        if n_errored:
+            msg = f"ERROR: {n_errored} of {len(targets)} repo(s) had errors"
+            print(msg, file=sys.stderr)
+            alert.alert_operator(
+                what="Dependabot enablement completed with per-repo errors",
+                where="tools/enable_dependabot.py:main",
+                cause=msg,
+                consequence="enable_dependabot exited 2",
+            )
+            return 2
+        if args.apply:
+            print(f"Done. {len(targets)} repo(s) processed.")
+        else:
+            print(f"Dry-run complete. {len(targets)} repo(s) inspected. Re-run with --apply to mutate.")
+        return 0
+    except Exception as exc:  # noqa: BLE001
+        cause = f"{type(exc).__name__}: {exc}"
+        print(f"ERROR: enable_dependabot failed: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="enable_dependabot crashed with an unhandled exception",
+            where="tools/enable_dependabot.py:main",
+            cause=cause,
+            consequence="enable_dependabot aborted with exit 1",
+        )
+        return 1
 
 
 if __name__ == "__main__":

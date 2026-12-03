@@ -33,7 +33,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from assemblyzero.speedrun.archive import (  # noqa: E402
+from assemblyzero.core import alert
+from assemblyzero.speedrun.archive import (
     RestoreRefused,
     archive_run,
     discover_rolls,
@@ -47,6 +48,11 @@ from assemblyzero.speedrun.archive import (  # noqa: E402
 def _log(msg: str) -> None:
     """Print and flush -- a zero-byte log makes a slow run look like a dead one."""
     print(msg, flush=True)
+
+
+def _err(msg: str) -> None:
+    """Print an error line to stderr and flush."""
+    print(msg, file=sys.stderr, flush=True)
 
 
 def cmd_archive(args: argparse.Namespace) -> int:
@@ -100,6 +106,18 @@ def cmd_archive(args: argparse.Namespace) -> int:
             (c.detail for c in result.components if c.name == name and not c.ok), ""
         )
         _log(f"  missing: {name} -- {detail}")
+    missing_summary = ", ".join(result.missing) or "unspecified components"
+    _err(
+        f"ERROR: archive for run {args.run!r} is incomplete (missing: {missing_summary}); "
+        "does not authorize deleting anything"
+    )
+    alert.alert_operator(
+        what="Speedrun archive is incomplete",
+        where="tools/speedrun_archive.py:cmd_archive",
+        cause=f"run={args.run} missing={missing_summary}",
+        consequence="archive does not authorize deletion; exited 1",
+        repo=str(repo),
+    )
     return 1
 
 
@@ -108,16 +126,38 @@ def cmd_restore(args: argparse.Namespace) -> int:
     try:
         index = restore_archive(archive_dir, dest, force=args.force)
     except RestoreRefused as exc:
-        _log(f"REFUSED: {exc}")
+        _err(f"ERROR: REFUSED: {exc}")
+        alert.alert_operator(
+            what="Speedrun archive restore refused",
+            where="tools/speedrun_archive.py:cmd_restore",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence="restore refused; exited 2",
+        )
         return 2
     except (OSError, RuntimeError) as exc:
-        _log(f"ERROR: {exc}")
+        _err(f"ERROR: {type(exc).__name__}: {exc}")
+        alert.alert_operator(
+            what="Speedrun archive restore failed",
+            where="tools/speedrun_archive.py:cmd_restore",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence="restore aborted; exited 2",
+        )
         return 2
 
     _log(f"restored  {dest}")
     _log(f"run       {index['run']}")
     if not index.get("complete", False):
-        _log("WARNING: restored from an archive marked incomplete")
+        _err(
+            f"ERROR: restored run {index.get('run', '')!r} from an archive marked incomplete "
+            f"({archive_dir})"
+        )
+        alert.alert_operator(
+            what="Restored speedrun from an incomplete archive",
+            where="tools/speedrun_archive.py:cmd_restore",
+            cause=f"archive {archive_dir} has complete=False (forced restore)",
+            consequence="restored tree may be missing components; exited 1",
+        )
+        return 1
     return 0
 
 
@@ -134,6 +174,13 @@ def cmd_verify(args: argparse.Namespace) -> int:
 
     if result.error:
         _log(f"CANNOT VERIFY: {result.error}")
+        _err(f"ERROR: CANNOT VERIFY {args.verify}: {result.error}")
+        alert.alert_operator(
+            what="Speedrun archive verification could not run",
+            where="tools/speedrun_archive.py:cmd_verify",
+            cause=str(result.error),
+            consequence="archive trustworthiness unverified; exited 1",
+        )
         return 1
 
     if result.complete:
@@ -157,6 +204,17 @@ def cmd_verify(args: argparse.Namespace) -> int:
 
     _log("")
     _log("This archive does not authorize deleting anything.")
+    cause = (
+        f"archive={args.verify} complete={result.complete} "
+        f"missing={len(result.missing)} mismatched={len(result.mismatched)}"
+    )
+    _err(f"ERROR: archive verification failed ({cause})")
+    alert.alert_operator(
+        what="Speedrun archive verification failed",
+        where="tools/speedrun_archive.py:cmd_verify",
+        cause=cause,
+        consequence="archive does not authorize deletion; exited 1",
+    )
     return 1
 
 
@@ -199,13 +257,24 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
-    if args.restore:
-        return cmd_restore(args)
-    if args.verify:
-        return cmd_verify(args)
-    if not args.repo or not args.run:
-        parser.error("--repo and --run are required unless --restore or --verify is used")
-    return cmd_archive(args)
+    try:
+        if args.restore:
+            return cmd_restore(args)
+        if args.verify:
+            return cmd_verify(args)
+        if not args.repo or not args.run:
+            parser.error("--repo and --run are required unless --restore or --verify is used")
+        return cmd_archive(args)
+    except Exception as exc:  # noqa: BLE001
+        cause = f"{type(exc).__name__}: {exc}"
+        _err(f"ERROR: speedrun_archive failed: {cause}")
+        alert.alert_operator(
+            what="speedrun_archive crashed with an unhandled exception",
+            where="tools/speedrun_archive.py:main",
+            cause=cause,
+            consequence="speedrun_archive aborted with exit 1",
+        )
+        return 1
 
 
 if __name__ == "__main__":
