@@ -1,24 +1,6 @@
 {
-  "count": 32,
+  "count": 29,
   "entries": {
-    "assemblyzero/speedrun/box_health.py::snapshot_resources::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 213
-    },
-    "assemblyzero/speedrun/box_health.py::snapshot_resources::swallowed_handler::2": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 218
-    },
-    "assemblyzero/speedrun/healing.py::record_heal::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 151
-    },
     "assemblyzero/workflows/janitor/fixers.py::create_fix_pr::swallowed_handler::1": {
       "detail": "except Exception neither raises nor calls alert_operator",
       "issue": 3581,

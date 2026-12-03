@@ -16,8 +16,14 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
+
+
+@pytest.fixture(autouse=True)
+def _fake_alert_transport(monkeypatch):
+    monkeypatch.setattr("assemblyzero.core.alert._ses_client", lambda: MagicMock())
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 
@@ -309,9 +315,10 @@ def test_a_batch_is_refused_as_a_whole(launcher, monkeypatch, target_repo):
 # --- "GitHub being unreachable is reported, never fatal" ------------------
 
 
-def test_an_unreachable_board_is_named_and_does_not_brick_the_launch(
+def test_an_unreachable_board_is_named_and_refuses_the_launch(
     launcher, monkeypatch, target_repo, capsys
 ):
+    """ADR 0236 (#4624): an uncheckable board emits ERROR and refuses with 91."""
     monkeypatch.setattr(
         speedrun_roll, "scan_roll_blockers",
         lambda *_a, **_k: BlockerScan(
@@ -321,9 +328,10 @@ def test_an_unreachable_board_is_named_and_does_not_brick_the_launch(
 
     code = speedrun_roll.main(_argv(target_repo, 331))
 
-    assert code == 0, "GitHub being unreachable must not brick a local roll"
+    assert code == 91, "an uncheckable board must refuse rather than proceed"
+    assert launcher["rolls"] == []
     out = capsys.readouterr().out
-    assert "WARNING" in out and TARGET in out
+    assert "ERROR" in out and TARGET in out
 
 
 # --- the scan itself ------------------------------------------------------
@@ -394,7 +402,7 @@ def test_an_unreachable_board_is_an_error_not_a_clean_pass(tmp_path):
 
     assert result.errors and TARGET in result.errors[0]
     assert result.consulted == (AZ,), "a board that failed was not consulted"
-    assert not result.refuses, "could-not-ask is not knowledge of a blocker"
+    assert result.refuses, "an uncheckable board refuses launch under ADR 0236 (#4624)"
 
 
 def test_a_checkout_without_a_remote_is_reported_not_skipped_silently(tmp_path):

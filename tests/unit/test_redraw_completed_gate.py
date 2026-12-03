@@ -21,9 +21,14 @@ import io
 import json
 import sys
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
+
+
+@pytest.fixture(autouse=True)
+def _fake_alert_transport(monkeypatch):
+    monkeypatch.setattr("assemblyzero.core.alert._ses_client", lambda: MagicMock())
 
 from assemblyzero.speedrun.successes import (
     completed_on,
@@ -37,7 +42,7 @@ TOOLS = Path(__file__).resolve().parents[2] / "tools"
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
-import speedrun_roll as sr  # noqa: E402
+import speedrun_roll as sr
 
 ARC = "hardening-run-17"
 
@@ -85,24 +90,29 @@ class TestTheLedger:
         assert record_success(repo, issue=4, base_branch="") is False
         assert read_successes(repo) == []
 
-    def test_a_corrupt_ledger_reads_as_no_opinion(self, repo):
+    def test_a_corrupt_ledger_raises_loudly(self, repo):
+        """ADR 0236 (#4625): corrupt JSON raises instead of reading as empty."""
         path = successes_path(repo)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("{not json", encoding="utf-8")
 
-        assert read_successes(repo) == []
-        assert completed_on(repo, 4, ARC) is None, (
-            "this gate exists to stop a redraw; refusing a launch because a "
-            "cache could not be parsed makes the cache load-bearing in the one "
-            "direction it must never be"
-        )
+        with pytest.raises(ValueError, match="corrupt JSON"):
+            read_successes(repo)
+        with pytest.raises(ValueError, match="corrupt JSON"):
+            completed_on(repo, 4, ARC)
 
     def test_an_absent_ledger_is_silent(self, repo):
         assert read_successes(repo) == []
 
-    def test_recording_never_raises(self, repo):
-        with patch.object(Path, "mkdir", side_effect=OSError("read-only")):
-            assert record_success(repo, issue=4, base_branch=ARC) is False
+    def test_recording_failure_raises_loudly(self, repo):
+        """ADR 0236 (#4625): write failure logs ERROR, alerts, and raises."""
+        with (
+            patch("assemblyzero.speedrun.successes.alert_operator") as mock_alert,
+            patch.object(Path, "mkdir", side_effect=OSError("read-only")),
+            pytest.raises(OSError, match="read-only"),
+        ):
+            record_success(repo, issue=4, base_branch=ARC)
+        mock_alert.assert_called_once()
 
     def test_the_latest_success_is_the_evidence(self, repo):
         record_success(repo, issue=4, base_branch=ARC, run_tag="first")

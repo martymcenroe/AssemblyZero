@@ -52,17 +52,21 @@ from __future__ import annotations
 
 import difflib
 import json
+import logging
 import re
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
+from assemblyzero.core.alert import alert_operator
 from assemblyzero.core.call_recording import (
     SOURCE_RECONSTRUCTION,
     SOURCE_RECORDING,
     summarize,
 )
 from assemblyzero.core.scripted_provider import ScriptedRule
+
+logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Closed vocabularies
@@ -188,7 +192,7 @@ def parse_audit_stamp(name: str) -> datetime | None:
     """
     if not _RE_AUDIT_STAMP.match(name):
         return None
-    return datetime.strptime(name, AUDIT_DIR_FMT).replace(tzinfo=timezone.utc)
+    return datetime.strptime(name, AUDIT_DIR_FMT).replace(tzinfo=UTC)
 
 
 def discover_audit_dirs(target_repo: Path, issue: int) -> list[AuditDir]:
@@ -233,8 +237,8 @@ def run_window(log_path: Path) -> tuple[datetime, datetime]:
     """
     stat = log_path.stat()
     return (
-        datetime.fromtimestamp(stat.st_ctime, tz=timezone.utc),
-        datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc),
+        datetime.fromtimestamp(stat.st_ctime, tz=UTC),
+        datetime.fromtimestamp(stat.st_mtime, tz=UTC),
     )
 
 
@@ -260,13 +264,20 @@ def audit_dirs_for_run(
             continue
         stamps = {d.stamp for d in candidates}
         if len(stamps) > 1:
-            notes.append(
+            cause = (
                 f"{kind}: {len(stamps)} different lineage directories fall in "
-                f"this run's window "
+                "this run's window "
                 f"({', '.join(sorted(s.strftime(AUDIT_DIR_FMT) for s in stamps))}). "
-                f"The run cannot be told apart from a neighbour; not replayed."
+                "The run cannot be told apart from a neighbour; not replayed."
             )
-            continue
+            logger.error("%s", cause)
+            alert_operator(
+                what="ambiguous lineage directories for speedrun replay",
+                where="assemblyzero/speedrun/replay.py:audit_dirs_for_run",
+                cause=cause,
+                consequence="raising ValueError; refusing to guess or skip ambiguous stage",
+            )
+            raise ValueError(cause)
         best = max(candidates, key=lambda d: d.file_count)
         if len(candidates) > 1:
             notes.append(
@@ -305,15 +316,30 @@ def responses_in(audit_dir: Path) -> list[RecordedResponse]:
 # ---------------------------------------------------------------------------
 
 
-def parse_verdict_file(text: str) -> dict:
+def parse_verdict_file(
+    text: str, *, source_path: Path | str | None = None
+) -> dict:
     """Read back what `review_spec` wrote to ``NNN-readiness-verdict.md``.
 
     The writer's format is fixed at review_spec.py: a ``Verdict:`` line, a
     ``Rationale:`` block that runs to the next heading, and an optional
     ``## Feedback Items`` list. Reading it back is therefore a parse of a known
     format, not a guess at prose.
+
+    Raises ValueError and alerts when no ``Verdict:`` line is present (#4623).
     """
     verdict_match = _RE_VERDICT.search(text)
+    if not verdict_match:
+        location = str(source_path) if source_path is not None else "<verdict text>"
+        cause = f"recorded verdict file {location} has no Verdict: line"
+        logger.error("%s", cause)
+        alert_operator(
+            what="recorded verdict file missing Verdict line",
+            where="assemblyzero/speedrun/replay.py:parse_verdict_file",
+            cause=cause,
+            consequence="raising ValueError; refusing to substitute an empty verdict",
+        )
+        raise ValueError(cause)
     rationale_match = _RE_RATIONALE.search(text)
     items: list[str] = []
     in_items = False
@@ -327,7 +353,7 @@ def parse_verdict_file(text: str) -> dict:
             if line.startswith("- "):
                 items.append(line[2:].strip())
     return {
-        "verdict": verdict_match.group(1) if verdict_match else "",
+        "verdict": verdict_match.group(1),
         "rationale": (
             rationale_match.group(1).strip() if rationale_match else ""
         ),
@@ -335,14 +361,18 @@ def parse_verdict_file(text: str) -> dict:
     }
 
 
-def verdict_to_json(text: str) -> str:
+def verdict_to_json(
+    text: str, *, source_path: Path | str | None = None
+) -> str:
     """A persisted verdict, re-encoded for `REVIEW_SPEC_SCHEMA`.
 
     The reviewer is called with a schema and Standard 0028 removed the regex
     fallback, so handing the markdown back verbatim would be parsed as "no
     extractable verdict" -- an infrastructure failure the recording never had.
     """
-    return json.dumps(parse_verdict_file(text), ensure_ascii=False)
+    return json.dumps(
+        parse_verdict_file(text, source_path=source_path), ensure_ascii=False
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -541,7 +571,7 @@ def build_spec_rules(
             ScriptedRule(
                 CALLER_REVIEWER,
                 system_pattern=PATTERN_REVIEWER,
-                response=verdict_to_json(verdict.text),
+                response=verdict_to_json(verdict.text, source_path=verdict.path),
                 on_call=index,
             )
         )
@@ -670,21 +700,29 @@ def render_table(results: list[ReplayResult]) -> str:
 def recording_for(spec_dir: Path) -> tuple[bool, int, str]:
     """Whether this run recorded its calls, how many, and what to say about it.
 
-    Returns (usable, calls, note). The note is carried into the result's notes
-    so a reader can tell "this run predates the recorder" from "this run's
-    recording is unreadable" -- two very different reasons for falling back.
+    Returns (usable, calls, note). Refuses with ERROR, alert, and ValueError
+    when a call recording contains unreadable lines (partial or wholly
+    unreadable) rather than replaying a partial recording or silently falling
+    back to reconstruction (#4623).
     """
     summary = summarize(spec_dir)
+    if summary.unreadable:
+        kind = "partial" if summary.usable else "wholly unreadable"
+        cause = (
+            f"call recording in {spec_dir} is {kind}: "
+            f"{summary.unreadable} unreadable line(s), {summary.calls} usable call(s)"
+        )
+        logger.error("%s", cause)
+        alert_operator(
+            what=f"speedrun replay encountered {kind} call recording",
+            where="assemblyzero/speedrun/replay.py:recording_for",
+            cause=cause,
+            consequence="raising ValueError; refusing to replay from corrupt recording",
+        )
+        raise ValueError(cause)
     if summary.usable:
         note = f"answered from {summary.calls} recorded call(s)"
-        if summary.unreadable:
-            note += f"; {summary.unreadable} unreadable line(s) in the recording"
         return True, summary.calls, note
-    if summary.unreadable:
-        return False, 0, (
-            f"the recording holds {summary.unreadable} unreadable line(s) and "
-            f"no usable call; fell back to reconstruction"
-        )
     return False, 0, (
         "this run recorded no model calls (it predates #2731); its responses "
         "were reconstructed from the drafts and verdicts it left behind"

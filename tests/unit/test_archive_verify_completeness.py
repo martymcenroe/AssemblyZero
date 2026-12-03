@@ -15,16 +15,22 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
+
+
+@pytest.fixture(autouse=True)
+def _fake_alert_transport(monkeypatch):
+    monkeypatch.setattr("assemblyzero.core.alert._ses_client", lambda: MagicMock())
 
 TOOLS = Path(__file__).resolve().parents[2] / "tools"
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
-import speedrun_archive as cli  # noqa: E402
+import speedrun_archive as cli
 
-from assemblyzero.speedrun.archive import (  # noqa: E402
+from assemblyzero.speedrun.archive import (
     INDEX_NAME,
     verify_archive,
     verify_manifest,

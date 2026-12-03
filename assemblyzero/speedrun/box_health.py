@@ -46,12 +46,17 @@ boostgauge ships as an installable package.
 from __future__ import annotations
 
 import json
+import logging
 import statistics
 import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from assemblyzero.core.alert import alert_operator
+
+logger = logging.getLogger(__name__)
 
 #: A hung canary must abort rather than hang the launcher, whatever the nominal.
 CANARY_CEILING_SECONDS = 120
@@ -117,10 +122,42 @@ def health_file(log_dir: Path | str) -> Path:
 
 def read_samples(log_dir: Path | str) -> list[float]:
     path = health_file(log_dir)
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    if not path.exists():
         return []
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        cause = f"could not read box-health baseline {path}: {type(exc).__name__}: {exc}"
+        logger.error("%s", cause)
+        alert_operator(
+            what="box-health baseline file could not be read",
+            where="assemblyzero/speedrun/box_health.py:read_samples",
+            cause=cause,
+            consequence="raising exception; refusing to overwrite unreadable baseline",
+        )
+        raise
+    try:
+        data = json.loads(raw)
+    except ValueError as exc:
+        cause = f"corrupt JSON in box-health baseline {path}: {exc}"
+        logger.error("%s", cause)
+        alert_operator(
+            what="box-health baseline file is corrupt JSON",
+            where="assemblyzero/speedrun/box_health.py:read_samples",
+            cause=cause,
+            consequence="raising ValueError; refusing to overwrite corrupt baseline",
+        )
+        raise ValueError(cause) from exc
+    if not isinstance(data, dict):
+        cause = f"box-health baseline {path} must be a JSON object, got {type(data).__name__}"
+        logger.error("%s", cause)
+        alert_operator(
+            what="box-health baseline file has invalid shape",
+            where="assemblyzero/speedrun/box_health.py:read_samples",
+            cause=cause,
+            consequence="raising TypeError; refusing to overwrite malformed baseline",
+        )
+        raise TypeError(cause)
     samples = data.get("canary_seconds") or []
     return [float(s) for s in samples if isinstance(s, (int, float))]
 
@@ -166,22 +203,45 @@ def run_canary(
     started = time.monotonic()
     try:
         result = subprocess.run(
-            cmd, cwd=str(az_root), capture_output=True, text=True,
+            cmd, check=False, cwd=str(az_root), capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=ceiling,
         )
     except subprocess.TimeoutExpired:
-        return None, (
-            f"the quick self-check did not finish within {ceiling} seconds"
+        problem = f"the quick self-check did not finish within {ceiling} seconds"
+        logger.error("box health canary timed out: %s", problem)
+        alert_operator(
+            what="box health canary timed out",
+            where="assemblyzero/speedrun/box_health.py:run_canary",
+            cause=problem,
+            consequence="returning untimed canary; check_box_health will refuse launch",
         )
+        return None, problem
     except OSError as exc:
-        return None, f"the quick self-check could not be started ({exc})"
+        problem = f"the quick self-check could not be started ({exc})"
+        logger.error("box health canary failed to start: %s", problem)
+        alert_operator(
+            what="box health canary subprocess could not start",
+            where="assemblyzero/speedrun/box_health.py:run_canary",
+            cause=problem,
+            consequence="returning untimed canary; check_box_health will refuse launch",
+        )
+        return None, problem
 
     elapsed = time.monotonic() - started
     if result.returncode != 0:
-        return None, (
-            "the quick self-check did not pass, so this machine cannot be "
-            "trusted to judge a real run"
+        combined = "\n".join(
+            part.strip()
+            for part in (result.stdout or "", result.stderr or "")
+            if part and part.strip()
         )
+        tail = combined[-300:] if combined else ""
+        detail = f"exit code {result.returncode}" + (f": {tail}" if tail else "")
+        problem = (
+            f"the quick self-check did not pass ({detail}), so this machine "
+            "cannot be trusted to judge a real run"
+        )
+        logger.error("box health canary failed: %s", problem)
+        return None, problem
     return elapsed, ""
 
 
@@ -191,8 +251,8 @@ def _import_psutil():
     return psutil
 
 
-def snapshot_resources(*, reader=None) -> tuple[dict[str, float], list[str]]:
-    """(metrics, unreadable metric names). Never raises.
+def snapshot_resources(*, reader=None) -> tuple[dict[str, float], dict[str, str]]:
+    """(metrics, unreadable metric -> cause). Never raises.
 
     `reader` returns the psutil-like module to measure with, and raises
     ImportError when there is none. Injecting it lets a caller's tests drive
@@ -201,22 +261,51 @@ def snapshot_resources(*, reader=None) -> tuple[dict[str, float], list[str]]:
     made from inside one test (#2248).
     """
     metrics: dict[str, float] = {}
-    unreadable: list[str] = []
+    unreadable: dict[str, str] = {}
 
     try:
         psutil = (reader or _import_psutil)()
-    except ImportError:
-        return {}, ["memory in use", "running programs", "console windows"]
+    except ImportError as exc:
+        cause = f"{type(exc).__name__}: {exc}"
+        logger.error("box health could not import psutil: %s", cause)
+        alert_operator(
+            what="box health could not import psutil",
+            where="assemblyzero/speedrun/box_health.py:snapshot_resources",
+            cause=cause,
+            consequence="marking all host metrics unreadable; launch will refuse",
+        )
+        return {}, {
+            "memory in use": cause,
+            "running programs": cause,
+            "console windows": cause,
+        }
 
     try:
         metrics["memory in use"] = float(psutil.virtual_memory().percent)
-    except Exception:  # noqa: BLE001 - any read failure is "unreadable"
-        unreadable.append("memory in use")
+    except Exception as exc:  # noqa: BLE001 - any read failure is recorded with type and message
+        cause = f"{type(exc).__name__}: {exc}"
+        logger.error("box health could not read memory in use: %s", cause)
+        alert_operator(
+            what="box health failed to read memory usage",
+            where="assemblyzero/speedrun/box_health.py:snapshot_resources",
+            cause=cause,
+            consequence="marking memory in use unreadable; launch will refuse",
+        )
+        unreadable["memory in use"] = cause
 
     try:
         names = [p.info.get("name") or "" for p in psutil.process_iter(["name"])]
-    except Exception:  # noqa: BLE001
-        unreadable.extend(["running programs", "console windows"])
+    except Exception as exc:  # noqa: BLE001 - any enumeration failure is recorded with type and message
+        cause = f"{type(exc).__name__}: {exc}"
+        logger.error("box health could not enumerate running processes: %s", cause)
+        alert_operator(
+            what="box health failed to enumerate running processes",
+            where="assemblyzero/speedrun/box_health.py:snapshot_resources",
+            cause=cause,
+            consequence="marking running programs and console windows unreadable; launch will refuse",
+        )
+        unreadable["running programs"] = cause
+        unreadable["console windows"] = cause
         return metrics, unreadable
 
     metrics["running programs"] = float(len(names))
@@ -256,6 +345,21 @@ def _format_message(failures: list[Metric]) -> str:
     return "\n".join(lines)
 
 
+def _refuse_health(metrics: list[Metric], failures: list[Metric]) -> BoxHealth:
+    """Emit ERROR to stderr, log at ERROR, alert operator, and return BoxHealth(False)."""
+    message = _format_message(failures)
+    summary = "; ".join(f"{m.name}: {m.detail}" for m in failures)
+    logger.error("box health refused launch: %s", summary)
+    print(f"ERROR: {message}", file=sys.stderr)
+    alert_operator(
+        what="box health preflight refused launch",
+        where="assemblyzero/speedrun/box_health.py:check_box_health",
+        cause=summary,
+        consequence="returning BoxHealth(ok=False); speedrun_roll will exit 91",
+    )
+    return BoxHealth(False, metrics, message)
+
+
 def check_box_health(
     az_root: Path | str,
     log_dir: Path | str,
@@ -266,16 +370,25 @@ def check_box_health(
     multiplier: int = CANARY_MULTIPLIER,
     ceiling: int = CANARY_CEILING_SECONDS,
 ) -> BoxHealth:
-    """Judge the machine before anything is spent. Never raises."""
+    """Judge the machine before anything is spent."""
     metrics: list[Metric] = []
 
     # Resources first: they are cheap, so a box already out of memory is refused
     # without first spending a canary run on it.
     values, unreadable = resources()
-    for name in unreadable:
-        metrics.append(
-            Metric(name, None, ok=False, detail="could not be read on this machine")
-        )
+    if isinstance(unreadable, dict):
+        for name, cause in unreadable.items():
+            metrics.append(
+                Metric(
+                    name, None, ok=False,
+                    detail=f"could not be read on this machine ({cause})",
+                )
+            )
+    else:
+        for name in unreadable:
+            metrics.append(
+                Metric(name, None, ok=False, detail="could not be read on this machine")
+            )
 
     memory = values.get("memory in use")
     if memory is not None:
@@ -291,7 +404,7 @@ def check_box_health(
             metrics.append(Metric(name, values[name]))
 
     if any(not m.ok for m in metrics):
-        return BoxHealth(False, metrics, _format_message([m for m in metrics if not m.ok]))
+        return _refuse_health(metrics, [m for m in metrics if not m.ok])
 
     seconds, problem = canary(az_root, ceiling=ceiling)
     samples = read_samples(log_dir)
@@ -299,7 +412,7 @@ def check_box_health(
 
     if seconds is None:
         metrics.append(Metric("quick self-check", None, ok=False, detail=problem))
-        return BoxHealth(False, metrics, _format_message([metrics[-1]]))
+        return _refuse_health(metrics, [metrics[-1]])
 
     if nominal is not None and seconds > multiplier * nominal:
         # #2141: cold is paid once; load is not. The canary times a whole
@@ -314,7 +427,7 @@ def check_box_health(
         seconds, problem = canary(az_root, ceiling=ceiling)
         if seconds is None:
             metrics.append(Metric("quick self-check", None, ok=False, detail=problem))
-            return BoxHealth(False, metrics, _format_message([metrics[-1]]))
+            return _refuse_health(metrics, [metrics[-1]])
         if seconds > multiplier * nominal:
             metrics.append(
                 Metric(
@@ -325,7 +438,7 @@ def check_box_health(
                     ),
                 )
             )
-            return BoxHealth(False, metrics, _format_message([metrics[-1]]))
+            return _refuse_health(metrics, [metrics[-1]])
         # The retry passed: the slowness was startup cost, not load. Fall
         # through with the WARM measurement -- the nominal must keep tracking
         # warm behavior, which is what the comparison above assumes.

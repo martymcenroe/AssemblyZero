@@ -29,9 +29,14 @@ from __future__ import annotations
 
 import csv
 import json
+import logging
 import re
 from dataclasses import dataclass
 from pathlib import Path
+
+from assemblyzero.core.alert import alert_operator
+
+logger = logging.getLogger(__name__)
 
 TELEMETRY_REL = Path("data/speedrun/telemetry/prompt-failures.jsonl")
 RUNS_CSV_REL = Path("data/speedrun/analysis/runs.csv")
@@ -57,37 +62,89 @@ class Ranked:
 
 def load_telemetry(repo_root: Path | str) -> list[dict]:
     path = Path(repo_root) / TELEMETRY_REL
+    if not path.exists():
+        return []
     try:
         raw = path.read_text(encoding="utf-8")
-    except OSError:
-        return []
+    except (OSError, UnicodeDecodeError) as exc:
+        cause = f"could not read telemetry file {path}: {type(exc).__name__}: {exc}"
+        logger.error("%s", cause)
+        alert_operator(
+            what="prompt-failure telemetry file could not be read",
+            where="assemblyzero/speedrun/prompt_ranking.py:load_telemetry",
+            cause=cause,
+            consequence="raising exception; refusing to treat unreadable telemetry as empty",
+            repo=str(repo_root),
+        )
+        raise
     rows = []
-    for line in raw.splitlines():
+    for lineno, line in enumerate(raw.splitlines(), start=1):
         if not line.strip():
             continue
         try:
-            rows.append(json.loads(line))
-        except ValueError:
-            continue
+            parsed = json.loads(line)
+        except ValueError as exc:
+            cause = f"corrupt JSON in telemetry file {path}:{lineno}: {exc}"
+            logger.error("%s", cause)
+            alert_operator(
+                what="corrupt line in prompt-failure telemetry",
+                where="assemblyzero/speedrun/prompt_ranking.py:load_telemetry",
+                cause=cause,
+                consequence="raising ValueError; refusing to skip corrupt telemetry rows",
+                repo=str(repo_root),
+            )
+            raise ValueError(cause) from exc
+        if not isinstance(parsed, dict):
+            cause = f"non-object entry in telemetry file {path}:{lineno}: got {type(parsed).__name__}"
+            logger.error("%s", cause)
+            alert_operator(
+                what="malformed entry in prompt-failure telemetry",
+                where="assemblyzero/speedrun/prompt_ranking.py:load_telemetry",
+                cause=cause,
+                consequence="raising TypeError; refusing to skip malformed telemetry rows",
+                repo=str(repo_root),
+            )
+            raise TypeError(cause)
+        rows.append(parsed)
     return rows
 
 
 def load_durations(repo_root: Path | str) -> dict[tuple[int, str], float]:
     """(issue, HHMMSS) -> run seconds, from the timing dashboard's runs.csv."""
     path = Path(repo_root) / RUNS_CSV_REL
+    if not path.exists():
+        return {}
     try:
         text = path.read_text(encoding="utf-8")
-    except OSError:
-        return {}
+    except (OSError, UnicodeDecodeError) as exc:
+        cause = f"could not read durations table {path}: {type(exc).__name__}: {exc}"
+        logger.error("%s", cause)
+        alert_operator(
+            what="runs.csv durations table could not be read",
+            where="assemblyzero/speedrun/prompt_ranking.py:load_durations",
+            cause=cause,
+            consequence="raising exception; refusing to treat unreadable runs.csv as absent",
+            repo=str(repo_root),
+        )
+        raise
 
     durations: dict[tuple[int, str], float] = {}
-    for row in csv.DictReader(text.splitlines()):
+    for lineno, row in enumerate(csv.DictReader(text.splitlines()), start=2):
         try:
             issue = int(row["issue"])
             seconds = float(row["run_seconds"])
             hhmmss = row["start_local"].split(" ")[1].replace(":", "")
-        except (KeyError, ValueError, IndexError):
-            continue
+        except (KeyError, ValueError, IndexError, TypeError, AttributeError) as exc:
+            cause = f"malformed row in durations table {path}:{lineno}: {type(exc).__name__}: {exc}"
+            logger.error("%s", cause)
+            alert_operator(
+                what="malformed row in runs.csv durations table",
+                where="assemblyzero/speedrun/prompt_ranking.py:load_durations",
+                cause=cause,
+                consequence="raising ValueError; refusing to skip malformed duration rows",
+                repo=str(repo_root),
+            )
+            raise ValueError(cause) from exc
         durations[(issue, hhmmss)] = seconds
     return durations
 

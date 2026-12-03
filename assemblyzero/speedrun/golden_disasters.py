@@ -47,9 +47,12 @@ first time.
 from __future__ import annotations
 
 import hashlib
+import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
+
+logger = logging.getLogger(__name__)
 
 #: Where the committed fixtures live, relative to the repo root.
 CORPUS_REL = Path("tests") / "fixtures" / "golden_disasters"
@@ -271,18 +274,21 @@ def run_case(case: DisasterCase, repo_root: Path) -> CaseResult:
     """Replay one case. A missing fixture ERRORS rather than failing."""
     for artifact in case.artifacts:
         if not case.path(repo_root, artifact).is_file():
-            return CaseResult(
-                case.slug, case.tier, False,
+            detail = (
                 f"fixture missing: {case.path(repo_root, artifact)}. The "
-                f"corpus is broken, which is a different finding from a "
-                f"guard regressing.",
-                errored=True,
+                "corpus is broken, which is a different finding from a "
+                "guard regressing."
+            )
+            logger.error("golden_disasters %s: %s", case.slug, detail)
+            return CaseResult(
+                case.slug, case.tier, False, detail, errored=True,
             )
     runner = _RUNNERS.get(case.slug)
     if runner is None:
+        detail = f"no runner registered for {case.slug}"
+        logger.error("golden_disasters %s: %s", case.slug, detail)
         return CaseResult(
-            case.slug, case.tier, False,
-            f"no runner registered for {case.slug}", errored=True,
+            case.slug, case.tier, False, detail, errored=True,
         )
     passed, detail = runner(Path(repo_root))
     return CaseResult(case.slug, case.tier, passed, detail)

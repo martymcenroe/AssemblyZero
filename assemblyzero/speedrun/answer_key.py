@@ -31,9 +31,14 @@ and the operator's judgment is the answer key.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+
+from assemblyzero.core.alert import alert_operator
+
+logger = logging.getLogger(__name__)
 
 _TS_FMT = "%Y-%m-%d %H:%M:%S"
 
@@ -139,9 +144,12 @@ class Verdict:
     artifact: str
     refused: bool
     message: str = ""
+    not_run: bool = False
 
     @property
     def outcome(self) -> str:
+        if self.not_run:
+            return "NOT RUN"
         return "REFUSE" if self.refused else "pass"
 
 
@@ -203,7 +211,7 @@ def _gate_stub_count(content: str) -> tuple[bool, str]:
     return False, f"0 of {total} test(s) read as stubs"
 
 
-def _gate_path_enforcement(rel: str, lld_content: str) -> tuple[bool, str]:
+def _gate_path_enforcement(rel: str, lld_content: str) -> tuple[bool, str, bool]:
     """impl.path_enforcement: what the gate says about a file it did not plan.
 
     Advisory since #2736, so this can no longer report a refusal: the gate says
@@ -211,6 +219,10 @@ def _gate_path_enforcement(rel: str, lld_content: str) -> tuple[bool, str]:
     carried into the report, because "the plan did not name this and it was
     written anyway" is worth reading -- it is the refusal's evidence, minus the
     consequence.
+
+    Returns ``(refused, message, not_run)``. When the LLD yields no allowed
+    paths, ``not_run`` is True so the gate is recorded as not run rather than
+    passing vacuously (#4616).
 
     It calls `path_advisory`, the same function the implementation stage calls,
     so the audit cannot pass while the shipped gate would still object.
@@ -221,9 +233,9 @@ def _gate_path_enforcement(rel: str, lld_content: str) -> tuple[bool, str]:
     spec = extract_paths_from_lld(lld_content)
     allowed = set(spec.get("all_allowed_paths") or ())
     if not allowed:
-        return False, "LLD declares no paths; the gate is inert"
+        return False, "LLD declares no paths; path enforcement gate did not run", True
     notice = path_advisory(rel, allowed)
-    return False, notice or "Path matches LLD specification"
+    return False, notice or "Path matches LLD specification", False
 
 
 def _gate_lld_mechanical(lld_content: str, repo: Path, issue: int) -> tuple[bool, str]:
@@ -286,7 +298,20 @@ def audit_feature(
     if feature.lld:
         lld_path = repo / feature.lld
         if lld_path.is_file():
-            lld_content = lld_path.read_text(encoding="utf-8", errors="replace")
+            try:
+                lld_content = lld_path.read_text(encoding="utf-8")
+            except UnicodeDecodeError as exc:
+                cause = f"undecodable LLD answer-key artifact {lld_path}: {exc}"
+                logger.error("%s", cause)
+                alert_operator(
+                    what="answer-key audit encountered undecodable LLD artifact",
+                    where="assemblyzero/speedrun/answer_key.py:audit_feature",
+                    cause=cause,
+                    consequence="raising UnicodeDecodeError; audit aborted",
+                    repo=str(repo),
+                    issue=feature.issue,
+                )
+                raise
             coverage.llds_examined += 1
             refused, message = _gate_lld_mechanical(lld_content, repo, feature.issue)
             verdicts.append(Verdict(feature.issue, "lld.mechanical_validation",
@@ -295,15 +320,48 @@ def audit_feature(
             verdicts.append(Verdict(feature.issue, "impl.scenario_ratio_guard",
                                     feature.lld, refused, message))
         else:
+            cause = f"required LLD answer-key artifact missing: {lld_path}"
+            logger.error("%s", cause)
+            alert_operator(
+                what="answer-key audit LLD artifact missing",
+                where="assemblyzero/speedrun/answer_key.py:audit_feature",
+                cause=cause,
+                consequence="recorded in coverage.files_missing; audit will exit non-zero",
+                repo=str(repo),
+                issue=feature.issue,
+            )
             coverage.files_missing.append(feature.lld)
 
     for rel in feature.sources + feature.tests:
         path = repo / rel
         if not path.is_file():
+            cause = f"shipped answer-key artifact missing: {path}"
+            logger.error("%s", cause)
+            alert_operator(
+                what="answer-key audit shipped artifact missing",
+                where="assemblyzero/speedrun/answer_key.py:audit_feature",
+                cause=cause,
+                consequence="recorded in coverage.files_missing; audit will exit non-zero",
+                repo=str(repo),
+                issue=feature.issue,
+            )
             coverage.files_missing.append(rel)
             continue
         coverage.files_examined += 1
-        content = path.read_text(encoding="utf-8", errors="replace")
+        try:
+            content = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError as exc:
+            cause = f"undecodable shipped artifact {path}: {exc}"
+            logger.error("%s", cause)
+            alert_operator(
+                what="answer-key audit encountered undecodable artifact",
+                where="assemblyzero/speedrun/answer_key.py:audit_feature",
+                cause=cause,
+                consequence="raising UnicodeDecodeError; audit aborted",
+                repo=str(repo),
+                issue=feature.issue,
+            )
+            raise
         if rel.endswith(".py"):
             refused, message = _gate_code_response(content, rel, repo)
             verdicts.append(Verdict(feature.issue, "impl.file_generation_failed",
@@ -321,9 +379,20 @@ def audit_feature(
             verdicts.append(Verdict(feature.issue, "impl.deterministic_failure",
                                     rel, refused, message))
         if lld_content:
-            refused, message = _gate_path_enforcement(rel, lld_content)
+            refused, message, not_run = _gate_path_enforcement(rel, lld_content)
+            if not_run:
+                cause = f"path enforcement gate did not run for #{feature.issue} ({rel}): {message}"
+                logger.error("%s", cause)
+                alert_operator(
+                    what="answer-key audit path enforcement gate could not run",
+                    where="assemblyzero/speedrun/answer_key.py:audit_feature",
+                    cause=cause,
+                    consequence="recorded as NOT RUN; audit will exit non-zero",
+                    repo=str(repo),
+                    issue=feature.issue,
+                )
             verdicts.append(Verdict(feature.issue, "impl.path_enforcement",
-                                    rel, refused, message))
+                                    rel, refused, message, not_run=not_run))
 
     # #2787: the merged commit's subject was read here and scored against
     # `pr.commit_message_guard`. That gate is retired -- no graph ran it --
@@ -345,25 +414,32 @@ def render(repo: Path, verdicts: list[Verdict], coverage: AuditCoverage,
     """The report. Deterministic for a given input, except the timestamp."""
     stamp = generated_at or datetime.now().strftime(_TS_FMT)
     refusals = [v for v in verdicts if v.refused]
+    not_run = [v for v in verdicts if v.not_run]
     by_gate: dict[str, tuple[int, int]] = {}
     for v in verdicts:
+        if v.not_run:
+            continue
         ran, refused = by_gate.get(v.gate, (0, 0))
         by_gate[v.gate] = (ran + 1, refused + (1 if v.refused else 0))
 
     lines = [
         f"# Answer-key audit — {repo}",
         "",
-        f"Generated {stamp}. The shipped code on main is the answer key; a "
-        "refusal below is a gate rejecting content the operator shipped.",
+        (
+            f"Generated {stamp}. The shipped code on main is the answer key; a "
+            "refusal below is a gate rejecting content the operator shipped."
+        ),
         "",
-        "`impl.path_enforcement` can no longer refuse anything (#2736, "
-        "operator ruling 2026-09-04: the LLD's file list is a plan, not a "
-        "contract). Where it once refused, its row now carries the advisory "
-        "the implementation stage prints while writing the file anyway, so "
-        "the disagreement between plan and build stays visible without a "
-        "consequence attached. A refusal on the test-file gates means a "
-        "hand-written test states its expectation in a way the gate does not "
-        "recognise.",
+        (
+            "`impl.path_enforcement` can no longer refuse anything (#2736, "
+            "operator ruling 2026-09-04: the LLD's file list is a plan, not a "
+            "contract). Where it once refused, its row now carries the advisory "
+            "the implementation stage prints while writing the file anyway, so "
+            "the disagreement between plan and build stays visible without a "
+            "consequence attached. A refusal on the test-file gates means a "
+            "hand-written test states its expectation in a way the gate does not "
+            "recognise."
+        ),
         "",
         "## Coverage — counted, not estimated",
         "",
@@ -371,7 +447,8 @@ def render(repo: Path, verdicts: list[Verdict], coverage: AuditCoverage,
         f"- Files examined: {coverage.files_examined}"
         + (f" (missing: {', '.join(coverage.files_missing)})" if coverage.files_missing else ""),
         f"- LLDs examined: {coverage.llds_examined}",
-        f"- Verdicts: {len(verdicts)}; refusals: {len(refusals)}",
+        f"- Verdicts: {len(verdicts)}; refusals: {len(refusals)}"
+        + (f"; not run: {len(not_run)}" if not_run else ""),
         "",
         "## Per gate",
         "",
@@ -380,6 +457,10 @@ def render(repo: Path, verdicts: list[Verdict], coverage: AuditCoverage,
     ]
     for gate, (ran, refused) in sorted(by_gate.items()):
         lines.append(f"| {gate} | {ran} | {refused} |")
+    if not_run:
+        lines += ["", "## Gates not run", ""]
+        for v in sorted(not_run, key=lambda v: (v.issue, v.gate, v.artifact)):
+            lines.append(f"- #{v.issue} `{v.gate}` on `{v.artifact}`: {v.message}")
     lines += ["", "## Refusals — each one is a false positive by construction", ""]
     if refusals:
         for v in sorted(refusals, key=lambda v: (v.issue, v.gate, v.artifact)):

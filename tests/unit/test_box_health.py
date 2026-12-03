@@ -12,14 +12,20 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
+
+@pytest.fixture(autouse=True)
+def _fake_alert_transport(monkeypatch):
+    monkeypatch.setattr("assemblyzero.core.alert._ses_client", lambda: MagicMock())
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 
-import speedrun_roll  # noqa: E402
+import speedrun_roll
 
-from assemblyzero.speedrun.box_health import (  # noqa: E402
+from assemblyzero.speedrun.box_health import (
     CANARY_CEILING_SECONDS,
     ROLLING_WINDOW,
     check_box_health,
@@ -267,15 +273,15 @@ def test_rolling_window_is_bounded(tmp_path):
     assert len(read_samples(tmp_path)) == ROLLING_WINDOW
 
 
-def test_a_corrupt_health_file_is_treated_as_no_baseline(tmp_path):
+def test_a_corrupt_health_file_raises_instead_of_overwriting(tmp_path):
+    """ADR 0236 (#4618): a corrupt box-health file raises and is not silently overwritten."""
     health_file(tmp_path).write_text("{not json", encoding="utf-8")
 
-    health = check_box_health(
-        tmp_path, tmp_path, canary=_canary(3.0), resources=_resources()
-    )
-
-    assert health.ok
-    assert read_samples(tmp_path) == [3.0]
+    with pytest.raises(ValueError, match="corrupt JSON"):
+        check_box_health(
+            tmp_path, tmp_path, canary=_canary(3.0), resources=_resources()
+        )
+    assert health_file(tmp_path).read_text(encoding="utf-8") == "{not json"
 
 
 def test_recorded_file_is_readable_json(tmp_path):
@@ -349,10 +355,10 @@ def test_abort_messages_are_plain_english(tmp_path, kwargs):
 def target_repo(tmp_path) -> Path:
     for args in (["init", "-q", "-b", "main"], ["config", "user.email", "t@e.com"],
                  ["config", "user.name", "T"]):
-        subprocess.run(["git", "-C", str(tmp_path), *args], capture_output=True)
+        subprocess.run(["git", "-C", str(tmp_path), *args], check=False, capture_output=True)
     (tmp_path / "README.md").write_text("x\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(tmp_path), "add", "."], capture_output=True)
-    subprocess.run(["git", "-C", str(tmp_path), "commit", "-qm", "b"], capture_output=True)
+    subprocess.run(["git", "-C", str(tmp_path), "add", "."], check=False, capture_output=True)
+    subprocess.run(["git", "-C", str(tmp_path), "commit", "-qm", "b"], check=False, capture_output=True)
     return tmp_path
 
 
@@ -415,7 +421,33 @@ def test_the_canary_suite_exists_and_passes():
 
     result = subprocess.run(
         [sys.executable, "-m", "pytest", str(canary_path), "-q", "--no-header"],
+        check=False,
         cwd=str(root), capture_output=True, text=True,
         encoding="utf-8", errors="replace", timeout=CANARY_CEILING_SECONDS,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_209_213_218_snapshot_resources_preserves_causes_and_alerts(monkeypatch):
+    """ADR 0236 (#4618): snapshot_resources preserves unreadable causes and alerts."""
+    from types import SimpleNamespace
+
+    from assemblyzero.speedrun import box_health
+
+    alerts: list[dict] = []
+    monkeypatch.setattr(box_health, "alert_operator", lambda **kw: alerts.append(kw))
+
+    _, unreadable = box_health.snapshot_resources(
+        reader=lambda: (_ for _ in ()).throw(ImportError("psutil missing"))
+    )
+    assert "ImportError: psutil missing" in unreadable["memory in use"]
+    assert len(alerts) == 1
+
+    fake_psutil = SimpleNamespace(
+        virtual_memory=lambda: (_ for _ in ()).throw(RuntimeError("vm broken")),
+        process_iter=lambda _attrs: (_ for _ in ()).throw(OSError("proc broken")),
+    )
+    _, unreadable2 = box_health.snapshot_resources(reader=lambda: fake_psutil)
+    assert "RuntimeError: vm broken" in unreadable2["memory in use"]
+    assert "OSError: proc broken" in unreadable2["running programs"]
+    assert len(alerts) == 3

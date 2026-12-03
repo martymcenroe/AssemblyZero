@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -47,10 +48,13 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+from assemblyzero.core.alert import alert_operator
 from assemblyzero.speedrun.preserved import (
     claimed_by_other_run,
     recorded_for,
 )
+
+logger = logging.getLogger(__name__)
 
 ARCHIVES_REL = Path("data/speedrun/archives")
 DEFAULT_LOG_REL = Path("data/speedrun/runs")
@@ -142,6 +146,7 @@ class ArchiveResult:
 def _git(repo: Path, args: list[str], *, config: list[str] | None = None):
     return subprocess.run(
         ["git", *(config or []), "-C", str(repo), *args],
+        check=False,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -161,7 +166,16 @@ def _rev(repo: Path, ref: str) -> str | None:
 def local_branches(repo: Path) -> list[str]:
     result = _git(repo, ["for-each-ref", "--format=%(refname:short)", "refs/heads/"])
     if result.returncode != 0:
-        return []
+        cause = f"git for-each-ref failed in {repo} (rc={result.returncode}): {result.stderr.strip()}"
+        logger.error("%s", cause)
+        alert_operator(
+            what="archive failed to list local git branches",
+            where="assemblyzero/speedrun/archive.py:local_branches",
+            cause=cause,
+            consequence="raising RuntimeError; refusing to treat failed branch listing as zero branches",
+            repo=str(repo),
+        )
+        raise RuntimeError(cause)
     return [line.strip() for line in result.stdout.splitlines() if line.strip()]
 
 
@@ -259,12 +273,21 @@ def discover_rolls(log_dir: Path, run: str) -> tuple[list[Roll], list[Component]
     problems: list[Component] = []
 
     if not log_dir.is_dir():
+        logger.error("speedrun archive log directory not found: %s", log_dir)
         return rolls, [Component(f"logs ({log_dir})", False, "log directory not found")]
 
     for events in sorted(log_dir.glob(f"*{EVENTS_SUFFIX}")):
         try:
             roll = parse_events_log(events)
         except OSError as exc:
+            cause = f"could not read events log {events}: {exc}"
+            logger.error("%s", cause)
+            alert_operator(
+                what=f"speedrun archive could not read events log {events.name}",
+                where="assemblyzero/speedrun/archive.py:discover_rolls",
+                cause=cause,
+                consequence="recorded incomplete archive component",
+            )
             problems.append(
                 Component(f"logs/{events.name}", False, f"unreadable: {exc}")
             )
@@ -290,9 +313,18 @@ def discover_rolls(log_dir: Path, run: str) -> tuple[list[Roll], list[Component]
 
 def registered_worktrees(repo: Path) -> set[Path]:
     result = _git(repo, ["worktree", "list", "--porcelain"])
-    paths: set[Path] = set()
     if result.returncode != 0:
-        return paths
+        cause = f"git worktree list failed in {repo} (rc={result.returncode}): {result.stderr.strip()}"
+        logger.error("%s", cause)
+        alert_operator(
+            what="archive failed to list registered git worktrees",
+            where="assemblyzero/speedrun/archive.py:registered_worktrees",
+            cause=cause,
+            consequence="raising RuntimeError; refusing to classify all sibling directories as orphans",
+            repo=str(repo),
+        )
+        raise RuntimeError(cause)
+    paths: set[Path] = set()
     for line in result.stdout.splitlines():
         if line.startswith("worktree "):
             paths.add(Path(line[len("worktree ") :].strip()).resolve())
@@ -385,16 +417,29 @@ def _clear_readonly(path: Path) -> bool:
     try:
         current = os.stat(path).st_mode
         os.chmod(path, current | stat.S_IWUSR)
-    except OSError:
-        return False
+    except OSError as exc:
+        cause = f"could not clear ReadOnly on {path}: {exc}"
+        logger.error("%s", cause)
+        alert_operator(
+            what="archive failed to clear ReadOnly attribute",
+            where="assemblyzero/speedrun/archive.py:_clear_readonly",
+            cause=cause,
+            consequence="re-raising OSError so removal/copy cannot silently skip blocked paths",
+        )
+        raise
     _readonly_cleared.append(str(path))
     return True
 
 
-def _on_permission_error(func, path, _exc_info) -> None:
-    """`shutil` error hook: clear ReadOnly, retry once, then let it raise."""
-    if _clear_readonly(Path(path)):
-        func(path)
+def _on_permission_error(func, path, exc) -> None:
+    """`shutil` error hook: clear ReadOnly, retry once, then re-raise (#4617)."""
+    try:
+        _clear_readonly(Path(path))
+    except OSError:
+        if isinstance(exc, BaseException):
+            raise exc from None
+        raise
+    func(path)
 
 
 def _copy_tree(src: Path, dest: Path) -> None:
@@ -437,8 +482,16 @@ def _copy_writable(src: str, dst: str) -> None:
         # Added, not replaced -- see `_clear_readonly` on why the stdlib
         # `chmod(path, S_IWRITE)` idiom is wrong on POSIX.
         os.chmod(dst, os.stat(dst).st_mode | stat.S_IWUSR)
-    except OSError:
-        pass
+    except OSError as exc:
+        cause = f"could not make archived copy writable ({dst}): {exc}"
+        logger.error("%s", cause)
+        alert_operator(
+            what="archive failed to make copied file writable",
+            where="assemblyzero/speedrun/archive.py:_copy_writable",
+            cause=cause,
+            consequence="raising OSError; leaving a ReadOnly copy breaks future re-archives",
+        )
+        raise OSError(cause) from exc
 
 
 def _is_our_archive(path: Path) -> bool:
@@ -559,14 +612,28 @@ def archive_run(
                 components.append(Component(bundle_rel, True))
 
     # --- logs -------------------------------------------------------------
+    incomplete_alerted = False
     rolls, log_problems = discover_rolls(log_dir, run)
     components.extend(log_problems)
+    if any(p.name.startswith("logs/") for p in log_problems):
+        incomplete_alerted = True
     for roll in rolls:
         for name in roll.files:
             src = log_dir / name
             try:
                 shutil.copy2(src, dest / "logs" / name)
             except OSError as exc:
+                cause = f"could not copy log {src}: {exc}"
+                logger.error("%s", cause)
+                if not incomplete_alerted:
+                    alert_operator(
+                        what=f"speedrun archive incomplete for run {run}",
+                        where="assemblyzero/speedrun/archive.py:archive_run",
+                        cause=cause,
+                        consequence="archive marked incomplete; does not authorize deletion",
+                        repo=str(repo),
+                    )
+                    incomplete_alerted = True
                 components.append(
                     Component(f"logs/{name}", False, f"unreadable: {exc}")
                 )
@@ -586,6 +653,17 @@ def archive_run(
             try:
                 _copy_tree(entry, dest / "artifacts" / "lineage" / entry.name)
             except OSError as exc:
+                cause = f"could not copy lineage directory {entry}: {exc}"
+                logger.error("%s", cause)
+                if not incomplete_alerted:
+                    alert_operator(
+                        what=f"speedrun archive incomplete for run {run}",
+                        where="assemblyzero/speedrun/archive.py:archive_run",
+                        cause=cause,
+                        consequence="archive marked incomplete; does not authorize deletion",
+                        repo=str(repo),
+                    )
+                    incomplete_alerted = True
                 components.append(
                     Component(
                         f"artifacts/lineage/{entry.name}", False, f"unreadable: {exc}"
@@ -597,6 +675,17 @@ def archive_run(
         try:
             _copy_tree(reset_artifacts, dest / "artifacts" / "reset-artifacts")
         except OSError as exc:
+            cause = f"could not copy reset-artifacts {reset_artifacts}: {exc}"
+            logger.error("%s", cause)
+            if not incomplete_alerted:
+                alert_operator(
+                    what=f"speedrun archive incomplete for run {run}",
+                    where="assemblyzero/speedrun/archive.py:archive_run",
+                    cause=cause,
+                    consequence="archive marked incomplete; does not authorize deletion",
+                    repo=str(repo),
+                )
+                incomplete_alerted = True
             components.append(
                 Component("artifacts/reset-artifacts", False, f"unreadable: {exc}")
             )
@@ -609,6 +698,17 @@ def archive_run(
             with tarfile.open(dest / "orphans" / tar_name, "w:gz") as tar:
                 tar.add(orphan, arcname=orphan.name)
         except OSError as exc:
+            cause = f"could not archive orphan worktree {orphan}: {exc}"
+            logger.error("%s", cause)
+            if not incomplete_alerted:
+                alert_operator(
+                    what=f"speedrun archive incomplete for run {run}",
+                    where="assemblyzero/speedrun/archive.py:archive_run",
+                    cause=cause,
+                    consequence="archive marked incomplete; does not authorize deletion",
+                    repo=str(repo),
+                )
+                incomplete_alerted = True
             components.append(
                 Component(f"orphans/{tar_name}", False, f"unreadable: {exc}")
             )
@@ -618,9 +718,41 @@ def archive_run(
         )
         components.append(Component(f"orphans/{tar_name}", True))
 
-    # --- index ------------------------------------------------------------
+    # --- graveyard SHAs + index -------------------------------------------
+    graveyard_entries: list[dict] = []
+    for b in graveyard:
+        sha = _rev(repo, b)
+        if sha is None:
+            logger.error("could not resolve SHA for graveyard branch %s in %s", b, repo)
+            components.append(
+                Component(f"branch {b}", False, "could not resolve graveyard branch SHA")
+            )
+        graveyard_entries.append(
+            {
+                "name": b,
+                "sha": sha,
+                "source": graveyard_source.get(b, "explicit"),
+            }
+        )
+
     manifest = _build_manifest(dest)
     complete = all(c.ok for c in components)
+    if not complete:
+        missing_summary = ", ".join(c.name for c in components if not c.ok)
+        logger.error(
+            "speedrun archive for run %s in %s finished incomplete (missing: %s)",
+            run,
+            repo,
+            missing_summary,
+        )
+        if not incomplete_alerted:
+            alert_operator(
+                what=f"speedrun archive incomplete for run {run}",
+                where="assemblyzero/speedrun/archive.py:archive_run",
+                cause=f"incomplete archive components: {missing_summary}",
+                consequence="archive marked incomplete; does not authorize deletion",
+                repo=str(repo),
+            )
 
     index = {
         "index_version": INDEX_VERSION,
@@ -632,14 +764,7 @@ def archive_run(
         "components": [c.as_dict() for c in components],
         "branches": {
             "integration": {"name": run, "sha": integration_sha},
-            "graveyard": [
-                {
-                    "name": b,
-                    "sha": _rev(repo, b),
-                    "source": graveyard_source.get(b, "explicit"),
-                }
-                for b in graveyard
-            ],
+            "graveyard": graveyard_entries,
             # #2355: the rule used to be a prefix the pipeline never writes.
             # It is now what was recorded plus what was measured, and each
             # branch above says which of the two produced it.
@@ -686,12 +811,26 @@ def _materialize_branches(repo_dest: Path, index: dict) -> None:
     if integration.get("name") and integration.get("sha"):
         wanted.append((integration["name"], integration["sha"]))
     for entry in branches.get("graveyard", []):
-        if entry.get("name") and entry.get("sha"):
-            wanted.append((entry["name"], entry["sha"]))
+        name = entry.get("name")
+        sha = entry.get("sha")
+        if name and not sha:
+            cause = f"cannot restore graveyard branch {name}: archive recorded no SHA"
+            logger.error("%s", cause)
+            alert_operator(
+                what="archive restore encountered graveyard branch with no recorded SHA",
+                where="assemblyzero/speedrun/archive.py:_materialize_branches",
+                cause=cause,
+                consequence="raising RuntimeError; restore aborted rather than silently omitting branch",
+                repo=str(repo_dest),
+            )
+            raise RuntimeError(cause)
+        if name and sha:
+            wanted.append((name, sha))
 
     for name, sha in wanted:
         existing = subprocess.run(
             ["git", "-C", str(repo_dest), "rev-parse", "--verify", "--quiet", name],
+            check=False,
             capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         if existing.returncode == 0:
@@ -703,6 +842,7 @@ def _materialize_branches(repo_dest: Path, index: dict) -> None:
             continue
         created = subprocess.run(
             ["git", "-C", str(repo_dest), "branch", name, sha],
+            check=False,
             capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         if created.returncode != 0:
@@ -736,6 +876,7 @@ def restore_archive(archive_dir: Path, dest: Path, *, force: bool = False) -> di
         bundle_path = archive_dir / bundle
         result = subprocess.run(
             ["git", "clone", str(bundle_path), str(repo_dest)],
+            check=False,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -808,9 +949,17 @@ def verify_archive(archive_dir: Path) -> VerifyResult:
         # No index is not an intact archive with a missing extra. It is an
         # archive that cannot state anything about itself, and reporting that
         # as a pass would be the same vacuous answer one level up.
+        cause = f"{INDEX_NAME} could not be read: {exc}"
+        logger.error("speedrun archive verify failed for %s: %s", archive_dir, cause)
+        alert_operator(
+            what=f"speedrun archive {INDEX_NAME} unreadable during verification",
+            where="assemblyzero/speedrun/archive.py:verify_archive",
+            cause=f"{index_path}: {cause}",
+            consequence="returning VerifyResult(complete=False, error=...); verification failed",
+        )
         return VerifyResult(
             complete=False,
-            error=f"{INDEX_NAME} could not be read: {exc}",
+            error=cause,
         )
 
     complete = index.get("complete") is True

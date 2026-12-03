@@ -143,6 +143,11 @@ def render_chart(days, out_path: Path, *, idle_hours: float = 0.0) -> Path:
         )
     if any(d.reconstructed for d in days):
         footnotes.append("Hatched bars are reconstructed from the campaign ledger, not instrumented logs.")
+    unknown_runs = sum(getattr(d, "unknown_duration_count", 0) for d in days)
+    if unknown_runs:
+        footnotes.append(
+            f"Excluded from duration sums: {unknown_runs} killed run(s) with unknown duration."
+        )
     fig.text(0.01, 0.005, "\n".join(footnotes), fontsize=7.5, color=INK_MUTED, va="bottom")
 
     fig.tight_layout(rect=(0, 0.04 + 0.018 * len(footnotes), 1, 1))
@@ -264,6 +269,9 @@ def main(argv: list[str] | None = None) -> int:
         _log(f"diagnose+fix    {gaps.fix_seconds / 3600:.1f}h")
         _log(f"excluded idle   {gaps.idle_seconds / 3600:.1f}h")
         _log(f"excluded churn  {gaps.overhead_seconds / 3600:.1f}h (gaps under 2 min)")
+        unknown_runs = sum(d.unknown_duration_count for d in days)
+        if unknown_runs:
+            _log(f"unknown dur     {unknown_runs} killed run(s) excluded from duration sums")
 
         if args.dry_run:
             _log("\nDry run. Nothing written.")

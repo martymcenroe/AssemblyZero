@@ -19,14 +19,20 @@ afternoon.
 
 import sys
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
+
+
+@pytest.fixture(autouse=True)
+def _fake_ses_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("assemblyzero.core.alert._ses_client", lambda: MagicMock())
 
 TOOLS = Path(__file__).resolve().parents[2] / "tools"
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
-import speedrun_roll as sr  # noqa: E402
+import speedrun_roll as sr
 
 UNIT_DIR = Path(__file__).resolve().parent
 
@@ -111,7 +117,7 @@ class TestTheGateItselfIsStillInjectable:
 
         values, unreadable = snapshot_resources(reader=lambda: _FakePsutil())
 
-        assert unreadable == []
+        assert unreadable == {}
         assert values["memory in use"] == 42.0
         assert values["console windows"] == 1.0
 
