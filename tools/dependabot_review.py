@@ -103,9 +103,9 @@ from assemblyzero.core.utf8_console import install as _install_utf8_console
 
 _install_utf8_console()
 
+from assemblyzero.core import alert as _alert
 from assemblyzero.core import projects_root
-from assemblyzero.core.alert import alert_operator
-from assemblyzero.core.pr_poll import (  # noqa: E402
+from assemblyzero.core.pr_poll import (
     VERDICT_GONE,
     VERDICT_READY,
     VERDICT_STUCK,
@@ -115,6 +115,10 @@ from assemblyzero.utils.process import (
     ProcessTreeKillError,
     kill_process_tree,
 )
+
+
+def alert_operator(*args, **kwargs):
+    return _alert.alert_operator(*args, **kwargs)
 
 GITHUB_USER = "martymcenroe"
 DEFAULT_REPO = f"{GITHUB_USER}/AssemblyZero"
@@ -144,12 +148,28 @@ class _Tee:
     def __init__(self, stream, logfile):
         self._stream = stream
         self._logfile = logfile
+        self._log_write_failed = False
+        self._log_flush_failed = False
+        self._stream_flush_failed = False
 
     def write(self, text: str) -> int:
         try:
             self._logfile.write(text)
-        except (OSError, ValueError):
-            pass  # log file gone/closed — terminal keeps working
+        except (OSError, ValueError) as exc:
+            if not self._log_write_failed:
+                self._log_write_failed = True
+                try:
+                    self._stream.write(
+                        f"ERROR: run log write failed ({exc}); log recording stopped\n"
+                    )
+                except (OSError, ValueError):
+                    pass
+                alert_operator(
+                    what="write dependabot run log",
+                    where="tools/dependabot_review.py, _Tee.write",
+                    cause=f"{type(exc).__name__}: {exc}",
+                    consequence="run log stopped recording; terminal output continues",
+                )
         try:
             written = self._stream.write(text)
         except UnicodeEncodeError:
@@ -187,16 +207,41 @@ class _Tee:
     def flush(self) -> None:
         try:
             self._logfile.flush()
-        except (OSError, ValueError):
-            pass
+        except (OSError, ValueError) as exc:
+            if not self._log_flush_failed:
+                self._log_flush_failed = True
+                try:
+                    self._stream.write(
+                        f"ERROR: run log flush failed ({exc})\n"
+                    )
+                except (OSError, ValueError):
+                    pass
+                alert_operator(
+                    what="flush dependabot run log",
+                    where="tools/dependabot_review.py, _Tee.flush",
+                    cause=f"{type(exc).__name__}: {exc}",
+                    consequence="run log may lag behind terminal output",
+                )
         try:
             self._stream.flush()
-        except (OSError, ValueError):
+        except (OSError, ValueError) as exc:
             # #1961: flush now runs on the write path, so a stream that
             # fails to flush would break output that previously worked.
-            # Same contract as the log file above: logging never breaks
-            # the drain.
-            pass
+            # Surface once to the log file and alert the operator (#4038).
+            if not self._stream_flush_failed:
+                self._stream_flush_failed = True
+                try:
+                    self._logfile.write(
+                        f"ERROR: terminal stream flush failed ({exc})\n"
+                    )
+                except (OSError, ValueError):
+                    pass
+                alert_operator(
+                    what="flush dependabot terminal stream",
+                    where="tools/dependabot_review.py, _Tee.flush",
+                    cause=f"{type(exc).__name__}: {exc}",
+                    consequence="wrapped terminal stream could not be flushed",
+                )
 
     def __getattr__(self, name):
         return getattr(self._stream, name)
@@ -248,8 +293,14 @@ def setup_run_log(log_dir: Path = RUN_LOG_DIR):
         log_path = log_dir / f"{stamp}.log"
         logfile = open(log_path, "a", encoding="utf-8", buffering=1)  # noqa: SIM115 — lives for the process
     except OSError as e:
-        print(f"WARNING: run log unavailable ({e}); continuing terminal-only",
+        print(f"ERROR: run log unavailable ({e}); continuing terminal-only",
               file=sys.stderr)
+        alert_operator(
+            what="open dependabot per-run log",
+            where="tools/dependabot_review.py, setup_run_log",
+            cause=f"{type(e).__name__}: {e}",
+            consequence="run continues terminal-only without a per-run log file",
+        )
         return None
     sys.stdout = _Tee(sys.stdout, logfile)
     sys.stderr = _Tee(sys.stderr, logfile)
@@ -627,7 +678,16 @@ def run(cmd: list[str], cwd: str | None = None,
             )
         except subprocess.TimeoutExpired:
             ts2 = datetime.datetime.now().strftime("%H:%M:%S")
+            cmd_str = " ".join(cmd)
             print(f"  [{ts2}] TIMEOUT after {timeout}s")
+            print(f"  ERROR: [{ts2}] TIMEOUT after {timeout}s running: {cmd_str}",
+                  file=sys.stderr)
+            alert_operator(
+                what=f"run subprocess ({cmd[0] if cmd else '?'})",
+                where="tools/dependabot_review.py, run",
+                cause=f"command timed out after {timeout}s: {cmd_str[:200]}",
+                consequence=f"returning exit {TIMEOUT_EXIT} to caller",
+            )
             return subprocess.CompletedProcess(
                 cmd, returncode=TIMEOUT_EXIT, stdout="", stderr="TIMEOUT")
     if result.returncode != 0 and not quiet_on_failure:
@@ -833,13 +893,18 @@ def create_audit_worktree(
     if result.returncode != 0:
         err_text = (result.stderr or "").strip()
         if is_git_access_refusal(err_text):
-            print(f"  ERROR: {diagnose_git_refusal(err_text, target_repo)}", file=sys.stderr)
+            msg = diagnose_git_refusal(err_text, target_repo)
+            print(f"  ERROR: {msg}", file=sys.stderr)
         else:
-            print(
-                f"  ERROR: could not create worktree at {worktree}: "
-                f"{err_text[:200]}",
-                file=sys.stderr,
-            )
+            msg = f"could not create worktree at {worktree}: {err_text[:200]}"
+            print(f"  ERROR: {msg}", file=sys.stderr)
+        alert_operator(
+            what=f"create audit worktree for PR #{pr_number}",
+            where="tools/dependabot_review.py, create_audit_worktree",
+            cause=msg,
+            consequence=f"PR #{pr_number} cannot be audited and will be recorded errored",
+            repo=target_repo.name,
+        )
         return None, None
     return worktree, branch
 
@@ -912,11 +977,29 @@ def fake_root_guard_gap(worktree: Path, rev: str = "HEAD",
 AUDIT_PYTHON: str | None = os.environ.get("DEPENDABOT_AUDIT_PYTHON") or None
 
 
-def evict_poetry_venv(worktree: Path) -> None:
-    """Fix 5 / #944 — evict poetry-cached venv to release Windows file locks."""
+def evict_poetry_venv(worktree: Path) -> bool:
+    """Fix 5 / #944 — evict poetry-cached venv to release Windows file locks.
+
+    Returns True on success (or when not a poetry project), False on error (#4038).
+    """
     if not (worktree / "pyproject.toml").exists():
-        return
-    run(["poetry", "env", "remove", "--all"], cwd=str(worktree))
+        return True
+    result = run(["poetry", "env", "remove", "--all"], cwd=str(worktree))
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip()[:300]
+        print(
+            f"  ERROR: `poetry env remove --all` failed in {worktree} "
+            f"(exit {result.returncode}): {detail}",
+            file=sys.stderr,
+        )
+        alert_operator(
+            what=f"evict poetry venv in {worktree}",
+            where="tools/dependabot_review.py, evict_poetry_venv",
+            cause=f"poetry env remove --all exited {result.returncode}: {detail}",
+            consequence="audit venv eviction failed; refusing to ignore",
+        )
+        return False
+    return True
 
 
 def _clean_subprocess_env() -> dict[str, str]:
@@ -1033,17 +1116,17 @@ _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 # Failure-identifier patterns for the frameworks this fleet uses. Each must
 # capture something stable enough to compare across two runs of one suite.
 _FAILURE_PATTERNS = (
-    re.compile(r"^FAILED\s+(\S+)", re.M),                        # pytest
+    re.compile(r"^FAILED\s+(\S+)", re.MULTILINE),                        # pytest
     # #2060: pytest COLLECTION errors (exit 2/3) print `ERROR <path>`, not
     # `FAILED`. Without this, a suite that dies at import parses to an
     # empty set on BOTH the PR and the baseline run, so the comparison is
     # impossible and every such PR defers as "baseline could not be
     # established" -- even when the base is equally broken and the bump
     # changes nothing. Seen stranding a repo's entire dependabot queue.
-    re.compile(r"^ERROR\s+(\S+)", re.M),                         # pytest collect
-    re.compile(r"^\s*●\s+(.+?)\s*$", re.M),                      # jest
-    re.compile(r"^\s*[×✕]\s+(.+?)(?:\s+\d+\s*ms)?\s*$", re.M),   # vitest
-    re.compile(r"^\s*FAIL\s+(\S+)", re.M),                       # file-level
+    re.compile(r"^ERROR\s+(\S+)", re.MULTILINE),                         # pytest collect
+    re.compile(r"^\s*●\s+(.+?)\s*$", re.MULTILINE),                      # jest
+    re.compile(r"^\s*[×✕]\s+(.+?)(?:\s+\d+\s*ms)?\s*$", re.MULTILINE),   # vitest
+    re.compile(r"^\s*FAIL\s+(\S+)", re.MULTILINE),                       # file-level
 )
 
 
@@ -1100,6 +1183,9 @@ def _npm_test_script(pkg_dir: Path) -> str | None:
     as no script -- running it can only exit 1 with a message that would
     then be misreported as a test failure instead of the real condition,
     which is "this package declares no tests".
+
+    Raises ValueError on an unreadable or malformed package.json so the
+    parse/read cause is never disguised as "no runnable npm test script" (#4038).
     """
     pkg = pkg_dir / "package.json"
     if not pkg.exists():
@@ -1107,8 +1193,16 @@ def _npm_test_script(pkg_dir: Path) -> str | None:
     try:
         with pkg.open("rb") as f:
             data = json.load(f)
-    except (json.JSONDecodeError, OSError, UnicodeDecodeError):
-        return None
+    except (json.JSONDecodeError, OSError, UnicodeDecodeError) as exc:
+        msg = f"cannot read {pkg}: {exc}"
+        print(f"  ERROR: {msg}", file=sys.stderr)
+        alert_operator(
+            what=f"read {pkg}",
+            where="tools/dependabot_review.py, _npm_test_script",
+            cause=msg,
+            consequence="npm test script check failed loudly instead of treating manifest as test-less",
+        )
+        raise ValueError(msg) from exc
     script = (data.get("scripts") or {}).get("test")
     if not isinstance(script, str) or not script.strip():
         return None
@@ -1117,29 +1211,55 @@ def _npm_test_script(pkg_dir: Path) -> str | None:
     return script
 
 
-def _remove_node_modules(pkg_dir: Path) -> None:
+def _remove_node_modules(pkg_dir: Path) -> bool:
     """#1839: the audit must delete what it created. `git worktree
     remove` (no --force; the force flag is banned) refuses on untracked
     files, and node_modules always lands in-tree. Windows needs the
     chmod-and-retry handler for readonly files (esbuild/sharp binaries,
-    nested .git objects)."""
+    nested .git objects).
+
+    Returns True when removed (or absent), False on refusal or error (#4038).
+    """
     nm = pkg_dir / "node_modules"
     if not nm.exists():
-        return
+        return True
 
     # #3518 ownership gate: only inside a LINKED worktree (the audit's own),
     # never a main checkout, whose node_modules is the operator's.
-    def _rev(flag: str) -> str:
+    def _rev(flag: str) -> subprocess.CompletedProcess:
         return subprocess.run(
             ["git", "-C", str(pkg_dir), "rev-parse", "--path-format=absolute", flag],
-            capture_output=True, text=True,
-        ).stdout.strip()
+            capture_output=True, text=True, check=False,
+        )
 
-    git_dir, common = _rev("--git-dir"), _rev("--git-common-dir")
-    if not git_dir or not common or Path(git_dir).resolve() == Path(common).resolve():
-        print(f"  REFUSED: {nm} is not inside a linked worktree; left in place.",
-              file=sys.stderr)
-        return
+    r_gd, r_common = _rev("--git-dir"), _rev("--git-common-dir")
+    git_dir = (r_gd.stdout or "").strip() if r_gd.returncode == 0 else ""
+    common = (r_common.stdout or "").strip() if r_common.returncode == 0 else ""
+    if (
+        r_gd.returncode != 0
+        or r_common.returncode != 0
+        or not git_dir
+        or not common
+        or Path(git_dir).resolve() == Path(common).resolve()
+    ):
+        err_detail = (r_gd.stderr or r_common.stderr or "").strip()[:200]
+        rc_detail = (
+            f" (git rev-parse rc={r_gd.returncode}/{r_common.returncode}: {err_detail})"
+            if (r_gd.returncode != 0 or r_common.returncode != 0)
+            else ""
+        )
+        msg = (
+            f"REFUSED: {nm} is not inside a linked worktree{rc_detail}; "
+            f"left in place."
+        )
+        print(f"  ERROR: {msg}", file=sys.stderr)
+        alert_operator(
+            what=f"remove {nm}",
+            where="tools/dependabot_review.py, _remove_node_modules",
+            cause=msg,
+            consequence="node_modules left in place; PR marked errored",
+        )
+        return False
 
     def _onexc(func, path, exc):
         os.chmod(path, stat.S_IWRITE)
@@ -1148,9 +1268,19 @@ def _remove_node_modules(pkg_dir: Path) -> None:
     try:
         shutil.rmtree(nm, onexc=_onexc)
     except OSError as e:
-        print(f"  WARNING: could not fully remove {nm}: {e} -- worktree "
-              f"cleanup will likely refuse; manual cleanup needed.",
-              file=sys.stderr)
+        msg = (
+            f"could not fully remove {nm}: {e} -- worktree "
+            f"cleanup will likely refuse; manual cleanup needed."
+        )
+        print(f"  ERROR: {msg}", file=sys.stderr)
+        alert_operator(
+            what=f"remove {nm}",
+            where="tools/dependabot_review.py, _remove_node_modules",
+            cause=msg,
+            consequence="node_modules removal failed; PR marked errored",
+        )
+        return False
+    return True
 
 
 def run_js_gate(worktree: Path, js_dirs: list[str],
@@ -1173,12 +1303,26 @@ def run_js_gate(worktree: Path, js_dirs: list[str],
     parts: list[str] = []
     for d in js_dirs:
         pkg_dir = worktree if d == "." else worktree / d
+        cleanup_failed = False
         try:
             if not (pkg_dir / "package.json").exists():
-                parts.append(f"'{d}': package.json absent on PR branch; "
-                             f"nothing to gate")
-                continue
-            if _npm_test_script(pkg_dir) is None:
+                msg = (
+                    f"touched npm manifest directory '{d}' has no package.json "
+                    f"-- cannot verify npm gate (#4038)"
+                )
+                print(f"  ERROR: {msg}", file=sys.stderr)
+                alert_operator(
+                    what=f"run npm gate in {pkg_dir}",
+                    where="tools/dependabot_review.py, run_js_gate",
+                    cause=msg,
+                    consequence="npm gate failed instead of skipping missing manifest",
+                )
+                return False, msg
+            try:
+                script = _npm_test_script(pkg_dir)
+            except (ValueError, OSError) as exc:
+                return False, f"unreadable package.json in '{d}': {exc}"
+            if script is None:
                 return False, (
                     f"no runnable npm test script in '{d}' -- not "
                     f"auto-merging unverified (#1839)"
@@ -1209,7 +1353,13 @@ def run_js_gate(worktree: Path, js_dirs: list[str],
                                f"(exit {result.returncode}) in '{d}'")
             parts.append(f"npm test passed (exit 0) in '{d}'")
         finally:
-            _remove_node_modules(pkg_dir)
+            if _remove_node_modules(pkg_dir) is False:
+                cleanup_failed = True
+        if cleanup_failed:
+            return False, (
+                f"ERROR: node_modules cleanup failed in '{d}' -- "
+                f"manual cleanup needed (#4038)"
+            )
     return True, "; ".join(parts) if parts else "npm gate: nothing to run"
 
 
@@ -1243,9 +1393,11 @@ def approve_pr(pr_number: int, repo: str, gate_desc: str) -> bool:
     result = run([
         "gh", "pr", "review", str(pr_number), "--repo", repo, "--approve",
         "--body",
-        f"{REVIEW_BODY_PREFIX} — gate: {gate_desc}. "
-        "Deterministic gate; no LLM in loop. "
-        "Author and exit-code gates enforced.",
+        (
+            f"{REVIEW_BODY_PREFIX} — gate: {gate_desc}. "
+            "Deterministic gate; no LLM in loop. "
+            "Author and exit-code gates enforced."
+        ),
     ])
     if result.returncode != 0:
         return False
@@ -1282,8 +1434,23 @@ def wait_for_mergeable(pr_number: int, repo: str) -> bool:
         # cannot tell "not ready yet" from "finished without me", and waits out
         # its whole budget on a PR that landed by another route.
         result = run(["gh", "api", f"repos/{repo}/pulls/{pr_number}",
-                      "--jq", "{mergeable_state:.mergeable_state,"
-                              "merged:.merged,state:.state}"])
+                      "--jq", ("{mergeable_state:.mergeable_state,"
+                               "merged:.merged,state:.state}")])
+        if result.returncode != 0:
+            detail = (result.stderr or result.stdout or "").strip()[:300]
+            msg = (
+                f"mergeable_state query failed for {repo}#{pr_number} "
+                f"(exit {result.returncode}): {detail}"
+            )
+            print(f"  ERROR: {msg}", file=sys.stderr)
+            alert_operator(
+                what=f"poll mergeable_state for {repo}#{pr_number}",
+                where="tools/dependabot_review.py, wait_for_mergeable",
+                cause=msg,
+                consequence="stopped polling mergeable_state immediately",
+                repo=repo,
+            )
+            raise RuntimeError(msg)
         raw = (result.stdout or "").strip()
         try:
             payload = json.loads(raw or "{}")
@@ -1291,18 +1458,26 @@ def wait_for_mergeable(pr_number: int, repo: str) -> bool:
             payload = None
         if not isinstance(payload, dict):
             # Said out loud on the FIRST poll, not discovered after 900
-            # seconds. An answer this loop cannot read reads as "no
-            # information", which is indistinguishable from "not ready yet" --
-            # so without this line the tool waits out its entire budget in
-            # silence. That is exactly what happened when a test stub still
-            # returned the single-field shape after the field count changed.
+            # seconds. Stop polling immediately and alert (#3785, #4038).
             print(
-                f"  WARNING: the mergeable query returned something this poll "
-                f"cannot read ({raw[:120]!r}). Treating it as no information; "
-                f"the poll will run to its {MERGEABLE_TIMEOUT_S}s bound unless "
-                f"it clears."
+                f"  ERROR: the mergeable query returned something this poll "
+                f"cannot read ({raw[:120]!r}); stopping poll."
             )
-            payload = {}
+            print(
+                f"  ERROR: the mergeable query returned something this poll "
+                f"cannot read ({raw[:120]!r}); stopping poll.",
+                file=sys.stderr,
+            )
+            alert_operator(
+                what=f"parse mergeable_state for {repo}#{pr_number}",
+                where="tools/dependabot_review.py, wait_for_mergeable",
+                cause=f"unreadable payload: {raw[:120]!r}",
+                consequence="stopped polling mergeable_state on first unreadable response",
+                repo=repo,
+            )
+            raise ValueError(  # noqa: TRY004
+                f"not a pull request's state: unreadable mergeable payload {raw[:120]!r}"
+            )
         state = str(payload.get("mergeable_state") or "")
         elapsed = int(time.time() - start)
         print(f"  mergeable_state: {state} (elapsed {elapsed}s)")
@@ -1349,7 +1524,7 @@ def squash_merge(pr_number: int, repo: str) -> bool:
     return (check.stdout or "").strip().lower() == "true"
 
 
-def comment_on_pr(pr_number: int, repo: str, body: str) -> None:
+def comment_on_pr(pr_number: int, repo: str, body: str) -> bool:
     """Post a regular issue comment. Use for @dependabot bot commands.
 
     Issue comments do NOT count toward the user's Code Review profile
@@ -1358,11 +1533,29 @@ def comment_on_pr(pr_number: int, repo: str, body: str) -> None:
     Bot-directed commands like `@dependabot recreate` / `@dependabot
     rebase` should stay as issue comments — that's the form dependabot
     documents and there's no need to risk parsing differences.
+
+    Returns True on exit 0, False after logging ERROR + alerting (#4038).
     """
-    run_gh_with_body(
+    result = run_gh_with_body(
         ["gh", "pr", "comment", str(pr_number), "--repo", repo],
         body,
     )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip()[:300]
+        print(
+            f"  ERROR: gh pr comment failed for {repo}#{pr_number} "
+            f"(exit {result.returncode}): {detail}",
+            file=sys.stderr,
+        )
+        alert_operator(
+            what=f"post PR comment on {repo}#{pr_number}",
+            where="tools/dependabot_review.py, comment_on_pr",
+            cause=f"gh pr comment exited {result.returncode}: {detail}",
+            consequence="bot command or comment was not posted",
+            repo=repo,
+        )
+        return False
+    return True
 
 
 def review_comment_on_pr(pr_number: int, repo: str, body: str) -> bool:
@@ -1393,17 +1586,18 @@ def review_comment_on_pr(pr_number: int, repo: str, body: str) -> bool:
     return True
 
 
-def request_dependabot_recreate(pr_number: int, repo: str) -> None:
-    comment_on_pr(
+def request_dependabot_recreate(pr_number: int, repo: str) -> bool:
+    ok1 = comment_on_pr(
         pr_number, repo,
         "Test suite failed on this multi-package PR. Splitting via @dependabot "
         "recreate to isolate the failing package.",
     )
-    comment_on_pr(pr_number, repo, "@dependabot recreate")
+    ok2 = comment_on_pr(pr_number, repo, "@dependabot recreate")
+    return (ok1 is not False) and (ok2 is not False)
 
 
 def request_dependabot_rebase(pr_number: int, repo: str,
-                              explanation: str | None = None) -> None:
+                              explanation: str | None = None) -> bool:
     """Issue #994: auto-recover from stale-branch deferrals.
 
     When a dependabot PR's base SHA is behind current main, test failures
@@ -1418,7 +1612,7 @@ def request_dependabot_rebase(pr_number: int, repo: str,
     #4736: `explanation` replaces the first comment when the deferral was not
     a test failure, so the comment never claims a suite failed that never ran.
     """
-    comment_on_pr(
+    ok1 = comment_on_pr(
         pr_number, repo,
         explanation or (
             "Test suite failed AND this PR's base is behind current `main`. "
@@ -1427,7 +1621,8 @@ def request_dependabot_rebase(pr_number: int, repo: str,
             "Requesting `@dependabot rebase` so the next `/dependabot` run "
             "evaluates against current main."),
     )
-    comment_on_pr(pr_number, repo, "@dependabot rebase")
+    ok2 = comment_on_pr(pr_number, repo, "@dependabot rebase")
+    return (ok1 is not False) and (ok2 is not False)
 
 
 def is_pr_branch_stale(pr_number: int, repo: str) -> bool:
@@ -1445,10 +1640,39 @@ def is_pr_branch_stale(pr_number: int, repo: str) -> bool:
         "gh", "api", f"repos/{repo}/branches/main",
         "--jq", ".commit.sha",
     ])
+    if base_result.returncode != 0 or main_result.returncode != 0:
+        detail = (
+            f"base rc={base_result.returncode} ({(base_result.stderr or '').strip()[:150]}), "
+            f"main rc={main_result.returncode} ({(main_result.stderr or '').strip()[:150]})"
+        )
+        print(
+            f"  ERROR: is_pr_branch_stale query failed for {repo}#{pr_number}: {detail}",
+            file=sys.stderr,
+        )
+        alert_operator(
+            what=f"check staleness of {repo}#{pr_number}",
+            where="tools/dependabot_review.py, is_pr_branch_stale",
+            cause=detail,
+            consequence="returning False conservatively (no rebase triggered)",
+            repo=repo,
+        )
+        return False
     pr_base = (base_result.stdout or "").strip().strip('"')
     main_head = (main_result.stdout or "").strip().strip('"')
     if not pr_base or not main_head:
-        return False  # Conservative: don't trigger rebase on uncertain state
+        print(
+            f"  ERROR: is_pr_branch_stale got empty SHA for {repo}#{pr_number} "
+            f"(pr_base={pr_base!r}, main_head={main_head!r})",
+            file=sys.stderr,
+        )
+        alert_operator(
+            what=f"check staleness of {repo}#{pr_number}",
+            where="tools/dependabot_review.py, is_pr_branch_stale",
+            cause=f"empty SHA response (pr_base={pr_base!r}, main_head={main_head!r})",
+            consequence="returning False conservatively (no rebase triggered)",
+            repo=repo,
+        )
+        return False
     return pr_base != main_head
 
 
@@ -1492,15 +1716,40 @@ def already_deferred_at_head(pr: PRInfo, repo: str,
     result = run(
         ["gh", "api", f"repos/{repo}/pulls/{pr.number}/reviews?per_page=100",
          "--jq",
-         "[.[] | {user: .user.login, state: .state, "
-         "commit_id: .commit_id, body: .body}]"],
+         ("[.[] | {user: .user.login, state: .state, "
+          "commit_id: .commit_id, body: .body}]")],
         quiet_on_failure=True,
     )
     if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip()[:300]
+        print(
+            f"  ERROR: already_deferred_at_head reviews query failed for "
+            f"{repo}#{pr.number} (exit {result.returncode}): {detail}",
+            file=sys.stderr,
+        )
+        alert_operator(
+            what=f"query reviews for {repo}#{pr.number}",
+            where="tools/dependabot_review.py, already_deferred_at_head",
+            cause=f"gh api reviews exited {result.returncode}: {detail}",
+            consequence="returning False conservatively (PR will be re-audited)",
+            repo=repo,
+        )
         return False
     try:
         reviews = json.loads(result.stdout or "[]")
-    except json.JSONDecodeError:
+    except json.JSONDecodeError as exc:
+        print(
+            f"  ERROR: already_deferred_at_head could not parse reviews JSON for "
+            f"{repo}#{pr.number}: {exc}",
+            file=sys.stderr,
+        )
+        alert_operator(
+            what=f"parse reviews JSON for {repo}#{pr.number}",
+            where="tools/dependabot_review.py, already_deferred_at_head",
+            cause=f"JSONDecodeError: {exc}",
+            consequence="returning False conservatively (PR will be re-audited)",
+            repo=repo,
+        )
         return False
     attempts = sum(
         1 for rv in reviews
@@ -1536,10 +1785,35 @@ def has_automated_review(pr: PRInfo, repo: str) -> bool:
         quiet_on_failure=True,
     )
     if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip()[:300]
+        print(
+            f"  ERROR: has_automated_review reviews query failed for "
+            f"{repo}#{pr.number} (exit {result.returncode}): {detail}",
+            file=sys.stderr,
+        )
+        alert_operator(
+            what=f"query review history for {repo}#{pr.number}",
+            where="tools/dependabot_review.py, has_automated_review",
+            cause=f"gh api reviews exited {result.returncode}: {detail}",
+            consequence="returning True conservatively (not prioritized in zero-review pre-pass)",
+            repo=repo,
+        )
         return True
     try:
         reviews = json.loads(result.stdout or "[]")
-    except json.JSONDecodeError:
+    except json.JSONDecodeError as exc:
+        print(
+            f"  ERROR: has_automated_review could not parse reviews JSON for "
+            f"{repo}#{pr.number}: {exc}",
+            file=sys.stderr,
+        )
+        alert_operator(
+            what=f"parse review history JSON for {repo}#{pr.number}",
+            where="tools/dependabot_review.py, has_automated_review",
+            cause=f"JSONDecodeError: {exc}",
+            consequence="returning True conservatively (not prioritized in zero-review pre-pass)",
+            repo=repo,
+        )
         return True
     return any(
         rv.get("user") == GITHUB_USER
@@ -1575,7 +1849,18 @@ def build_zero_review_queue(
     for repo in repos:
         try:
             prs = list_dependabot_prs(repo)
-        except PRListError:
+        except PRListError as exc:
+            print(
+                f"  ERROR: zero-review pre-pass could not list PRs for {repo}: {exc}",
+                file=sys.stderr,
+            )
+            alert_operator(
+                what=f"list PRs in zero-review pre-pass for {repo}",
+                where="tools/dependabot_review.py, build_zero_review_queue",
+                cause=str(exc),
+                consequence="skipping repo in zero-review pre-pass; normal sweep will report error",
+                repo=repo,
+            )
             continue
         for pr in prs:
             if not has_automated_review(pr, repo):
@@ -1703,7 +1988,8 @@ def cleanup_worktree(target_repo: Path, worktree: Path, branch: str) -> bool:
     flip the PR processing result.
     """
     success = True
-    evict_poetry_venv(worktree)
+    if evict_poetry_venv(worktree) is False:
+        success = False
 
     # #1377: do NOT `git restore .` here. The two historical sources of
     # worktree dirt are both fixed at the source now: the inventory-node
@@ -1720,19 +2006,35 @@ def cleanup_worktree(target_repo: Path, worktree: Path, branch: str) -> bool:
     if worktree.exists():
         dirty = run(["git", "-C", str(worktree), "status", "--porcelain"],
                     quiet_on_failure=True)
-        dirt = (dirty.stdout or "").strip()
-        if dirt:
+        if dirty.returncode != 0:
+            success = False
+            detail = (dirty.stderr or dirty.stdout or "").strip()[:300]
             print(
-                f"  CLEANUP WARNING: audit worktree {worktree} is dirty before "
-                f"removal. This is unexpected (the audit run commits nothing and "
-                f"the known dirt sources are fixed: #1155 inventory, #1371 .pyc). "
-                f"Investigate the writer -- do NOT add a `git restore`. "
-                f"`git worktree remove` (no --force) will refuse below if this "
-                f"dirt blocks it.\n"
-                f"  git status --porcelain:\n"
-                + "\n".join(f"    {line}" for line in dirt.splitlines()),
+                f"  ERROR: `git status --porcelain` failed in {worktree} "
+                f"(exit {dirty.returncode}): {detail}",
                 file=sys.stderr,
             )
+            alert_operator(
+                what=f"inspect dirt in audit worktree {worktree}",
+                where="tools/dependabot_review.py, cleanup_worktree",
+                cause=f"git status --porcelain exited {dirty.returncode}: {detail}",
+                consequence="refusing to treat failed git status as a clean worktree",
+                repo=target_repo.name,
+            )
+        else:
+            dirt = (dirty.stdout or "").strip()
+            if dirt:
+                print(
+                    f"  CLEANUP WARNING: audit worktree {worktree} is dirty before "
+                    f"removal. This is unexpected (the audit run commits nothing and "
+                    f"the known dirt sources are fixed: #1155 inventory, #1371 .pyc). "
+                    f"Investigate the writer -- do NOT add a `git restore`. "
+                    f"`git worktree remove` (no --force) will refuse below if this "
+                    f"dirt blocks it.\n"
+                    f"  git status --porcelain:\n"
+                    + "\n".join(f"    {line}" for line in dirt.splitlines()),
+                    file=sys.stderr,
+                )
 
     wt_remove = run(["git", "-C", str(target_repo), "worktree", "remove", str(worktree)])
     if wt_remove.returncode != 0:
@@ -1774,6 +2076,14 @@ class TargetRootsConfigError(RuntimeError):
 
 class GitAccessRefusedError(RuntimeError):
     """#4779 R3: git refused to operate on the resolved checkout (e.g., safe.directory)."""
+
+
+class OrphanCanaryError(RuntimeError):
+    """#4038: orphan worktree canary could not run git branch/worktree list."""
+
+
+# #4038: distinct sentinel for an unestablishable baseline (not 0 / green base).
+BASELINE_UNAVAILABLE = -1
 
 
 _GIT_ACCESS_REFUSAL_MARKERS = (
@@ -1843,8 +2153,19 @@ def check_for_orphan_worktrees(target_repo: Path) -> list[str]:
         err_text = (branch_result.stderr or branch_result.stdout or "").strip()
         if is_git_access_refusal(err_text):
             raise GitAccessRefusedError(diagnose_git_refusal(err_text, target_repo))
-        # Diagnostic-on-diagnostic failure: don't block the script.
-        return []
+        msg = (
+            f"orphan canary `git branch --list` failed for {target_repo} "
+            f"(exit {branch_result.returncode}): {err_text[:300]}"
+        )
+        print(f"  ERROR: {msg}", file=sys.stderr)
+        alert_operator(
+            what=f"scan orphan audit branches in {target_repo}",
+            where="tools/dependabot_review.py, check_for_orphan_worktrees",
+            cause=msg,
+            consequence="refusing to report orphan canary clean; repo marked errored",
+            repo=target_repo.name,
+        )
+        raise OrphanCanaryError(msg)
     audit_ns: set[str] = set()
     for raw in branch_result.stdout.splitlines():
         name = raw.strip()
@@ -1862,7 +2183,19 @@ def check_for_orphan_worktrees(target_repo: Path) -> list[str]:
         err_text = (result.stderr or result.stdout or "").strip()
         if is_git_access_refusal(err_text):
             raise GitAccessRefusedError(diagnose_git_refusal(err_text, target_repo))
-        return []
+        msg = (
+            f"orphan canary `git worktree list` failed for {target_repo} "
+            f"(exit {result.returncode}): {err_text[:300]}"
+        )
+        print(f"  ERROR: {msg}", file=sys.stderr)
+        alert_operator(
+            what=f"scan orphan worktrees in {target_repo}",
+            where="tools/dependabot_review.py, check_for_orphan_worktrees",
+            cause=msg,
+            consequence="refusing to report orphan canary clean; repo marked errored",
+            repo=target_repo.name,
+        )
+        raise OrphanCanaryError(msg)
     orphans: list[str] = []
     prefix = f"{target_repo.name}-dependabot-"
     for line in result.stdout.splitlines():
@@ -1909,29 +2242,43 @@ def run_baseline_gate(pr: PRInfo, worktree: Path, touches_py: bool,
     in them, tracked separately -- but it stops the gate from misattributing
     it to whatever it happens to be auditing.
 
-    Returns (exit_code, combined_output). Returns (0, "") when the base
-    could not be established, which the caller reads as "not exonerable"
-    -- an unknown baseline must never license a merge.
+    Returns (exit_code, combined_output). Returns (BASELINE_UNAVAILABLE, "")
+    when the base could not be established, which the caller reads as
+    "baseline could not be established" (not exonerable and never misreported
+    as "base is green", #4038).
     """
     branch = f"dependabot-audit-{pr.number}"
     print(f"  BASELINE: re-running the gate on the base ({branch}) to see "
           f"whether these failures predate the bump (#1992)")
-    # #1997: a missing worktree makes subprocess raise OSError on the cwd
-    # BEFORE git runs, which killed the whole sweep. That is exactly an
-    # unestablishable baseline, and this function already has the safe answer
-    # for one -- (0, "") reads as "not exonerable" -- so route there rather
-    # than raising.
+    # #1997/#4038: a missing worktree makes subprocess raise OSError on cwd
+    # BEFORE git runs. Return BASELINE_UNAVAILABLE (-1, "") and alert so the
+    # sweep survives, never exonerates, and never falsely claims "base is green".
     try:
         checkout = run(["git", "checkout", "--detach", branch],
                        cwd=str(worktree))
     except OSError as err:
-        print(f"  BASELINE: worktree unusable ({err}) -- not exonerable",
-              file=sys.stderr)
-        return 0, ""
+        msg = f"BASELINE: worktree unusable ({err}) -- not exonerable"
+        print(f"  ERROR: {msg}", file=sys.stderr)
+        alert_operator(
+            what=f"run baseline gate for PR #{pr.number}",
+            where="tools/dependabot_review.py, run_baseline_gate",
+            cause=msg,
+            consequence="baseline unavailable; PR is not exonerable",
+        )
+        return BASELINE_UNAVAILABLE, ""
     if checkout.returncode != 0:
-        print("  BASELINE: could not restore the base commit -- not "
-              "exonerable", file=sys.stderr)
-        return 0, ""
+        msg = (
+            f"BASELINE: could not restore the base commit {branch} "
+            f"(exit {checkout.returncode}) -- not exonerable"
+        )
+        print(f"  ERROR: {msg}", file=sys.stderr)
+        alert_operator(
+            what=f"restore baseline commit for PR #{pr.number}",
+            where="tools/dependabot_review.py, run_baseline_gate",
+            cause=msg,
+            consequence="baseline unavailable; PR is not exonerable",
+        )
+        return BASELINE_UNAVAILABLE, ""
 
     output = ""
     code = 0
@@ -1945,18 +2292,25 @@ def run_baseline_gate(pr: PRInfo, worktree: Path, touches_py: bool,
                                   f"which origin/{BASE_BRANCH} has")
             print(f"  BASELINE: not run, {why} (#4736) -- not exonerable",
                   file=sys.stderr)
-            return 0, ""
-        evict_poetry_venv(worktree)
+            return BASELINE_UNAVAILABLE, ""
+        if evict_poetry_venv(worktree) is False:
+            return BASELINE_UNAVAILABLE, ""
         if not install_deps(worktree):
-            print("  BASELINE: poetry install failed on the base -- not "
-                  "exonerable", file=sys.stderr)
-            return 0, ""
+            msg = "BASELINE: poetry install failed on the base -- not exonerable"
+            print(f"  ERROR: {msg}", file=sys.stderr)
+            alert_operator(
+                what=f"install baseline deps for PR #{pr.number}",
+                where="tools/dependabot_review.py, run_baseline_gate",
+                cause=msg,
+                consequence="baseline unavailable; PR is not exonerable",
+            )
+            return BASELINE_UNAVAILABLE, ""
         code, output = run_tests_detailed(worktree)
         if code == TIMEOUT_EXIT:
             print(f"  BASELINE: pytest timed out on the base after "
                   f"{PYTEST_TIMEOUT_S}s -- not exonerable (#4737)",
                   file=sys.stderr)
-            return 0, ""
+            return BASELINE_UNAVAILABLE, ""
         if code == PYTEST_EXIT_NO_TESTS_COLLECTED:
             code = 0
     if code == 0 and js_dirs:
@@ -1978,16 +2332,35 @@ def _process_pr_inside_worktree(
     (process_pr's try/finally).
     """
     if not checkout_pr_into_worktree(worktree, pr.number, repo):
-        print("  ERROR: gh pr checkout failed")
+        msg = f"gh pr checkout failed for {repo}#{pr.number}"
+        print(f"  ERROR: {msg}")
+        print(f"  ERROR: {msg}", file=sys.stderr)
+        alert_operator(
+            what=f"check out PR {repo}#{pr.number} into audit worktree",
+            where="tools/dependabot_review.py, _process_pr_inside_worktree",
+            cause=msg,
+            consequence="PR marked errored without running test gates",
+            repo=repo,
+        )
         return Outcome("errored", "gh pr checkout failed")
 
     files = _pr_changed_files(pr.number, repo)
     if files is None:
-        print(f"  WARNING: could not list PR #{pr.number} changed files "
-              f"(gh pr diff --name-only failed); running Python gate as "
-              f"the safe default (#1400).", file=sys.stderr)
-    touches_py = True if files is None else _touches_python(files)
-    js_dirs = [] if files is None else _js_manifest_dirs(files)
+        msg = (
+            f"could not list PR #{pr.number} changed files "
+            f"(gh pr diff --name-only failed); refusing to guess ecosystems"
+        )
+        print(f"  ERROR: {msg}", file=sys.stderr)
+        alert_operator(
+            what=f"list changed files for {repo}#{pr.number}",
+            where="tools/dependabot_review.py, _process_pr_inside_worktree",
+            cause=msg,
+            consequence="PR marked errored so neither Python nor npm gate can be silently skipped",
+            repo=repo,
+        )
+        return Outcome("errored", "gh pr diff --name-only failed; changed files unknown")
+    touches_py = _touches_python(files)
+    js_dirs = _js_manifest_dirs(files)
 
     gate_descs: list[str] = []
     exit_code = 0
@@ -2038,18 +2411,39 @@ def _process_pr_inside_worktree(
     # PR's branch has any pre-existing lockfile issue (e.g. honeypot's
     # docker PRs #52/#53/#55 carried the pre-cleanup jiter manifest).
     if touches_py and not guard_missing:
-        evict_poetry_venv(worktree)
+        if evict_poetry_venv(worktree) is False:
+            return Outcome("errored", "poetry venv eviction failed")
 
         if not install_deps(worktree):
-            print("  ERROR: poetry install failed")
+            msg = f"poetry install failed for {repo}#{pr.number}"
+            print(f"  ERROR: {msg}")
+            print(f"  ERROR: {msg}", file=sys.stderr)
+            alert_operator(
+                what=f"install dependencies for {repo}#{pr.number}",
+                where="tools/dependabot_review.py, _process_pr_inside_worktree",
+                cause=msg,
+                consequence="PR deferred without running pytest",
+                repo=repo,
+            )
             # Issue #1091: post as a formal review-comment so the failure
             # path also accrues to the user's Code Review profile stat.
-            review_comment_on_pr(
+            posted = review_comment_on_pr(
                 pr.number, repo,
                 f"{REVIEW_BODY_PREFIX} -- "
                 "`poetry install` failed. See the PR's Actions output for the "
                 "captured stderr; re-run locally via `gh pr checkout` if needed.",
             )
+            if posted is False:
+                err_msg = f"failed to post install-failure review comment on {repo}#{pr.number}"
+                print(f"  ERROR: {err_msg}", file=sys.stderr)
+                alert_operator(
+                    what=f"post install-failure review on {repo}#{pr.number}",
+                    where="tools/dependabot_review.py, _process_pr_inside_worktree",
+                    cause=err_msg,
+                    consequence="PR marked errored because install-failure review did not post",
+                    repo=repo,
+                )
+                return Outcome("errored", "poetry install failed and review comment could not be posted")
             return Outcome("deferred", "poetry install failed")
 
         exit_code, gate_output = run_tests_detailed(worktree)
@@ -2086,6 +2480,8 @@ def _process_pr_inside_worktree(
         js_ok, js_desc = run_js_gate(worktree, js_dirs, js_sink)
         gate_descs.append(js_desc)
         if not js_ok:
+            if js_desc.startswith("ERROR: node_modules cleanup failed"):
+                return Outcome("errored", js_desc)
             exit_code = 1
             defer_reason = js_desc
             gate_output = "\n".join(js_sink)
@@ -2137,13 +2533,24 @@ def _process_pr_inside_worktree(
         # PullRequestReview event attributed to the invoking user)
         # rather than an issue comment. Even on the deferral path the
         # user has audited the PR; the credit should reflect that.
-        review_comment_on_pr(
+        posted = review_comment_on_pr(
             pr.number, repo,
             f"{REVIEW_BODY_PREFIX} -- {defer_reason}. "
             f"Not approving, not merging. "
             f"Re-run locally via `gh pr checkout` if needed; the PR's Actions "
             f"output is the forensic record.",
         )
+        if posted is False:
+            err_msg = f"failed to post deferral review comment on {repo}#{pr.number}"
+            print(f"  ERROR: {err_msg}", file=sys.stderr)
+            alert_operator(
+                what=f"post deferral review on {repo}#{pr.number}",
+                where="tools/dependabot_review.py, _process_pr_inside_worktree",
+                cause=err_msg,
+                consequence="PR marked errored because deferral review comment failed",
+                repo=repo,
+            )
+            return Outcome("errored", f"{defer_reason} (deferral review comment failed)")
         # Issue #994: prefer staleness diagnosis over recreate.
         # If the branch is behind main, the failure may be an artifact of a
         # missing fix on main; rebase first before considering the upgrade
@@ -2152,26 +2559,49 @@ def _process_pr_inside_worktree(
             print("  PR branch is stale (base behind main) -- "
                   "requesting @dependabot rebase")
             if rebase_explanation:
-                request_dependabot_rebase(pr.number, repo,
-                                          explanation=rebase_explanation)
+                rebase_ok = request_dependabot_rebase(
+                    pr.number, repo, explanation=rebase_explanation,
+                )
             else:
-                request_dependabot_rebase(pr.number, repo)
+                rebase_ok = request_dependabot_rebase(pr.number, repo)
+            if rebase_ok is False:
+                return Outcome("errored", f"{defer_reason} (@dependabot rebase comment failed)")
         elif package_count > 1 and not guard_missing:
             print(f"  Multi-package PR ({package_count} packages) -- "
                   f"requesting dependabot recreate")
-            request_dependabot_recreate(pr.number, repo)
+            recreate_ok = request_dependabot_recreate(pr.number, repo)
+            if recreate_ok is False:
+                return Outcome("errored", f"{defer_reason} (@dependabot recreate comment failed)")
         return Outcome("deferred", defer_reason)
 
     # ---- Green path ----
     if not inject_no_issue(pr, repo):
-        print("  ERROR: inject No-Issue failed")
+        msg = f"inject No-Issue failed for {repo}#{pr.number}"
+        print(f"  ERROR: {msg}")
+        print(f"  ERROR: {msg}", file=sys.stderr)
+        alert_operator(
+            what=f"inject No-Issue tag on {repo}#{pr.number}",
+            where="tools/dependabot_review.py, _process_pr_inside_worktree",
+            cause=msg,
+            consequence="PR marked errored without approval or merge",
+            repo=repo,
+        )
         return Outcome("errored", "inject No-Issue failed")
 
     # Small wait for pr-sentinel to re-evaluate the edited body
     time.sleep(5)
 
     if not approve_pr(pr.number, repo, "; ".join(gate_descs)):
-        print("  ERROR: approve failed")
+        msg = f"approve failed for {repo}#{pr.number}"
+        print(f"  ERROR: {msg}")
+        print(f"  ERROR: {msg}", file=sys.stderr)
+        alert_operator(
+            what=f"approve PR {repo}#{pr.number}",
+            where="tools/dependabot_review.py, _process_pr_inside_worktree",
+            cause=msg,
+            consequence="PR marked errored without merge",
+            repo=repo,
+        )
         return Outcome("errored", "approve failed")
 
     if not wait_for_mergeable(pr.number, repo):
@@ -2189,6 +2619,21 @@ def _process_pr_inside_worktree(
             "--jq", ".mergeable_state",
         ])
         final_state = (final_state_result.stdout or "").strip().strip('"')
+        if final_state_result.returncode != 0 or not final_state:
+            detail = (final_state_result.stderr or final_state_result.stdout or "").strip()[:300]
+            msg = (
+                f"failed to query final mergeable_state for {repo}#{pr.number} "
+                f"(exit {final_state_result.returncode}): {detail}"
+            )
+            print(f"  ERROR: {msg}", file=sys.stderr)
+            alert_operator(
+                what=f"query final mergeable_state for {repo}#{pr.number}",
+                where="tools/dependabot_review.py, _process_pr_inside_worktree",
+                cause=msg,
+                consequence="PR marked errored instead of guessing in-flight state",
+                repo=repo,
+            )
+            return Outcome("errored", "failed to query mergeable_state after wait timeout")
         if final_state in ("dirty", "behind"):
             # #1975: 'behind' joins 'dirty' here. Both need the branch
             # rebased before they can merge, and neither improves with
@@ -2218,7 +2663,16 @@ def _process_pr_inside_worktree(
                                    f"'{final_state}' after the wait (#1399)")
 
     if not squash_merge(pr.number, repo):
-        print("  ERROR: merge failed")
+        msg = f"squash merge failed for {repo}#{pr.number}"
+        print(f"  ERROR: {msg}")
+        print(f"  ERROR: {msg}", file=sys.stderr)
+        alert_operator(
+            what=f"squash merge PR {repo}#{pr.number}",
+            where="tools/dependabot_review.py, _process_pr_inside_worktree",
+            cause=msg,
+            consequence="PR did not merge and is recorded errored",
+            repo=repo,
+        )
         return Outcome("errored", "squash merge failed")
 
     return Outcome("merged", "; ".join(gate_descs))
@@ -2252,19 +2706,32 @@ def process_pr(pr: PRInfo, repo: str, target_repo: Path) -> Outcome:
         # enter the cleanup try/finally below with a None worktree.
         return Outcome("errored", "could not create the audit worktree")
 
+    cleanup_ok: bool | None = True
     try:
-        return _process_pr_inside_worktree(pr, repo, worktree)
+        outcome = _process_pr_inside_worktree(pr, repo, worktree)
     finally:
         cleanup_ok = cleanup_worktree(target_repo, worktree, branch)
-        if not cleanup_ok:
+        if cleanup_ok is False:
             # cleanup_worktree already printed the diagnostic. Add a
-            # one-line WARNING for the operator who's scanning the
-            # summary -- this is a leaked worktree they need to address.
-            print(
-                f"  WARNING: leftover state for PR #{pr.number} at {worktree}. "
-                f"Manual cleanup required before next run.",
-                file=sys.stderr,
+            # loud ERROR + WARNING line and alert the operator (#4038).
+            msg = (
+                f"WARNING: leftover state for PR #{pr.number} at {worktree}. "
+                f"Manual cleanup required before next run."
             )
+            print(f"  ERROR: {msg}", file=sys.stderr)
+            alert_operator(
+                what=f"clean up audit worktree for {repo}#{pr.number}",
+                where="tools/dependabot_review.py, process_pr",
+                cause=msg,
+                consequence="worktree/branch cleanup failed; PR marked errored",
+                repo=repo,
+            )
+    if cleanup_ok is False:
+        return Outcome(
+            "errored",
+            f"worktree cleanup failed for {worktree} (prior outcome: {outcome})",
+        )
+    return outcome
 
 
 # ---------------------------------------------------------------------------
@@ -2366,7 +2833,15 @@ def list_fleet_repos(user: str = GITHUB_USER) -> list[str]:
         "--json", "name,nameWithOwner,isArchived,isFork,visibility",
     ])
     if result.returncode != 0:
-        sys.exit(f"Failed to list fleet repos: {result.stderr}")
+        msg = f"ERROR: Failed to list fleet repos: {(result.stderr or '').strip()[:300]}"
+        print(msg, file=sys.stderr)
+        alert_operator(
+            what=f"list fleet repositories for {user}",
+            where="tools/dependabot_review.py, list_fleet_repos",
+            cause=msg,
+            consequence="fleet enumeration aborted with exit 1",
+        )
+        sys.exit(msg)
     repos = json.loads(result.stdout or "[]")
     for r in repos:
         visibility = str(r.get("visibility") or "").strip().upper()
@@ -2386,7 +2861,15 @@ def list_fleet_repos(user: str = GITHUB_USER) -> list[str]:
         "--json", "repository",
     ])
     if search.returncode != 0:
-        sys.exit(f"Failed to search open dependabot PRs: {search.stderr}")
+        msg = f"ERROR: Failed to search open dependabot PRs: {(search.stderr or '').strip()[:300]}"
+        print(msg, file=sys.stderr)
+        alert_operator(
+            what=f"search open dependabot PRs for {user}",
+            where="tools/dependabot_review.py, list_fleet_repos",
+            cause=msg,
+            consequence="fleet enumeration aborted with exit 1",
+        )
+        sys.exit(msg)
     rows = json.loads(search.stdout or "[]")
     with_open_prs = {row["repository"]["nameWithOwner"] for row in rows}
 
@@ -2522,10 +3005,17 @@ def process_repo(
     if target_repo is None:
         repo_name = repo.split("/")[-1]
         searched = ", ".join(str(r / repo_name) for r in _search_roots(main_repo, roots=roots))
-        print(
-            f"  SKIP: no local clone for {repo} (looked at {searched}). "
-            f"Clone the repo locally and re-run.",
-            file=sys.stderr,
+        msg = (
+            f"SKIP: no local clone for {repo} (looked at {searched}). "
+            f"Clone the repo locally and re-run."
+        )
+        print(f"  ERROR: {msg}", file=sys.stderr)
+        alert_operator(
+            what=f"locate local clone for {repo}",
+            where="tools/dependabot_review.py, process_repo",
+            cause=msg,
+            consequence="repo recorded errored (#missing-clone); sweep continues",
+            repo=repo,
         )
         sub["errored"].append(f"{repo}#missing-clone")
         return sub
@@ -2539,6 +3029,10 @@ def process_repo(
     except GitAccessRefusedError as exc:
         print(f"  ERROR: {exc}", file=sys.stderr)
         sub["errored"].append(f"{repo}#git-access-refused")
+        return sub
+    except OrphanCanaryError as exc:
+        print(f"  ERROR: {exc}", file=sys.stderr)
+        sub["errored"].append(f"{repo}#orphan-canary-failed")
         return sub
     if orphans:
         print(
@@ -2568,6 +3062,13 @@ def process_repo(
         # fleet sweep. Record it as errored and move on; other repos'
         # results still aggregate into the summary.
         print(f"  ERROR: {e}", file=sys.stderr)
+        alert_operator(
+            what=f"list open dependabot PRs for {repo}",
+            where="tools/dependabot_review.py, process_repo",
+            cause=str(e),
+            consequence="repo recorded errored (#pr-list-failed); sweep continues",
+            repo=repo,
+        )
         sub["errored"].append(f"{repo}#pr-list-failed")
         return sub
     if not prs:
@@ -2712,27 +3213,52 @@ def is_linked_worktree(repo: Path) -> bool:
     Detection is the canonical one: compare the per-worktree git dir
     (`--absolute-git-dir`) to the shared common dir (`--git-common-dir`). In a
     linked worktree the former is `…/.git/worktrees/<name>` and the latter is
-    `…/.git`; in the main working tree they resolve to the same path. A
-    `worktrees/` component in the git dir is a corroborating fallback.
+    `…/.git`; in the main working tree they resolve to the same path.
 
-    Returns False (does NOT false-positive) when `repo` is not a git repo or
-    git is too old to answer -- the separate `.git`-exists check owns that case.
+    Returns False when `repo` has no `.git` entry (the separate `.git`-exists
+    check owns plain non-git directories). Raises RuntimeError / OSError and
+    alerts when git cannot be executed, `git rev-parse` fails inside a git
+    repo, or path resolution fails (#4038).
     """
-    def _git_out(*args: str) -> tuple[int, str]:
+    if not (repo / ".git").exists():
+        return False
+
+    def _git_out(*args: str) -> tuple[int, str, str]:
         try:
             r = subprocess.run(
                 ["git", "-C", str(repo), *args],
                 capture_output=True, text=True, encoding="utf-8",
                 errors="replace", check=False,
             )
-        except OSError:
-            return 1, ""
-        return r.returncode, (r.stdout or "").strip()
+        except OSError as exc:
+            msg = f"worktree guard could not execute git in {repo}: {exc}"
+            print(f"ERROR: {msg}", file=sys.stderr)
+            alert_operator(
+                what=f"run worktree guard on {repo}",
+                where="tools/dependabot_review.py, is_linked_worktree",
+                cause=msg,
+                consequence="raising RuntimeError; refusing to bypass worktree guard",
+                repo=str(repo),
+            )
+            raise RuntimeError(msg) from exc
+        return r.returncode, (r.stdout or "").strip(), (r.stderr or "").strip()
 
-    rc_gd, git_dir = _git_out("rev-parse", "--absolute-git-dir")
-    rc_cd, common_dir = _git_out("rev-parse", "--git-common-dir")
+    rc_gd, git_dir, err_gd = _git_out("rev-parse", "--absolute-git-dir")
+    rc_cd, common_dir, err_cd = _git_out("rev-parse", "--git-common-dir")
     if rc_gd != 0 or rc_cd != 0 or not git_dir or not common_dir:
-        return False
+        msg = (
+            f"worktree guard `git rev-parse` failed in {repo} "
+            f"(git-dir rc={rc_gd} {err_gd!r}, common-dir rc={rc_cd} {err_cd!r})"
+        )
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert_operator(
+            what=f"verify git worktree layout for {repo}",
+            where="tools/dependabot_review.py, is_linked_worktree",
+            cause=msg,
+            consequence="raising RuntimeError; refusing to bypass worktree guard",
+            repo=str(repo),
+        )
+        raise RuntimeError(msg)
 
     git_dir_p = Path(git_dir)
     common_p = Path(common_dir)
@@ -2742,8 +3268,17 @@ def is_linked_worktree(repo: Path) -> bool:
     try:
         if git_dir_p.resolve() != common_p.resolve():
             return True
-    except OSError:
-        pass
+    except OSError as exc:
+        msg = f"worktree guard path resolution failed for {repo}: {exc}"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert_operator(
+            what=f"resolve git dir paths for {repo}",
+            where="tools/dependabot_review.py, is_linked_worktree",
+            cause=msg,
+            consequence="raising OSError; refusing to fall back to parts heuristic",
+            repo=str(repo),
+        )
+        raise
     return "worktrees" in git_dir_p.parts
 
 
@@ -3038,7 +3573,7 @@ def main() -> None:
                         _extend_results(results,
                                         getattr(exc, "dependabot_partial", None))
                         raise
-                    except BaseException as e:
+                    except BaseException as e:  # noqa: BLE001
                         # #1370: catch BaseException, not just Exception. A
                         # worker that raised SystemExit (e.g. a stray sys.exit
                         # deep in a helper) previously escaped an
@@ -3046,10 +3581,20 @@ def main() -> None:
                         # as_completed loop, and dropped every worker that
                         # hadn't been iterated yet -- truncating the summary
                         # even though those workers had completed. Recording
-                        # the failing repo and continuing keeps the summary
-                        # truthful regardless of the exception class.
-                        print(f"\n  [ERROR] worker for {repo} raised: "
-                              f"{type(e).__name__}: {e}")
+                        # the failing repo, alerting, and exiting non-zero
+                        # after the summary keeps both truthfulness and loud
+                        # failure (#1370, #4038).
+                        tb = traceback.format_exc()
+                        cause = f"{type(e).__name__}: {e}"
+                        print(f"\n  ERROR: worker for {repo} raised: {cause}\n{tb}",
+                              file=sys.stderr)
+                        alert_operator(
+                            what=f"dependabot worker for {repo}",
+                            where="tools/dependabot_review.py, main",
+                            cause=cause,
+                            consequence=f"{repo} recorded errored; run will exit non-zero after summary",
+                            repo=repo,
+                        )
                         # #4737: the PRs it finished before it raised.
                         _extend_results(results,
                                         getattr(e, "dependabot_partial", None))
@@ -3147,6 +3692,22 @@ def main() -> None:
             # drain the opening line is thousands of lines up-scroll.
             if run_log_path:
                 print(f"Full run log: {run_log_path}")
+
+    # #4038: never exit 0 when any PR or repo errored.
+    if not args.dry_run and results["errored"]:
+        msg = (
+            f"dependabot review finished with {len(results['errored'])} "
+            f"errored item(s): {results['errored']}"
+        )
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert_operator(
+            what="dependabot review run",
+            where="tools/dependabot_review.py, main",
+            cause=msg,
+            consequence="exiting non-zero after printing full summary",
+            repo="fleet" if args.fleet else args.repo,
+        )
+        sys.exit(1)
 
 
 if __name__ == "__main__":

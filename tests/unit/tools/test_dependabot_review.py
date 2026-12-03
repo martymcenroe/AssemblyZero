@@ -1500,8 +1500,10 @@ class TestNpmTestScript:
         assert dependabot_review._npm_test_script(tmp_path) == "vitest run"
 
     def test_malformed_json_counts_as_none(self, tmp_path):
+        """#4038: malformed package.json raises loudly instead of reading as test-less."""
         (tmp_path / "package.json").write_text("{not json", encoding="utf-8")
-        assert dependabot_review._npm_test_script(tmp_path) is None
+        with pytest.raises(ValueError, match="package.json"):
+            dependabot_review._npm_test_script(tmp_path)
 
 
 def _git_in(repo: Path, *args: str) -> None:
