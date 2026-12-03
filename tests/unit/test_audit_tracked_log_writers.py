@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib.util
+import subprocess
 import sys
 from pathlib import Path
 
@@ -162,7 +163,7 @@ class TestAuditIntegration:
         (tmp_path / ".git").mkdir()
 
         # Mock tracked_paths to claim data/history.json is tracked
-        import unittest.mock as mock
+        from unittest import mock
         with mock.patch.object(audit, "tracked_paths",
                                return_value={"data/history.json"}):
             findings = audit.audit(tmp_path)
@@ -173,12 +174,12 @@ class TestAuditIntegration:
 
     def test_audit_absolute_path_not_bug(self, tmp_path):
         """Absolute path constants should never be bug-shape."""
+        subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
         src_dir = tmp_path / "assemblyzero"
         src_dir.mkdir()
         (src_dir / "mod.py").write_text(
             'LOG_PATH = Path("/abs/path/foo.jsonl")\n',
             encoding="utf-8",
         )
-        (tmp_path / ".git").mkdir()
         findings = audit.audit(tmp_path)
         assert all(not f.is_bug_shape for f in findings)

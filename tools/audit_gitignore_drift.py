@@ -61,8 +61,13 @@ import subprocess
 import sys
 from pathlib import Path
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from new_repo import GITIGNORE_TEMPLATE  # noqa: E402
+from new_repo import GITIGNORE_TEMPLATE
+
+from assemblyzero.core import alert
 
 PROJECTS_ROOT = Path(__file__).resolve().parents[2]  # #3536: derived from the checkout, never spelled
 
@@ -86,12 +91,20 @@ def patterns(text: str) -> list[str]:
     return out
 
 
-def git(args: list[str], cwd: Path) -> tuple[int, str]:
+def git(
+    args: list[str], cwd: Path, ok_codes: tuple[int, ...] = (0,),
+) -> tuple[int, str, str]:
     proc = subprocess.run(
         ["git", "--no-optional-locks", *args],
-        cwd=cwd, capture_output=True, text=True,
+        cwd=cwd, capture_output=True, text=True, check=False,
     )
-    return proc.returncode, proc.stdout.strip()
+    stderr = proc.stderr.strip()
+    if proc.returncode not in ok_codes:
+        print(
+            f"ERROR: git {' '.join(args)} in {cwd} exited {proc.returncode}: {stderr}",
+            file=sys.stderr,
+        )
+    return proc.returncode, proc.stdout.strip(), stderr
 
 
 def is_repo(path: Path) -> bool:
@@ -112,8 +125,10 @@ def is_repo(path: Path) -> bool:
 
 
 def is_dirty(path: Path) -> bool:
-    code, out = git(["status", "--porcelain"], path)
-    return code != 0 or bool(out)
+    code, out, err = git(["status", "--porcelain"], path)
+    if code != 0:
+        raise RuntimeError(f"git status failed in {path} (exit {code}): {err}")
+    return bool(out)
 
 
 def ignores_data_g(path: Path) -> bool:
@@ -123,8 +138,12 @@ def ignores_data_g(path: Path) -> bool:
     from a glob, an exclude file, or the machine's global config, and only git
     knows the answer for all three.
     """
-    code, _ = git(["check-ignore", "-q", "data-g/probe"], path)
-    return code == 0
+    code, _out, err = git(["check-ignore", "-q", "data-g/probe"], path, ok_codes=(0, 1))
+    if code == 0:
+        return True
+    if code == 1:
+        return False
+    raise RuntimeError(f"git check-ignore failed in {path} (exit {code}): {err}")
 
 
 def audit_repo(path: Path, wanted: list[str]) -> dict:
@@ -157,76 +176,90 @@ def backfill(path: Path, missing: list[str], today: str) -> None:
     gitignore.write_text(existing + "\n".join(block) + "\n", encoding="utf-8")
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--root", type=Path, default=PROJECTS_ROOT)
     ap.add_argument("--apply", action="store_true", help="append missing patterns (default: report only)")
     ap.add_argument("--include-dirty", action="store_true", help="do not skip repos with a dirty working tree")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     wanted = patterns(GITIGNORE_TEMPLATE)
     today = dt.date.today().isoformat()
 
     if not args.root.is_dir():
-        print(f"ERROR: {args.root} is not a directory", file=sys.stderr)
+        cause = f"{args.root} is not a directory"
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="gitignore drift audit failed: root missing",
+            where="tools/audit_gitignore_drift.py:main",
+            cause=cause,
+            consequence="audit aborted with exit 2",
+        )
         return 2
 
-    rows = []
-    for child in sorted(args.root.iterdir()):
-        if not child.is_dir() or child.name in SKIP_REPOS or not is_repo(child):
-            continue
-        try:
+    try:
+        rows = []
+        for child in sorted(args.root.iterdir()):
+            if not child.is_dir() or child.name in SKIP_REPOS or not is_repo(child):
+                continue
             rows.append(audit_repo(child, wanted))
-        except OSError as exc:
-            rows.append({"repo": child.name, "error": str(exc)[:80], "missing": [],
-                         "has_gitignore": False, "ignores_data_g": False, "dirty": True})
 
-    drifted = [r for r in rows if r["missing"] or not r["has_gitignore"]]
-    data_g_broken = [r for r in rows if r["ignores_data_g"]]
+        drifted = [r for r in rows if r["missing"] or not r["has_gitignore"]]
+        data_g_broken = [r for r in rows if r["ignores_data_g"]]
 
-    print(f"repos inspected: {len(rows)}   drifted: {len(drifted)}   clean: {len(rows) - len(drifted)}")
-    print()
-
-    if data_g_broken:
-        print("FINDING -- data-g/ is IGNORED in these repos. It is meant to be tracked;")
-        print("anything added there is silently never committed:")
-        for r in data_g_broken:
-            print(f"  {r['repo']}")
+        print(f"repos inspected: {len(rows)}   drifted: {len(drifted)}   clean: {len(rows) - len(drifted)}")
         print()
 
-    if not drifted:
-        print("No drift.")
-    else:
-        print("MISSING PATTERNS (template has them, repo does not):")
-        for r in sorted(drifted, key=lambda r: -len(r["missing"])):
-            if not r["has_gitignore"]:
-                print(f"  {r['repo']}: NO .gitignore AT ALL")
-                continue
-            flag = " [dirty]" if r["dirty"] else ""
-            print(f"  {r['repo']}{flag}: {len(r['missing'])} missing")
-            for p in r["missing"]:
-                print(f"      {p}")
+        if data_g_broken:
+            print("FINDING -- data-g/ is IGNORED in these repos. It is meant to be tracked;")
+            print("anything added there is silently never committed:")
+            for r in data_g_broken:
+                print(f"  {r['repo']}")
+            print()
 
-    if args.apply:
-        print()
-        applied = skipped = 0
-        for r in drifted:
-            path = args.root / r["repo"]
-            if r["dirty"] and not args.include_dirty:
-                print(f"  SKIP {r['repo']}: working tree dirty")
-                skipped += 1
-                continue
-            if not r["missing"]:
-                continue
-            backfill(path, r["missing"], today)
-            print(f"  APPLIED {r['repo']}: {len(r['missing'])} patterns appended")
-            applied += 1
-        print(f"\napplied: {applied}   skipped: {skipped}")
-        print("Nothing was committed. Each repo needs its own issue and PR.")
-    elif drifted:
-        print("\nRead-only. Re-run with --apply to append. Nothing was changed.")
+        if not drifted:
+            print("No drift.")
+        else:
+            print("MISSING PATTERNS (template has them, repo does not):")
+            for r in sorted(drifted, key=lambda r: -len(r["missing"])):
+                if not r["has_gitignore"]:
+                    print(f"  {r['repo']}: NO .gitignore AT ALL")
+                    continue
+                flag = " [dirty]" if r["dirty"] else ""
+                print(f"  {r['repo']}{flag}: {len(r['missing'])} missing")
+                for p in r["missing"]:
+                    print(f"      {p}")
 
-    return 0
+        if args.apply:
+            print()
+            applied = skipped = 0
+            for r in drifted:
+                path = args.root / r["repo"]
+                if r["dirty"] and not args.include_dirty:
+                    print(f"  SKIP {r['repo']}: working tree dirty")
+                    skipped += 1
+                    continue
+                if not r["missing"]:
+                    continue
+                backfill(path, r["missing"], today)
+                print(f"  APPLIED {r['repo']}: {len(r['missing'])} patterns appended")
+                applied += 1
+            print(f"\napplied: {applied}   skipped: {skipped}")
+            print("Nothing was committed. Each repo needs its own issue and PR.")
+        elif drifted:
+            print("\nRead-only. Re-run with --apply to append. Nothing was changed.")
+
+        return 0
+    except Exception as exc:  # noqa: BLE001
+        cause = f"{type(exc).__name__}: {exc}"
+        print(f"ERROR: gitignore drift audit failed: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="gitignore drift audit failed",
+            where="tools/audit_gitignore_drift.py:main",
+            cause=cause,
+            consequence="audit aborted with exit 1",
+        )
+        return 1
 
 
 if __name__ == "__main__":

@@ -45,6 +45,11 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from assemblyzero.core import alert
+
 SOURCE_DIRS = ("assemblyzero", "tools")
 TEST_DIRS = ("tests",)
 
@@ -152,9 +157,9 @@ def patched_names(path: Path) -> list[tuple[int, str, str]]:
     """(line, target_expression, attribute) for every patch in a test file."""
     found: list[tuple[int, str, str]] = []
     try:
-        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        return found
+        lines = path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
+    except OSError as exc:
+        raise OSError(f"cannot read test file {path}: {exc}") from exc
     for number, line in enumerate(lines, start=1):
         for match in _PATCH_STR.finditer(line):
             module, _, attribute = match.group(1).rpartition(".")
@@ -193,12 +198,16 @@ def scan_sources(source_dirs: tuple[str, ...] | None = None) -> dict[str, dict]:
     for directory in source_dirs:
         base = ROOT / directory
         if not base.is_dir():
-            continue
+            raise FileNotFoundError(
+                f"configured source directory does not exist: {base}"
+            )
         for path in base.rglob("*.py"):
             try:
-                tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
-            except (SyntaxError, OSError):
-                continue
+                tree = ast.parse(path.read_text(encoding="utf-8-sig", errors="replace"))
+            except (SyntaxError, OSError) as exc:
+                raise RuntimeError(
+                    f"cannot parse source module {path}: {type(exc).__name__}: {exc}"
+                ) from exc
             captured = captured_defaults(tree)
             if not captured:
                 continue
@@ -243,7 +252,9 @@ def audit(
     for directory in test_dirs:
         base = ROOT / directory
         if not base.is_dir():
-            continue
+            raise FileNotFoundError(
+                f"configured test directory does not exist: {base}"
+            )
         for path in base.rglob("*.py"):
             for line, target, attribute in patched_names(path):
                 for dotted, names in index.items():
@@ -273,48 +284,59 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    findings, suspects = audit()
+    try:
+        findings, suspects = audit()
 
-    if args.json:
-        print(json.dumps({"findings": findings, "suspects": suspects}, indent=2))
-        return 1 if findings else 0
+        if args.json:
+            print(json.dumps({"findings": findings, "suspects": suspects}, indent=2))
+            return 1 if findings else 0
 
-    if findings:
-        print(
-            f"{len(findings)} VACUOUS PATCH(ES): the target is captured as a "
-            f"function default and\na call site omits it, so the patch cannot "
-            f"take effect and the test asserts nothing.\n"
-        )
-        for finding in findings:
-            print(f"  {finding['test_file']}:{finding['line']}")
-            print(f"    patches : {finding['patch_target']}")
-            for frozen in finding["frozen_call_sites"]:
+        if findings:
+            print(
+                f"{len(findings)} VACUOUS PATCH(ES): the target is captured as a "
+                f"function default and\na call site omits it, so the patch cannot "
+                f"take effect and the test asserts nothing.\n"
+            )
+            for finding in findings:
+                print(f"  {finding['test_file']}:{finding['line']}")
+                print(f"    patches : {finding['patch_target']}")
+                for frozen in finding["frozen_call_sites"]:
+                    print(
+                        f"    frozen  : {frozen['function']}("
+                        f"{frozen['parameter']}=...) called without it at line(s) "
+                        f"{', '.join(str(n) for n in frozen['lines'])}"
+                    )
                 print(
-                    f"    frozen  : {frozen['function']}("
-                    f"{frozen['parameter']}=...) called without it at line(s) "
-                    f"{', '.join(str(n) for n in frozen['lines'])}"
+                    "    fix     : inject the collaborator explicitly, or patch at "
+                    "the call boundary\n"
                 )
-            print(
-                "    fix     : inject the collaborator explicitly, or patch at "
-                "the call boundary\n"
-            )
-    else:
-        print("No vacuous default-argument patches found.")
+        else:
+            print("No vacuous default-argument patches found.")
 
-    if args.suspects:
-        print(
-            f"\n{len(suspects)} live patch(es) whose target is ALSO captured as "
-            f"a default.\nThese work today because every call passes the "
-            f"argument explicitly."
+        if args.suspects:
+            print(
+                f"\n{len(suspects)} live patch(es) whose target is ALSO captured as "
+                f"a default.\nThese work today because every call passes the "
+                f"argument explicitly."
+            )
+            for suspect in suspects:
+                print(
+                    f"  {suspect['test_file']}:{suspect['line']} -> "
+                    f"{suspect['patch_target']} "
+                    f"(captured by {', '.join(suspect['captured_by'])})"
+                )
+
+        return 1 if findings else 0
+    except Exception as exc:  # noqa: BLE001
+        cause = f"{type(exc).__name__}: {exc}"
+        print(f"ERROR: default-arg patch audit failed: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="default-arg patch audit failed",
+            where="tools/audit_default_arg_patches.py:main",
+            cause=cause,
+            consequence="default-arg patch audit aborted with exit 1",
         )
-        for suspect in suspects:
-            print(
-                f"  {suspect['test_file']}:{suspect['line']} -> "
-                f"{suspect['patch_target']} "
-                f"(captured by {', '.join(suspect['captured_by'])})"
-            )
-
-    return 1 if findings else 0
+        return 1
 
 
 if __name__ == "__main__":

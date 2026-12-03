@@ -36,6 +36,12 @@ import re
 import sys
 from pathlib import Path
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from assemblyzero.core import alert
+
 PROJECTS_ROOT = Path(__file__).resolve().parents[2]  # #3536: derived from the checkout, never spelled
 
 # Fixed relative globs per repo. Deliberately NOT a recursive walk: the
@@ -86,8 +92,9 @@ def scan_file(path: Path, repo_name: str) -> list[dict]:
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError as e:
-        print(f"WARNING: cannot read {path}: {e}", file=sys.stderr)
-        return hits
+        msg = f"ERROR: cannot read {path}: {e}"
+        print(msg, file=sys.stderr)
+        raise OSError(msg) from e
 
     lines = text.splitlines()
     for lineno, line in enumerate(lines, start=1):
@@ -158,16 +165,34 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if not args.root.is_dir():
-        print(f"ERROR: root is not a directory: {args.root}", file=sys.stderr)
+        cause = f"root is not a directory: {args.root}"
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="banned-command sweep failed: root missing",
+            where="tools/banned_command_sweep.py:main",
+            cause=cause,
+            consequence="sweep aborted with exit 2",
+        )
         return 2
 
-    hits = sweep(args.root)
-    findings = [h for h in hits if h["class"] == "instructor"]
+    try:
+        hits = sweep(args.root)
+        findings = [h for h in hits if h["class"] == "instructor"]
 
-    if args.json:
-        print(json.dumps({"hits": hits, "finding_count": len(findings)}, indent=2))
-    else:
-        print(format_report(hits))
+        if args.json:
+            print(json.dumps({"hits": hits, "finding_count": len(findings)}, indent=2))
+        else:
+            print(format_report(hits))
+    except Exception as exc:  # noqa: BLE001
+        cause = f"{type(exc).__name__}: {exc}"
+        print(f"ERROR: banned-command sweep failed: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="banned-command sweep failed",
+            where="tools/banned_command_sweep.py:main",
+            cause=cause,
+            consequence="sweep aborted with exit 2",
+        )
+        return 2
 
     return 1 if findings else 0
 

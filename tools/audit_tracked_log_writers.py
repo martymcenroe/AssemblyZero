@@ -44,6 +44,12 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from assemblyzero.core import alert
+
 DEFAULT_OUTPUT = Path("audit_tracked_log_writers_results.tsv")
 
 # Captures things like:
@@ -119,10 +125,10 @@ class Finding:
         ])
 
 
-TSV_HEADER = "\t".join([
-    "source_file", "line_no", "constant_name", "target_path",
-    "is_relative", "is_tracked", "classification",
-])
+TSV_HEADER = (
+    "source_file\tline_no\tconstant_name\ttarget_path\t"
+    "is_relative\tis_tracked\tclassification"
+)
 
 
 def find_path_constants(source: Path) -> list[tuple[int, str, str]]:
@@ -130,8 +136,8 @@ def find_path_constants(source: Path) -> list[tuple[int, str, str]]:
     matched in the file. Filter to ones whose path matches LOG_PATH_HINTS."""
     try:
         text = source.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return []
+    except OSError as exc:
+        raise OSError(f"cannot read source file {source}: {exc}") from exc
     out: list[tuple[int, str, str]] = []
     for line_no, line in enumerate(text.splitlines(), start=1):
         m = PATH_CONSTANT_RE.match(line)
@@ -150,13 +156,11 @@ def is_path_relative(target_path: str) -> bool:
     p = target_path.lstrip()
     if not p:
         return False
-    if p.startswith("/") or p.startswith("\\"):
+    if p.startswith(("/", "\\")):
         return False
     if len(p) >= 2 and p[1] == ":":  # Windows drive
         return False
-    if p.startswith("~"):
-        return False
-    return True
+    return not p.startswith("~")
 
 
 def tracked_paths(root: Path) -> set[str]:
@@ -168,10 +172,15 @@ def tracked_paths(root: Path) -> set[str]:
             capture_output=True, text=True, encoding="utf-8",
             errors="replace", check=False, timeout=60,
         )
-    except (OSError, subprocess.SubprocessError):
-        return set()
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError(
+            f"git ls-files failed to run in {root}: {type(exc).__name__}: {exc}"
+        ) from exc
     if result.returncode != 0:
-        return set()
+        raise RuntimeError(
+            f"git ls-files exited {result.returncode} in {root}: "
+            f"{result.stderr.strip()}"
+        )
     return {line.replace("\\", "/").strip() for line in result.stdout.splitlines() if line.strip()}
 
 
@@ -221,31 +230,50 @@ def main(argv: list[str] | None = None) -> int:
 
     root = args.root.resolve()
     if not (root / ".git").exists():
-        sys.exit(f"Not a git repo: {root}")
+        cause = f"Not a git repo: {root}"
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="tracked-log-writers audit root is not a git repo",
+            where="tools/audit_tracked_log_writers.py:main",
+            cause=cause,
+            consequence="audit aborted with exit 1",
+        )
+        return 1
 
-    print(f"Auditing path constants under {root}...")
-    findings = audit(root)
-    print(f"Scanned {len(findings)} path-like constants.\n")
+    try:
+        print(f"Auditing path constants under {root}...")
+        findings = audit(root)
+        print(f"Scanned {len(findings)} path-like constants.\n")
 
-    args.output.write_text(
-        TSV_HEADER + "\n" + "\n".join(f.tsv_row() for f in findings) + "\n",
-        encoding="utf-8",
-    )
-    print(f"TSV written: {args.output.resolve()}")
+        args.output.write_text(
+            TSV_HEADER + "\n" + "\n".join(f.tsv_row() for f in findings) + "\n",
+            encoding="utf-8",
+        )
+        print(f"TSV written: {args.output.resolve()}")
 
-    bugs = [f for f in findings if f.is_bug_shape]
-    print("\n" + "=" * 60)
-    print("SUMMARY")
-    print("=" * 60)
-    print(f"  Total candidates: {len(findings)}")
-    print(f"  Bug shape (relative + tracked): {len(bugs)}")
-    if bugs:
-        print("\nWRITERS DIRTYING WORKTREES (relative path + tracked target):")
-        for b in bugs:
-            print(f"  {b.source_file}:{b.line_no}  {b.name} -> {b.target_path}")
-        return 2
-    print("\nNo bug-shape writers detected.")
-    return 0
+        bugs = [f for f in findings if f.is_bug_shape]
+        print("\n" + "=" * 60)
+        print("SUMMARY")
+        print("=" * 60)
+        print(f"  Total candidates: {len(findings)}")
+        print(f"  Bug shape (relative + tracked): {len(bugs)}")
+        if bugs:
+            print("\nWRITERS DIRTYING WORKTREES (relative path + tracked target):")
+            for b in bugs:
+                print(f"  {b.source_file}:{b.line_no}  {b.name} -> {b.target_path}")
+            return 2
+        print("\nNo bug-shape writers detected.")
+        return 0
+    except Exception as exc:  # noqa: BLE001
+        cause = f"{type(exc).__name__}: {exc}"
+        print(f"ERROR: tracked-log-writers audit failed: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="tracked-log-writers audit failed",
+            where="tools/audit_tracked_log_writers.py:main",
+            cause=cause,
+            consequence="audit aborted with exit 1",
+        )
+        return 1
 
 
 if __name__ == "__main__":
