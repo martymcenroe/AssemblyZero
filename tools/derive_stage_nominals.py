@@ -25,7 +25,14 @@ from __future__ import annotations
 
 import argparse
 import re
+import sys
 from pathlib import Path
+
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from assemblyzero.core import alert
 
 #: Summary rows look like: `spec      passed     699.0s  C:\\path\\to\\artifact`
 _ROW = re.compile(
@@ -72,8 +79,14 @@ def collect(runs_dir: Path) -> dict[str, list[float]]:
     for log in sorted(runs_dir.glob("run-*.log")):
         try:
             text = log.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
+        except OSError as exc:
+            alert.alert_operator(
+                what=f"read speedrun log {log}",
+                where="tools/derive_stage_nominals.py collect",
+                cause=f"OSError: {exc}",
+                consequence="stage nominal derivation halted rather than computing from a partial corpus",
+            )
+            raise RuntimeError(f"Failed to read run log {log}: {exc}") from exc
         for line in text.splitlines():
             match = _ROW.match(line.strip())
             if not match:
@@ -107,12 +120,27 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if not args.runs.is_dir():
-        print(f"not a directory: {args.runs}")
+        print(f"ERROR: not a directory: {args.runs}", file=sys.stderr)
+        alert.alert_operator(
+            what="open speedrun runs directory",
+            where="tools/derive_stage_nominals.py main",
+            cause=f"runs path is not a directory: {args.runs}",
+            consequence="stage nominals cannot be derived; exiting with code 2",
+        )
         return 2
 
     samples = collect(args.runs)
     if not samples:
-        print(f"no passed-stage rows found under {args.runs}")
+        print(
+            f"ERROR: no passed-stage rows found under {args.runs}",
+            file=sys.stderr,
+        )
+        alert.alert_operator(
+            what="derive stage nominals from run logs",
+            where="tools/derive_stage_nominals.py main",
+            cause=f"no passed-stage rows found under {args.runs}",
+            consequence="stage nominals cannot be derived; exiting with code 1",
+        )
         return 1
 
     print(f"{'stage':<9} {'n':>4} {'p50':>9} {'p75':>9} {'p90':>9} {'max':>9}")
@@ -145,5 +173,24 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+def _cli_entry(argv: list[str] | None = None) -> int:
+    """Entry-point wrapper that alerts the operator on unhandled exceptions."""
+    try:
+        return main(argv)
+    except Exception as exc:  # noqa: BLE001
+        print(
+            f"ERROR: Unhandled exception in derive_stage_nominals: "
+            f"{type(exc).__name__}: {exc}",
+            file=sys.stderr,
+        )
+        alert.alert_operator(
+            what="derive stage nominals CLI",
+            where="tools/derive_stage_nominals.py _cli_entry",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence="stage nominal derivation aborted with exit code 1",
+        )
+        return 1
+
+
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(_cli_entry())

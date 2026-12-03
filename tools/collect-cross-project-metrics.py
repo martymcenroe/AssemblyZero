@@ -10,7 +10,7 @@ import argparse
 import logging
 import os
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 # Project root on sys.path
@@ -18,6 +18,7 @@ _project_root = Path(__file__).resolve().parent.parent
 if str(_project_root) not in sys.path:
     sys.path.insert(0, str(_project_root))
 
+from assemblyzero.core import alert
 from assemblyzero.metrics.aggregator import aggregate_metrics
 from assemblyzero.metrics.cache import (
     load_cached_metrics,
@@ -104,17 +105,30 @@ def main(argv: list[str] | None = None) -> int:
     try:
         config = load_config(args.config)
     except ConfigError as exc:
-        logger.error("Configuration error: %s", exc)
+        logger.error("ERROR: Configuration error: %s", exc)
+        alert.alert_operator(
+            what="load cross-project metrics configuration",
+            where="tools/collect-cross-project-metrics.py main",
+            cause=f"ConfigError: {exc}",
+            consequence="metrics collection aborted with exit code 2",
+        )
         return 2
 
     # Resolve GitHub token
     token_env = config["github_token_env"]
     github_token = os.environ.get(token_env, "")
     if not github_token:
-        logger.warning(
-            "No token found in env var '%s'. Only public repos will be accessible.",
+        logger.error(
+            "ERROR: No token found in env var '%s'; aborting metrics collection.",
             token_env,
         )
+        alert.alert_operator(
+            what="resolve GitHub token for metrics collection",
+            where="tools/collect-cross-project-metrics.py main",
+            cause=f"environment variable '{token_env}' is unset or empty",
+            consequence="metrics collection aborted with exit code 2 before querying repositories",
+        )
+        return 2
 
     # Collect per-repo metrics
     collected: list[RepoMetrics] = []
@@ -143,24 +157,59 @@ def main(argv: list[str] | None = None) -> int:
                     repo_name, metrics, config["cache_ttl_minutes"]
                 )
         except CollectionError as exc:
-            logger.warning("Failed to collect %s: %s", repo_name, exc)
+            logger.error("ERROR: Failed to collect %s: %s", repo_name, exc)
+            alert.alert_operator(
+                what=f"collect metrics for {repo_name}",
+                where="tools/collect-cross-project-metrics.py main",
+                cause=f"CollectionError: {exc}",
+                consequence="partial metrics snapshot will not be written",
+                repo=repo_name,
+            )
             failed_repos.append(repo_name)
 
     # Check for complete failure
     if not collected:
         logger.error(
-            "Complete failure: could not collect metrics from any of %d repos",
+            "ERROR: Complete failure: could not collect metrics from any of %d repos",
             len(config["repos"]),
+        )
+        alert.alert_operator(
+            what="collect cross-project metrics",
+            where="tools/collect-cross-project-metrics.py main",
+            cause=(
+                f"all {len(config['repos'])} repositories failed collection: "
+                f"{', '.join(failed_repos)}"
+            ),
+            consequence="no metrics snapshot written; exiting with code 2",
         )
         return 2
 
+    # Refuse to publish partial output when any repo failed
+    if failed_repos:
+        logger.error(
+            "ERROR: Partial failure: %d of %d repos failed (%s); "
+            "refusing to write partial metrics output",
+            len(failed_repos),
+            len(config["repos"]),
+            ", ".join(failed_repos),
+        )
+        alert.alert_operator(
+            what="publish cross-project metrics snapshot",
+            where="tools/collect-cross-project-metrics.py main",
+            cause=(
+                f"partial collection failure for {len(failed_repos)} of "
+                f"{len(config['repos'])} repos: {', '.join(failed_repos)}"
+            ),
+            consequence="no partial snapshot or markdown report written; exiting with code 1",
+        )
+        return 1
+
     # Aggregate
-    now = datetime.now(tz=timezone.utc)
+    now = datetime.now(tz=UTC)
     period_start = (now - timedelta(days=args.period_days)).isoformat()
     period_end = now.isoformat()
 
     aggregated = aggregate_metrics(collected, period_start, period_end)
-    # Adjust repos_tracked to include failed repos
     aggregated["repos_tracked"] = len(config["repos"])
 
     # Output
@@ -185,10 +234,27 @@ def main(argv: list[str] | None = None) -> int:
         len(failed_repos),
     )
 
-    if failed_repos:
-        return 1
     return 0
 
 
+def _cli_entry(argv: list[str] | None = None) -> int:
+    """Entry-point wrapper that alerts the operator on unhandled exceptions."""
+    try:
+        return main(argv)
+    except Exception as exc:  # noqa: BLE001
+        print(
+            f"ERROR: Unhandled exception in collect-cross-project-metrics: "
+            f"{type(exc).__name__}: {exc}",
+            file=sys.stderr,
+        )
+        alert.alert_operator(
+            what="run cross-project metrics collection CLI",
+            where="tools/collect-cross-project-metrics.py _cli_entry",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence="metrics collection aborted with exit code 1",
+        )
+        return 1
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(_cli_entry())

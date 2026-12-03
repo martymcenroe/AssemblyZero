@@ -1893,12 +1893,12 @@ A file is marked read only after every line of it has been read. Each finding is
 | `tools/batch_deploy_hooks.py:354` | errors occurred | fixed (#4024): logs ERROR to stderr, alerts operator, and exits 1 | compliant | done (#4024) |
 | `tools/check_requirements_form.py:91` | issue/file cannot be read | fixed (#4028): logs ERROR to stderr, alerts operator, and exits 2 | compliant | done (#4028) |
 | `tools/check_requirements_form.py:102` | other exceptions (gh failure, OSError, decode error) | fixed (#4028): entry-point handler logs ERROR to stderr, alerts operator, and exits 1 | compliant | done (#4028) |
-| `tools/collect-cross-project-metrics.py:106` | config cannot load | logger.error, return 2 | alerts | call alert_operator |
-| `tools/collect-cross-project-metrics.py:113` | token env var empty | WARNING, continues; private repos then fail | loud, stops, alerts | ERROR and stop |
-| `tools/collect-cross-project-metrics.py:145` | a repo's metrics collection fails | WARNING, continues, partial snapshot written | loud, stops, alerts | ERROR, write no partial output, alert |
-| `tools/collect-cross-project-metrics.py:151` | every repo failed | ERROR, return 2 | alerts | call alert_operator |
-| `tools/collect-cross-project-metrics.py:189` | some repos failed | exit 1 after partial snapshot and markdown already written | stops, alerts | write nothing on partial failure and alert |
-| `tools/collect-cross-project-metrics.py:194` | unhandled exceptions (write_snapshot, cache) | traceback, no alert | alerts | wrap main with an alert_operator handler |
+| `tools/collect-cross-project-metrics.py:106` | config cannot load | fixed (#4033): logs ERROR, alerts operator, and returns 2 | compliant | done (#4033) |
+| `tools/collect-cross-project-metrics.py:113` | token env var empty | fixed (#4033): logs ERROR, alerts operator, and stops without partial run | compliant | done (#4033) |
+| `tools/collect-cross-project-metrics.py:145` | a repo's metrics collection fails | fixed (#4033): logs ERROR, alerts operator, writes no partial snapshot | compliant | done (#4033) |
+| `tools/collect-cross-project-metrics.py:151` | every repo failed | fixed (#4033): logs ERROR, alerts operator, and returns 2 | compliant | done (#4033) |
+| `tools/collect-cross-project-metrics.py:189` | some repos failed | fixed (#4033): writes no partial output, alerts operator, and exits 1 | compliant | done (#4033) |
+| `tools/collect-cross-project-metrics.py:194` | unhandled exceptions (write_snapshot, cache) | fixed (#4033): entry-point handler logs ERROR to stderr, alerts operator, and exits 1 | compliant | done (#4033) |
 | `tools/compare_profiles.py:94` | records file unreadable/missing | returns []; empty table written, exit 0 | loud, logged, stops, alerts | FIXED (#4035): raise with path and cause (`test_94_unreadable_or_missing_records_file_raises`) |
 | `tools/compare_profiles.py:102` | malformed JSONL line | skipped silently | loud, logged, stops, alerts | FIXED (#4035): raise with file:line (`test_102_malformed_jsonl_line_raises_with_file_and_line`) |
 | `tools/compare_profiles.py:103` | fail-open tag | withdrawn convention present | loud, logged, stops, alerts | FIXED (#4035): remove tag and fail loudly (`test_103_no_withdrawn_fail_open_comment_in_source`) |
@@ -2008,10 +2008,10 @@ A file is marked read only after every line of it has been read. Each finding is
 | `tools/generate_dependabot_yml.py:469` | per-repo HTTP failure | stdout ERROR, continues | loud, alerts | ERROR to stderr and alert_operator |
 | `tools/generate_dependabot_yml.py:485` | errors occurred | exit 2, no alert | alerts | call alert_operator |
 | `tools/generate_dependabot_yml.py:490` | non-RequestException errors (KeyError etc.) | abort mid-fleet, traceback, no alert | alerts | wrap main with an alert_operator handler |
-| `tools/harvest_reviewer_idioms.py:44` | corpus file missing | stderr note, returns ""; every idiom reported uncovered, exit 0 | loud, stops, alerts | raise |
-| `tools/harvest_reviewer_idioms.py:67` | lineage directory missing | non-ERROR stderr line, exit 2 | loud, alerts | ERROR line and alert_operator |
-| `tools/harvest_reviewer_idioms.py:72` | no readiness verdicts | non-ERROR stderr line, exit 2 | loud, alerts | ERROR line and alert_operator |
-| `tools/harvest_reviewer_idioms.py:81` | verdict file unreadable | skipped silently, still counted as scanned | loud, logged, stops, alerts | raise with path |
+| `tools/harvest_reviewer_idioms.py:44` | corpus file missing | fixed (#4060): logs ERROR, alerts operator, and raises FileNotFoundError | compliant | done (#4060) |
+| `tools/harvest_reviewer_idioms.py:67` | lineage directory missing | fixed (#4060): emits stderr ERROR, alerts operator, and exits 2 | compliant | done (#4060) |
+| `tools/harvest_reviewer_idioms.py:72` | no readiness verdicts | fixed (#4060): emits stderr ERROR, alerts operator, and exits 2 | compliant | done (#4060) |
+| `tools/harvest_reviewer_idioms.py:81` | verdict file unreadable | fixed (#4060): logs ERROR, alerts operator, and raises OSError naming path | compliant | done (#4060) |
 | `tools/heal_report.py:156` | ledger missing/unreadable or --repo wrong | treated as an empty ledger, exit 0 | loud, stops, alerts | FIXED (#4061): distinguishes missing --repo / missing or unreadable heals.jsonl (ERROR + alert_operator + non-zero exit) from an existing empty ledger; test_156_missing_repo_or_missing_ledger_alerts_and_exits_nonzero in tests/unit/test_helper_tools_loud_failure_4637.py |
 | `tools/hermes_add_ci_workflow.py:170` | file-on-main GET fails | HTTPError traceback | alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
 | `tools/hermes_add_ci_workflow.py:181` | open PR query fails | HTTPError traceback | alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
@@ -2050,8 +2050,8 @@ A file is marked read only after every line of it has been read. Each finding is
 | `tools/model_scorecard.py:155` | malformed audit line | skipped silently | loud, logged, stops | FIXED (#4081): raise with file and line (`test_155_malformed_audit_line_raises_with_file_and_line`) |
 | `tools/model_scorecard.py:238` | no data | stdout, exit 0 | stops, alerts | FIXED (#4081): exit non-zero and alert (`test_238_no_data_exits_1_and_alerts`) |
 | `tools/model_scorecard.py:309` | any exception | traceback, no alert; otherwise always exit 0 | stops, alerts | FIXED (#4081): return exit code and alert handler (`test_309_unhandled_exception_alerts_and_returns_1`) |
-| `tools/prompt_failure_report.py:15` | documented policy | exit 0 even when the telemetry file cannot be found | stops, alerts | exit non-zero when the file is missing |
-| `tools/prompt_failure_report.py:54` | telemetry file missing (e.g. wrong --repo) | stdout note, exit 0 | loud, stops, alerts | ERROR and exit non-zero |
+| `tools/prompt_failure_report.py:15` | documented policy | fixed (#4086): docstring and CLI now exit non-zero when telemetry file is missing | compliant | done (#4086) |
+| `tools/prompt_failure_report.py:54` | telemetry file missing (e.g. wrong --repo) | fixed (#4086): emits stderr ERROR, alerts operator, and exits 1 | compliant | done (#4086) |
 | `tools/prove_idle_timeout.py:131` | a proof half fails | FAIL lines on stdout, exit 1 | loud, alerts | ERROR to stderr and alert_operator |
 | `tools/prove_idle_timeout.py:135` | spawn or transport exception | traceback, no alert | alerts | wrap main with an alert_operator handler |
 | `tools/readonly_attribute_audit.py:81` | stat fails on a path | returns None, counted as unmarked | loud, logged, stops | raise or count as unverified |
@@ -2530,10 +2530,10 @@ A file is marked read only after every line of it has been read. Each finding is
 | `tools/backfill_issue_audit.py:643` | fetching the issue list fails | ERROR on stderr, then an empty list; main counts 0 errors and exits 0 | stops, alerts | FIXED (#4664): raise/exit 1 and alert (`test_643_fetch_issues_failure_alerts_and_exits_1`) |
 | `tools/backfill_issue_audit.py:809` | gh not authenticated | ERROR stderr, exit 1 | alerts | FIXED (#4664): call alert_operator (`test_809_gh_unauthenticated_alerts_and_exits_1`) |
 | `tools/check_requirements.py:99` | the requirements gate could not run | ERROR on stderr, exit 2 | alerts | FIXED (#3585, #4027): calls alert_operator before returning EXIT_ERROR; covered by tests/unit/test_precheck_loud_failure.py |
-| `tools/collect_cross_project_metrics.py:67` | config load fails | ERROR log, return 2 | alerts | call alert_operator |
-| `tools/collect_cross_project_metrics.py:124` | collecting one repo's metrics fails | WARNING (traceback only with --verbose); continues and writes partial aggregate output; exit 1 | loud, stops, alerts | log ERROR with the exception, alert, and write no partial output |
-| `tools/collect_cross_project_metrics.py:132` | every repo failed | ERROR, return 2 | alerts | call alert_operator |
-| `tools/collect_cross_project_metrics.py:148` | output write fails | ERROR, return 2 | alerts | call alert_operator |
+| `tools/collect_cross_project_metrics.py:67` | config load fails | fixed (#4034): logs ERROR, alerts operator, and returns 2 | compliant | done (#4034) |
+| `tools/collect_cross_project_metrics.py:124` | collecting one repo's metrics fails | fixed (#4034): logs ERROR with exception, alerts operator, writes no partial output | compliant | done (#4034) |
+| `tools/collect_cross_project_metrics.py:132` | every repo failed | fixed (#4034): logs ERROR, alerts operator, and returns 2 | compliant | done (#4034) |
+| `tools/collect_cross_project_metrics.py:148` | output write fails | fixed (#4034): logs ERROR, alerts operator, and returns 2 | compliant | done (#4034) |
 | `tools/dependabot_review.py:121` | the run log cannot be written | pass; the log silently stops recording | loud, logged, stops, alerts | log ERROR once to the terminal and alert |
 | `tools/dependabot_review.py:125` | the terminal cannot encode text | lossy terminal render; the UTF-8 log copy written first is faithful | compliant | none |
 | `tools/dependabot_review.py:160` | flushing the log file fails | pass | loud, logged, stops, alerts | log ERROR and alert |
@@ -2643,14 +2643,14 @@ A file is marked read only after every line of it has been read. Each finding is
 | `tools/land_dependabot_skip_1251.py:193` | the local file lacks the marker | stderr, exit 2 | loud, alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
 | `tools/land_dependabot_skip_1251.py:239` | 422 for any reason on branch creation | read as "already exists" | loud, logged, stops, alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
 | `tools/land_dependabot_skip_1251.py:304` | post-merge verification fails | stderr, exit 1 | loud, alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
-| `tools/mine_quality_patterns.py:164` | telemetry schema mismatch | uncaught in main; traceback, exit 1 | loud, alerts | catch in main, ERROR, alert, exit 1 |
+| `tools/mine_quality_patterns.py:164` | telemetry schema mismatch | fixed (#4079): caught in main, logs stderr ERROR, alerts operator, and exits 1 | compliant | done (#4079) |
 | `tools/mine_quality_patterns.py:201` | the detail field is not JSON | falls back to detail[:64] as the grouping key | compliant | none |
-| `tools/mine_quality_patterns.py:344` | the telemetry DB is missing | stderr, exit 1 | loud, alerts | ERROR prefix plus alert |
-| `tools/mine_quality_patterns.py:347` | the DB is corrupt | stderr, exit 1 | loud, alerts | ERROR prefix plus alert |
-| `tools/mine_verdict_patterns.py:54` | a verdict file is unreadable | None; silently skipped; exit 0 | loud, logged, stops, alerts | ERROR with path/cause and exit non-zero |
-| `tools/mine_verdict_patterns.py:64` | the verdict line is not found | defaults to "UNKNOWN", counted among failing verdicts | loud, logged, stops, alerts | raise a parse error naming the file |
-| `tools/mine_verdict_patterns.py:375` | the lineage dir is missing | stderr, exit 1 | loud, alerts | ERROR plus alert |
-| `tools/mine_verdict_patterns.py:381` | no verdicts | stderr, exit 1 | loud, alerts | ERROR plus alert |
+| `tools/mine_quality_patterns.py:344` | the telemetry DB is missing | fixed (#4079): emits stderr ERROR, alerts operator, and exits 1 | compliant | done (#4079) |
+| `tools/mine_quality_patterns.py:347` | the DB is corrupt | fixed (#4079): emits stderr ERROR, alerts operator, and exits 1 | compliant | done (#4079) |
+| `tools/mine_verdict_patterns.py:54` | a verdict file is unreadable | fixed (#4080): logs stderr ERROR with path/cause, alerts operator, and raises | compliant | done (#4080) |
+| `tools/mine_verdict_patterns.py:64` | the verdict line is not found | fixed (#4080): logs stderr ERROR, alerts operator, and raises ValueError naming file | compliant | done (#4080) |
+| `tools/mine_verdict_patterns.py:375` | the lineage dir is missing | fixed (#4080): emits stderr ERROR, alerts operator, and exits 1 | compliant | done (#4080) |
+| `tools/mine_verdict_patterns.py:381` | no verdicts | fixed (#4080): emits stderr ERROR, alerts operator, and exits 1 | compliant | done (#4080) |
 | `tools/modernize_dependencies.py:45` | poetry show fails | warning on stdout; [] makes the tool print "All dependencies are up to date!" and exit 0 | loud, logged, stops, alerts | FIXED (#4082, `test_ops_tools_loud_failure_4046.py`) |
 | `tools/modernize_dependencies.py:101` | the rollback reinstall fails | return code ignored; the venv may not match the restored lock | loud, logged, stops, alerts | FIXED (#4082, `test_ops_tools_loud_failure_4046.py`) |
 | `tools/modernize_dependencies.py:150` | git add fails | return code ignored | loud, logged, stops, alerts | FIXED (#4082, `test_ops_tools_loud_failure_4046.py`) |
@@ -2792,11 +2792,11 @@ A file is marked read only after every line of it has been read. Each finding is
 | `tools/consolidate_logs.py:160` | deleting a merged shard | skipped; the next run merges the shard again and duplicates history | loud, logged, stops, alerts | FIXED (#4036): logs ERROR, calls alert_operator, and raises _ShardDeleteError; test_160_shard_delete_failure_logs_alerts_and_raises in tests/unit/test_reporting_tools_loud_failure_4128.py |
 | `tools/consolidate_logs.py:174` | any consolidation failure | "Warning:" on stderr, exit 0 | loud, stops, alerts | FIXED (#4036): main() logs ERROR to stderr, calls alert_operator, and exits 1; test_174_main_failure_errors_alerts_and_exits_1 in tests/unit/test_reporting_tools_loud_failure_4128.py |
 | `tools/deploy_boostgauge_release_yml.py:306` | raise_for_status / RequestException at any API step (153-246), possibly after the branch exists without the file or PR | traceback, non-zero, no alert | alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
-| `tools/derive_stage_nominals.py:75` | reading a run log | skipped silently; the nominals come from a partial corpus | loud, logged, stops, alerts | Raise naming the log. |
+| `tools/derive_stage_nominals.py:75` | reading a run log | fixed (#4045): logs stderr ERROR, alerts operator, and raises naming the log | compliant | done (#4045) |
 | `tools/derive_stage_nominals.py:92` | empty sample list | returns 0.0, but every caller (lines 121, 133) skips empty lists before calling | compliant | none |
-| `tools/derive_stage_nominals.py:110` | runs dir missing | stdout, return 2 | loud, alerts | stderr ERROR plus alert_operator. |
-| `tools/derive_stage_nominals.py:115` | no data | stdout, return 1 | loud, alerts | stderr ERROR plus alert_operator. |
-| `tools/derive_stage_nominals.py:149` | unhandled exceptions | traceback, no alert | alerts | Entry-point handler that calls alert_operator. |
+| `tools/derive_stage_nominals.py:110` | runs dir missing | fixed (#4045): emits stderr ERROR, alerts operator, and returns 2 | compliant | done (#4045) |
+| `tools/derive_stage_nominals.py:115` | no data | fixed (#4045): emits stderr ERROR, alerts operator, and returns 1 | compliant | done (#4045) |
+| `tools/derive_stage_nominals.py:149` | unhandled exceptions | fixed (#4045): entry-point handler logs stderr ERROR, alerts operator, and exits 1 | compliant | done (#4045) |
 | `tools/enable_dependabot.py:60` | first import of _pat_session | retries with a path fix; the second import raises if it fails | compliant | none |
 | `tools/enable_dependabot.py:112` | GET repo fails | ok=False result printed on stdout; next repo; exit 2 at end | loud, alerts | FIXED (#4046, `test_ops_tools_loud_failure_4046.py`) |
 | `tools/enable_dependabot.py:120` | GET raises | converted into an action string, stdout, exit 2 | loud, alerts | FIXED (#4046, `test_ops_tools_loud_failure_4046.py`) |
@@ -2846,14 +2846,14 @@ A file is marked read only after every line of it has been read. Each finding is
 | `tools/land_windows_ci_job.py:264` | existing-PR lookup fails | silently prints nothing | loud, logged, alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
 | `tools/land_windows_ci_job.py:276` | unhandled raise_for_status | traceback, no alert | alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
 | `tools/lint_per_repo_claude_md.py:79` | first config import | retries with a path fix; the second import raises if it fails | compliant | none |
-| `tools/lint_per_repo_claude_md.py:200` | .unleashed.json unreadable | None ("no signal"), so marker 6 is skipped silently | loud, logged, stops, alerts | Raise or report an ERROR finding. |
-| `tools/lint_per_repo_claude_md.py:272` | git show origin/main:CLAUDE.md fails for any reason | None, reported as MISSING with git's stderr dropped | loud, logged, alerts | Separate "absent" from "git failed" and raise on the latter. |
-| `tools/lint_per_repo_claude_md.py:643` | root missing | stderr, return 1, no alert | alerts | Call alert_operator. |
-| `tools/lint_per_repo_claude_md.py:649` | allowlist missing | stderr, return 1, no alert | alerts | Call alert_operator. |
-| `tools/lint_per_repo_claude_md.py:670` | unhandled exceptions | traceback, no alert | alerts | Entry-point handler that calls alert_operator. |
-| `tools/prompt_revision_rank.py:56` | telemetry absent or unreadable (e.g. wrong --repo), if load_telemetry returns [] | reported as "no failures recorded", exit 0 | loud, logged, stops, alerts | Fail when the telemetry file does not exist, and keep exit 0 only for an existing empty file. |
+| `tools/lint_per_repo_claude_md.py:200` | .unleashed.json unreadable | fixed (#4075): logs stderr ERROR, alerts operator, and raises on unreadable/malformed config | compliant | done (#4075) |
+| `tools/lint_per_repo_claude_md.py:272` | git show origin/main:CLAUDE.md fails for any reason | fixed (#4075): separates absent file from git errors; logs ERROR, alerts, and raises RuntimeError on git errors | compliant | done (#4075) |
+| `tools/lint_per_repo_claude_md.py:643` | root missing | fixed (#4075): emits stderr ERROR, alerts operator, and returns 1 | compliant | done (#4075) |
+| `tools/lint_per_repo_claude_md.py:649` | allowlist missing | fixed (#4075): emits stderr ERROR, alerts operator, and returns 1 | compliant | done (#4075) |
+| `tools/lint_per_repo_claude_md.py:670` | unhandled exceptions | fixed (#4075): entry-point handler logs stderr ERROR, alerts operator, and exits 1 | compliant | done (#4075) |
+| `tools/prompt_revision_rank.py:56` | telemetry absent or unreadable (e.g. wrong --repo), if load_telemetry returns [] | fixed (#4087): fails with stderr ERROR, alerts operator, and exits 1 when telemetry file is absent; keeps exit 0 for existing empty file | compliant | done (#4087) |
 | `tools/prompt_revision_rank.py:65` | runs.csv missing | note on stdout; ranks by count and flags duration-unknown, the documented contract (docstring lines 12-14) | compliant | none |
-| `tools/prompt_revision_rank.py:80` | unhandled exceptions | traceback, no alert | alerts | Entry-point handler that calls alert_operator. |
+| `tools/prompt_revision_rank.py:80` | unhandled exceptions | fixed (#4087): entry-point handler logs stderr ERROR, alerts operator, and exits 1 | compliant | done (#4087) |
 | `tools/push_workflow_fixes.py:65` | checked command fails | stdout, exit 1 | loud, alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
 | `tools/push_workflow_fixes.py:124` | Fix 2 target string absent | WARNING on stdout, continues | loud, stops, alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
 | `tools/push_workflow_fixes.py:157` | any 422 on branch create | treated as success | loud, logged, alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |

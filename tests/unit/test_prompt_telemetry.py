@@ -16,7 +16,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 
-from assemblyzero.speedrun.prompt_telemetry import (  # noqa: E402
+from assemblyzero.speedrun.prompt_telemetry import (
     aggregate,
     cross_tab,
     fingerprint,
@@ -288,11 +288,16 @@ def test_report_tool_runs_and_exits_zero(tmp_path, capsys):
     assert "gemini:3.1-pro" in out
 
 
-def test_report_tool_on_a_repo_with_no_telemetry_is_not_an_error(tmp_path, capsys):
+def test_report_tool_on_a_repo_with_no_telemetry_fails_loudly(
+    tmp_path, capsys, operator_alerts
+):
     import prompt_failure_report
 
-    assert prompt_failure_report.main(["--repo", str(tmp_path)]) == 0
-    assert "No telemetry file" in capsys.readouterr().out
+    assert prompt_failure_report.main(["--repo", str(tmp_path)]) == 1
+    captured = capsys.readouterr()
+    assert "ERROR:" in captured.err
+    assert "No telemetry file" in captured.err
+    assert len(operator_alerts) == 1
 
 
 def test_report_tool_accepts_each_grouping(tmp_path):

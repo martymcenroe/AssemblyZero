@@ -71,7 +71,12 @@ import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
+
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from assemblyzero.core import alert
 
 # Import AssemblyZero config for projects-root resolution.
 try:
@@ -170,7 +175,7 @@ class Finding:
     marker: int
     severity: str  # 'ERROR' | 'WARNING'
     description: str
-    evidence: Optional[str] = None  # short excerpt from the file
+    evidence: str | None = None  # short excerpt from the file
 
 
 @dataclass
@@ -180,9 +185,9 @@ class RepoResult:
     status: str  # 'PASS' | 'DRIFT' | 'MISSING' | 'STUB' | 'SKIPPED'
     line_count: int = 0
     findings: list[Finding] = field(default_factory=list)
-    unleashed_assemblyzero: Optional[bool] = None  # from .unleashed.json
+    unleashed_assemblyzero: bool | None = None  # from .unleashed.json
     # #1343: when SKIPPED, names why (allowlisted | not-a-git-repo | worktree | wiki-sidecar)
-    skipped_reason: Optional[str] = None
+    skipped_reason: str | None = None
 
 
 # ────────────────────────────────────────────────────────────────────
@@ -190,15 +195,22 @@ class RepoResult:
 # ────────────────────────────────────────────────────────────────────
 
 
-def load_unleashed_assemblyzero(repo_root: Path) -> Optional[bool]:
+def load_unleashed_assemblyzero(repo_root: Path) -> bool | None:
     """Read `.unleashed.json:assemblyZero`. Returns None if file or key missing."""
     cfg = repo_root / ".unleashed.json"
     if not cfg.exists():
         return None
     try:
         data = json.loads(cfg.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
-        return None
+    except (json.JSONDecodeError, OSError) as exc:
+        alert.alert_operator(
+            what=f"read repository marker config {cfg}",
+            where="tools/lint_per_repo_claude_md.py load_unleashed_assemblyzero",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence="marker 6 drift check cannot be evaluated; linting aborted",
+            repo=repo_root.name,
+        )
+        raise RuntimeError(f"Failed to read {cfg}: {exc}") from exc
     val = data.get("assemblyZero")
     return val if isinstance(val, bool) else None
 
@@ -237,11 +249,19 @@ def _strip_identifiers_block(text: str) -> str:
     return text[:start] + text[end:]
 
 
+_ORIGIN_MAIN_ABSENT_MARKERS = (
+    "does not exist in 'origin/main'",
+    "exists on disk, but not in 'origin/main'",
+    "invalid object name 'origin/main'",
+    "unknown revision or path not in the working tree",
+)
+
+
 def read_claude_md_text(
     claude_md: Path,
     repo_root: Path,
     source: str,
-) -> Optional[str]:
+) -> str | None:
     """Read CLAUDE.md content from the configured source.
 
     Returns None if the source has no CLAUDE.md (caller interprets as MISSING).
@@ -250,8 +270,9 @@ def read_claude_md_text(
       - "working-tree": read from `claude_md` on disk
       - "origin-main": read via `git show origin/main:CLAUDE.md` so lint
         reflects the canonical branch's CLAUDE.md regardless of the
-        currently-checked-out local branch (#1302). Fails (returns None)
-        if `origin/main` does not exist or has no CLAUDE.md at its root.
+        currently-checked-out local branch (#1302). Returns None if
+        `origin/main` does not exist or has no CLAUDE.md at its root; raises
+        RuntimeError and alerts the operator on any other git failure.
 
     Note: `origin-main` does NOT fetch — it reads whatever the last
     `git fetch` saw. Run `git fetch --all` first if you want fresh data.
@@ -262,15 +283,44 @@ def read_claude_md_text(
         return claude_md.read_text(encoding="utf-8", errors="replace")
 
     if source == "origin-main":
-        result = subprocess.run(
-            ["git", "-C", str(repo_root), "show", "origin/main:CLAUDE.md"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
+        try:
+            result = subprocess.run(
+                ["git", "-C", str(repo_root), "show", "origin/main:CLAUDE.md"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            alert.alert_operator(
+                what=f"read origin/main:CLAUDE.md for {repo_root.name}",
+                where="tools/lint_per_repo_claude_md.py read_claude_md_text",
+                cause=f"{type(exc).__name__}: {exc}",
+                consequence="cannot verify canonical CLAUDE.md; linting aborted",
+                repo=repo_root.name,
+            )
+            raise RuntimeError(
+                f"git show origin/main:CLAUDE.md failed for {repo_root}: {exc}"
+            ) from exc
         if result.returncode != 0:
-            return None
+            stderr_text = (result.stderr or "").strip()
+            if any(marker in stderr_text for marker in _ORIGIN_MAIN_ABSENT_MARKERS):
+                return None
+            alert.alert_operator(
+                what=f"read origin/main:CLAUDE.md for {repo_root.name}",
+                where="tools/lint_per_repo_claude_md.py read_claude_md_text",
+                cause=(
+                    f"git show exited {result.returncode}: "
+                    f"{stderr_text or '(no stderr)'}"
+                ),
+                consequence="git failure not treated as MISSING; linting aborted",
+                repo=repo_root.name,
+            )
+            raise RuntimeError(
+                f"git show origin/main:CLAUDE.md failed for {repo_root} "
+                f"(rc={result.returncode}): {stderr_text or '(no stderr)'}"
+            )
         return result.stdout
 
     raise ValueError(f"Unknown source: {source!r}")
@@ -429,7 +479,7 @@ def detect_drift(
 # ────────────────────────────────────────────────────────────────────
 
 
-def load_allowlist(allowlist_path: Optional[Path]) -> set[str]:
+def load_allowlist(allowlist_path: Path | None) -> set[str]:
     """Load repo names to skip. Blank lines and # comments ignored."""
     if allowlist_path is None:
         return set()
@@ -593,7 +643,7 @@ def format_json(results: list[RepoResult]) -> str:
 # ────────────────────────────────────────────────────────────────────
 
 
-def main(argv: Optional[list[str]] = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Drift detector for per-repo CLAUDE.md files (ADR 0219).",
     )
@@ -641,12 +691,24 @@ def main(argv: Optional[list[str]] = None) -> int:
     projects_root = args.projects_root or Path(config.projects_root())
     if not projects_root.exists():
         print(f"ERROR: projects root not found: {projects_root}", file=sys.stderr)
+        alert.alert_operator(
+            what="open projects root for per-repo CLAUDE.md lint",
+            where="tools/lint_per_repo_claude_md.py main",
+            cause=f"projects root not found: {projects_root}",
+            consequence="fleet CLAUDE.md lint aborted with exit code 1",
+        )
         return 1
 
     try:
         allowlist = load_allowlist(args.allowlist)
     except FileNotFoundError as e:
         print(f"ERROR: {e}", file=sys.stderr)
+        alert.alert_operator(
+            what="load allowlist for per-repo CLAUDE.md lint",
+            where="tools/lint_per_repo_claude_md.py main",
+            cause=f"FileNotFoundError: {e}",
+            consequence="fleet CLAUDE.md lint aborted with exit code 1",
+        )
         return 1
 
     results = scan_fleet(
@@ -666,5 +728,24 @@ def main(argv: Optional[list[str]] = None) -> int:
     return 2 if has_drift else 0
 
 
+def _cli_entry(argv: list[str] | None = None) -> int:
+    """Entry-point wrapper that alerts the operator on unhandled exceptions."""
+    try:
+        return main(argv)
+    except Exception as exc:  # noqa: BLE001
+        print(
+            f"ERROR: Unhandled exception in lint_per_repo_claude_md: "
+            f"{type(exc).__name__}: {exc}",
+            file=sys.stderr,
+        )
+        alert.alert_operator(
+            what="run per-repo CLAUDE.md lint CLI",
+            where="tools/lint_per_repo_claude_md.py _cli_entry",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence="fleet CLAUDE.md lint aborted with exit code 1",
+        )
+        return 1
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(_cli_entry())

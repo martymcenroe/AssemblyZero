@@ -9,7 +9,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
-from lint_per_repo_claude_md import (  # noqa: E402
+from lint_per_repo_claude_md import (
     _strip_identifiers_block,
     detect_drift,
     format_json,
@@ -18,7 +18,6 @@ from lint_per_repo_claude_md import (  # noqa: E402
     load_unleashed_assemblyzero,
     scan_fleet,
 )
-
 
 # ────────────────────────────────────────────────────────────────────
 # Fixture helpers
@@ -599,6 +598,11 @@ def test_origin_main_source_missing_when_no_origin_ref(tmp_path: Path) -> None:
     """source='origin-main' returns MISSING when origin/main ref doesn't exist
     (e.g., repo has no remote or no `git fetch` has run yet). The working-tree
     CLAUDE.md is NOT a fallback — the strict semantic is 'origin/main is truth.'"""
-    repo = make_repo(tmp_path, "no-origin", lean_template())  # has .git/ dir but no real git history
+    import subprocess as sp
+
+    repo = tmp_path / "no-origin"
+    repo.mkdir()
+    sp.run(["git", "-C", str(repo), "init", "-q", "-b", "main"], check=True, capture_output=True)
+    (repo / "CLAUDE.md").write_text(lean_template(), encoding="utf-8")
     result = detect_drift(repo / "CLAUDE.md", repo, source="origin-main")
     assert result.status == "MISSING"

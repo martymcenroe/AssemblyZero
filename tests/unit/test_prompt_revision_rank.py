@@ -15,7 +15,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 
-from assemblyzero.speedrun.prompt_ranking import (  # noqa: E402
+from assemblyzero.speedrun.prompt_ranking import (
     RUNS_CSV_REL,
     TELEMETRY_REL,
     UNKNOWN_DURATION,
@@ -203,10 +203,12 @@ def test_empty_telemetry_ranks_empty_and_exits_zero(tmp_path, capsys):
     assert "No validation failures recorded" in capsys.readouterr().out
 
 
-def test_missing_telemetry_file_is_not_an_error(tmp_path, capsys):
+def test_missing_telemetry_file_fails_loudly(tmp_path, capsys, operator_alerts):
     import prompt_revision_rank as cli
 
-    assert cli.main(["--repo", str(tmp_path)]) == 0
+    assert cli.main(["--repo", str(tmp_path)]) == 1
+    assert "ERROR:" in capsys.readouterr().err
+    assert len(operator_alerts) == 1
     assert load_telemetry(tmp_path) == []
 
 
