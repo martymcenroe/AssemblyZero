@@ -76,11 +76,40 @@ class GeminiErrorType(Enum):
 
     QUOTA_EXHAUSTED = "quota"  # 429 - Rotate to next credential
     CAPACITY_EXHAUSTED = "capacity"  # 529 - Backoff and retry same credential
+    TIMEOUT = "timeout"  # Per-attempt or transport timeout (#4742) - Retry with backoff
     AUTH_ERROR = "auth"  # Invalid key - Skip credential permanently
     PARSE_ERROR = "parse"  # JSON parse failure - Fail closed
     MODEL_MISMATCH = "model"  # Wrong model used - Fail closed
     OUTPUT_LIMIT = "output_limit"  # agy cut the answer at its output limit (#4543) - Retry
     UNKNOWN = "unknown"  # Other errors - Fail closed
+
+
+#: Whole-summary character cap for GeminiClient failure summaries (#4741).
+#: Far larger than a single failure sentence; when exceeded, the summary ends
+#: with an exact omitted-character count instead of slicing each attempt at 100 chars.
+MAX_FAILURE_SUMMARY_CHARS = 4000
+
+
+def _fold_one_line(text: str) -> str:
+    """Fold newlines to single spaces so one attempt's cause stays on one line (#4741)."""
+    return " ".join(text.splitlines()).strip()
+
+
+def _format_failure_summary(
+    errors: list[str], max_chars: int = MAX_FAILURE_SUMMARY_CHARS
+) -> str:
+    """Join attempt errors whole on one line, with a whole-summary cap (#4741)."""
+    full = "; ".join(errors)
+    if len(full) <= max_chars:
+        return full
+    omitted = len(full) - max_chars
+    while True:
+        suffix = f" ... ({omitted} chars omitted)"
+        keep = max(0, max_chars - len(suffix))
+        new_omitted = len(full) - keep
+        if new_omitted == omitted:
+            return full[:keep] + suffix
+        omitted = new_omitted
 
 
 # #1874: a per-attempt timeout is not a bound on a call. A timeout classifies
@@ -565,6 +594,8 @@ def failure_headline(error_type: GeminiErrorType, names: list[str]) -> str:
             f"Quota exhausted via {TRANSPORT_LABEL} -- the subscription's "
             f"allowance is spent, not a credential problem. Tried {who}:"
         )
+    if error_type == GeminiErrorType.TIMEOUT:
+        return f"Call timed out via {TRANSPORT_LABEL}. Tried {who}:"
     return f"Call failed via {TRANSPORT_LABEL}. Tried {who}:"
 
 # #1872: Windows process-creation failures. A child that dies with one of
@@ -1129,13 +1160,17 @@ class GeminiClient:
                 classified = classify_agy_error(RuntimeError(words))
                 error_type = self._error_type_from_classified(classified)
 
-            if error_type == GeminiErrorType.UNKNOWN and "timed out" in error_str.lower():
-                error_type = GeminiErrorType.CAPACITY_EXHAUSTED
+            if error_type == GeminiErrorType.UNKNOWN and (
+                "timed out" in error_str.lower() or "timeout" in error_str.lower()
+            ):
+                error_type = GeminiErrorType.TIMEOUT
+
+            folded_error = _fold_one_line(error_str)
 
             # #3777: every failed attempt is loud with its cause, retried or not.
             _loud(
                 f"model {self.model}: attempt {total_attempts} failed "
-                f"({error_type.name}): {error_str[:400]}"
+                f"({error_type.name}): {folded_error[:400]}"
             )
 
             if "did not run as" in error_str:
@@ -1177,7 +1212,7 @@ class GeminiClient:
                 )
 
             delay = self._backoff_delay(total_attempts)
-            errors.append(f"Attempt {total_attempts} failed ({error_type.name}): {error_str[:100]}")
+            errors.append(f"Attempt {total_attempts} failed ({error_type.name}): {folded_error}")
 
             remaining_after = self._remaining_budget(start_time)
             if remaining_after < MIN_ATTEMPT_SECONDS:
@@ -1192,23 +1227,25 @@ class GeminiClient:
                 )
                 time.sleep(delay)
 
+        summary = _format_failure_summary(errors)
         # #3777: the call failed for good; say so with every attempt's cause.
         _loud(
             f"model {self.model}: the call failed after {total_attempts} attempt(s): "
-            f"{'; '.join(errors)}"
+            f"{summary}"
         )
         return GeminiCallResult(
             success=False,
             response=None,
             raw_response=None,
-            # #4543: a call whose last attempt agy cut at its output limit says
-            # so in its type too, budget or no budget.
+            # #4543 / #4742: preserve OUTPUT_LIMIT and TIMEOUT in error_type,
+            # budget or no budget; never relabel a timeout as CAPACITY_EXHAUSTED.
             error_type=(
                 last_error_type
-                if budget_exhausted or last_error_type == GeminiErrorType.OUTPUT_LIMIT
+                if budget_exhausted
+                or last_error_type in (GeminiErrorType.OUTPUT_LIMIT, GeminiErrorType.TIMEOUT)
                 else GeminiErrorType.UNKNOWN
             ),
-            error_message="; ".join(errors),
+            error_message=summary,
             attempts=total_attempts,
             duration_ms=int((time.time() - start_time) * 1000),
             model_verified="",
@@ -1228,7 +1265,7 @@ class GeminiClient:
         if isinstance(classified, TypedAuthError):
             return GeminiErrorType.AUTH_ERROR
         if isinstance(classified, TypedTimeoutError):
-            return GeminiErrorType.CAPACITY_EXHAUSTED  # Treat timeout as capacity for retry
+            return GeminiErrorType.TIMEOUT
         return GeminiErrorType.UNKNOWN
 
     def _backoff_delay(self, attempt: int) -> float:
