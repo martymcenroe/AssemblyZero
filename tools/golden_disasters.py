@@ -31,11 +31,12 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
 # #2367: before anything prints. Preserved drafts quote model output verbatim.
-from assemblyzero.core.utf8_console import install as _install_utf8_console  # noqa: E402
+from assemblyzero.core.utf8_console import install as _install_utf8_console
 
 _install_utf8_console()
 
-from assemblyzero.speedrun.golden_disasters import (  # noqa: E402
+from assemblyzero.core import alert
+from assemblyzero.speedrun.golden_disasters import (
     CASES,
     DETERMINISTIC,
     LIVE,
@@ -60,15 +61,28 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.list:
+        missing: list[tuple[str, str]] = []
         for case in CASES.values():
             try:
                 digest = fixture_digest(case, REPO_ROOT)
-            except OSError:
+            except OSError as exc:
                 digest = "MISSING"
+                detail = f"{case.slug}: {exc}"
+                missing.append((case.slug, detail))
+                print(f"ERROR: fixture missing for {detail}", file=sys.stderr)
             print(f"{case.slug}  [{case.tier}]  fixtures {digest}")
             print(f"    {case.title}")
             print(f"    guards:     {case.guards}")
             print(f"    provenance: {case.provenance}")
+        if missing:
+            cause = "; ".join(detail for _, detail in missing)
+            alert.alert_operator(
+                what="golden-disasters fixture missing during --list",
+                where="tools/golden_disasters.py:main",
+                cause=cause,
+                consequence="exiting 1 because one or more corpus fixtures are missing",
+            )
+            return 1
         return 0
 
     results = run_tier(args.tier, REPO_ROOT)

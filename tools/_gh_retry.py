@@ -39,10 +39,18 @@ Usage:
 """
 from __future__ import annotations
 
+import sys
 import time
+from pathlib import Path
 from typing import Any
 
 import requests
+
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from assemblyzero.core import alert
 
 _HTTP_TIMEOUT_S = 30
 _MAX_RETRIES = 4
@@ -99,7 +107,22 @@ def request_with_retry(
         # Secondary rate limit (429 + Retry-After)
         if r.status_code == 429:
             if attempt < _MAX_RETRIES:
-                retry_after = int(r.headers.get("Retry-After", "30"))
+                raw_retry_after = r.headers.get("Retry-After", "30")
+                try:
+                    retry_after = int(raw_retry_after)
+                except ValueError as exc:
+                    cause = (
+                        f"non-integer Retry-After header {raw_retry_after!r} "
+                        f"on HTTP 429 for {url}"
+                    )
+                    print(f"ERROR: {cause}", file=sys.stderr)
+                    alert.alert_operator(
+                        what="GitHub retry helper received invalid Retry-After header",
+                        where="tools/_gh_retry.py:request_with_retry",
+                        cause=cause,
+                        consequence="raising requests.HTTPError to caller",
+                    )
+                    raise requests.HTTPError(cause, response=r) from exc
                 print(f"    HTTP 429; sleeping {retry_after}s per Retry-After")
                 time.sleep(retry_after)
                 continue
@@ -108,7 +131,22 @@ def request_with_retry(
         # Primary rate limit (403 + X-RateLimit-Remaining=0)
         if r.status_code == 403 and r.headers.get("X-RateLimit-Remaining") == "0":
             if attempt < _MAX_RETRIES:
-                reset = int(r.headers.get("X-RateLimit-Reset", "0"))
+                raw_reset = r.headers.get("X-RateLimit-Reset", "0")
+                try:
+                    reset = int(raw_reset)
+                except ValueError as exc:
+                    cause = (
+                        f"non-integer X-RateLimit-Reset header {raw_reset!r} "
+                        f"on HTTP 403 for {url}"
+                    )
+                    print(f"ERROR: {cause}", file=sys.stderr)
+                    alert.alert_operator(
+                        what="GitHub retry helper received invalid X-RateLimit-Reset header",
+                        where="tools/_gh_retry.py:request_with_retry",
+                        cause=cause,
+                        consequence="raising requests.HTTPError to caller",
+                    )
+                    raise requests.HTTPError(cause, response=r) from exc
                 wait = max(reset - int(time.time()), 30)
                 print(f"    primary rate limit hit; sleeping {wait}s until reset")
                 time.sleep(wait)

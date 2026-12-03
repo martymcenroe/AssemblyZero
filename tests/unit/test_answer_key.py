@@ -16,14 +16,14 @@ TOOLS = REPO_ROOT / "tools"
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
-import answer_key_audit as cli  # noqa: E402
+import answer_key_audit as cli
 
-from assemblyzero.core.gate_registry import (  # noqa: E402
+from assemblyzero.core.gate_registry import (
     JUDGES_MODEL_OUTPUT,
     JUDGES_UPSTREAM,
     registry_by_key,
 )
-from assemblyzero.speedrun.answer_key import (  # noqa: E402
+from assemblyzero.speedrun.answer_key import (
     BOOSTGAUGE_ARC,
     NOT_RUNNABLE_HERE,
     RUNNABLE_GATES,
@@ -212,7 +212,7 @@ class TestRender:
 class TestCli:
     def test_missing_repo_is_reported(self, tmp_path, capsys):
         assert cli.main(["--repo", str(tmp_path / "nope")]) == 2
-        assert "No such repository" in capsys.readouterr().out
+        assert "No such repository" in capsys.readouterr().err
 
     def test_default_save_path(self):
         from datetime import datetime

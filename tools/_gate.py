@@ -23,6 +23,12 @@ import sys
 import time
 from pathlib import Path
 
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from assemblyzero.core import alert
+
 GATE_REFUSAL_LOG = Path.home() / ".cache" / "classic-pat-tools" / "gate-refusals.jsonl"
 GATE_PHRASE_PREFIX = "approve forbidden"
 GOT_LOG_TRUNCATE = 80
@@ -62,6 +68,7 @@ def require_confirmation(operation: str, target: str, *, stream=None) -> None:
     print(f"  {expected}")
     print()
 
+    eof = False
     try:
         if stream is None:
             got = input("> ").rstrip("\r\n")
@@ -71,9 +78,10 @@ def require_confirmation(operation: str, target: str, *, stream=None) -> None:
                 raise EOFError
             got = line.rstrip("\r\n")
     except EOFError:
+        eof = True
         got = ""
 
-    if got == expected:
+    if not eof and got == expected:
         print("Confirmed. Proceeding.")
         return
 
@@ -85,12 +93,41 @@ def require_confirmation(operation: str, target: str, *, stream=None) -> None:
         "expected": expected,
         "got": got_truncated,
     }
-    GATE_REFUSAL_LOG.parent.mkdir(parents=True, exist_ok=True)
-    with GATE_REFUSAL_LOG.open("a", encoding="utf-8") as f:
-        f.write(json.dumps(record) + "\n")
+    try:
+        GATE_REFUSAL_LOG.parent.mkdir(parents=True, exist_ok=True)
+        with GATE_REFUSAL_LOG.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(record) + "\n")
+    except OSError as exc:
+        cause = f"cannot write gate refusal log {GATE_REFUSAL_LOG}: {exc}"
+        print(f"ERROR: {cause}", file=sys.stderr)
+        print("ERROR: Confirmation failed; aborting. No changes made.", file=sys.stderr)
+        alert.alert_operator(
+            what=f"typed-confirmation gate failed writing refusal log for {operation}",
+            where="tools/_gate.py:require_confirmation",
+            cause=cause,
+            consequence="aborted with exit 2; no changes made",
+        )
+        sys.exit(EXIT_REFUSED)
 
-    print(f"Confirmation failed (expected '{expected}', got '{got_truncated}').")
-    print("Aborting. No changes made.")
+    if eof:
+        cause = f"EOF on stdin before confirmation phrase for '{operation}' on '{target}'"
+        print(
+            f"ERROR: Confirmation failed ({cause}; expected '{expected}').",
+            file=sys.stderr,
+        )
+    else:
+        cause = f"gate phrase mismatch (expected '{expected}', got '{got_truncated}')"
+        print(
+            f"ERROR: Confirmation failed (expected '{expected}', got '{got_truncated}').",
+            file=sys.stderr,
+        )
+    print("Aborting. No changes made.", file=sys.stderr)
+    alert.alert_operator(
+        what=f"typed-confirmation gate refused '{operation}' on '{target}'",
+        where="tools/_gate.py:require_confirmation",
+        cause=cause,
+        consequence="aborted with exit 2; no changes made",
+    )
     sys.exit(EXIT_REFUSED)
 
 

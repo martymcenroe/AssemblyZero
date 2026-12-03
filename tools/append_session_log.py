@@ -19,6 +19,11 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from assemblyzero.core import alert
 
 # Configuration - Parent level session logs
 SESSION_LOGS_DIR = Path(__file__).resolve().parents[2] / "session-logs"  # #3536: derived from the checkout, never spelled
@@ -137,7 +142,7 @@ def append_entry(entry: str) -> Path:
     return filepath
 
 
-def main():
+def main(argv: list[str] | None = None):
     parser = argparse.ArgumentParser(
         description="Append a session log entry to the parent-level session log"
     )
@@ -165,24 +170,42 @@ def main():
         help="Append a template with placeholders for manual fill-in",
     )
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     # Validate: either --template or --summary required
     if not args.template and not args.summary:
-        print("Error: Either --template or --summary is required", file=sys.stderr)
+        cause = "Either --template or --summary is required"
+        print(f"ERROR: {cause}", file=sys.stderr)
         print("  Use --template for a placeholder template", file=sys.stderr)
         print("  Use --summary 'text' for a filled-in entry", file=sys.stderr)
+        alert.alert_operator(
+            what="append_session_log argument validation failed",
+            where="tools/append_session_log.py:main",
+            cause=cause,
+            consequence="aborted with exit 1; no session log entry written",
+        )
         sys.exit(1)
 
-    entry = format_entry(
-        model=args.model,
-        summary=args.summary,
-        projects=args.projects,
-        next_action=args.next_action,
-        template_only=args.template,
-    )
+    try:
+        entry = format_entry(
+            model=args.model,
+            summary=args.summary,
+            projects=args.projects,
+            next_action=args.next_action,
+            template_only=args.template,
+        )
 
-    filepath = append_entry(entry)
+        filepath = append_entry(entry)
+    except Exception as exc:
+        cause = f"{type(exc).__name__}: {exc}"
+        print(f"ERROR: failed to append session log entry: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="append_session_log failed writing session log",
+            where="tools/append_session_log.py:main",
+            cause=cause,
+            consequence="re-raising exception; session log entry not appended",
+        )
+        raise
 
     print(f"Appended session log entry to: {filepath}")
     print(f"Timestamp: {get_current_timestamp()} CT")
