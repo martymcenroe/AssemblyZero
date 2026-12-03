@@ -10,6 +10,7 @@ to the operator, never to a test or an agent.
 from __future__ import annotations
 
 import base64
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,8 +19,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent.parent / "tools"))
 
-import land_staged_workflow as lsw  # noqa: E402
-from land_staged_workflow import (  # noqa: E402
+import land_staged_workflow as lsw
+from land_staged_workflow import (
     WaitResult,
     landing_action,
     parse_args,
@@ -119,26 +120,26 @@ class TestWorkflowName:
 
 
 class TestParseArgs:
-    BASE = [
+    BASE = (
         "--repo", "EXAMPLE",
         "--issue", "7",
         "--staged", "docs/ci/tests.yml",
         "--workflow", ".github/workflows/tests.yml",
-    ]
+    )
 
     def test_branch_is_derived_from_the_issue_when_unset(self):
-        assert parse_args(self.BASE).branch == "ci/staged-workflow-7"
+        assert parse_args(list(self.BASE)).branch == "ci/staged-workflow-7"
 
     def test_explicit_branch_wins(self):
         cfg = parse_args([*self.BASE, "--branch", "ci/custom"])
         assert cfg.branch == "ci/custom"
 
     def test_issue_is_an_int_so_the_closes_directive_cannot_be_malformed(self):
-        assert parse_args(self.BASE).issue == 7
+        assert parse_args(list(self.BASE)).issue == 7
 
     def test_defaults_are_conservative(self):
         """The safe defaults: keep nothing staged, stop on red, strip nothing."""
-        cfg = parse_args(self.BASE)
+        cfg = parse_args(list(self.BASE))
         assert cfg.keep_staged is False
         assert cfg.merge_on_red is False, "must not merge a red check by default"
         assert cfg.strip_header_comment is False
@@ -147,7 +148,7 @@ class TestParseArgs:
     def test_check_defaults_to_none_so_the_name_is_derived(self):
         """#1913: a guessed default check name is what let a failing run be
         reported as 'never registered'. The default must be derive-from-file."""
-        assert parse_args(self.BASE).check is None
+        assert parse_args(list(self.BASE)).check is None
 
     def test_no_target_repository_is_baked_in(self):
         """#1882: this repo is public and some targets are not, so the target
@@ -305,7 +306,7 @@ class TestWaitForWorkflow:
         assert max(clock.sleeps) == lsw.RUN_POLL_CAP_S
 
     def test_the_ceiling_ends_the_wait_as_still_running_with_the_url(self, monkeypatch, cfg):
-        get, polls = runs_api(["in_progress"])
+        get, _polls = runs_api(["in_progress"])
         monkeypatch.setattr(lsw, "requests", SimpleNamespace(get=get))
         clock = FakeClock()
         start = clock.now
@@ -352,3 +353,222 @@ class TestPutWorkflowOnARerun:
         monkeypatch.setattr(lsw, "requests", fake)
         assert put_workflow("x", cfg, WORKFLOW) is True
         assert len(puts) == 1 and "sha" not in puts[0]
+
+
+# --- #4732: bring the local primary checkout to origin/main ---------------------------
+
+
+def _git(cwd: Path, *args: str) -> str:
+    hooks = cwd.parent / "no-hooks"
+    p = subprocess.run(
+        [
+            "git", "-c", "user.name=t", "-c", "user.email=t@t",
+            "-c", "init.defaultBranch=main", "-c", "commit.gpgsign=false",
+            "-c", f"core.hooksPath={hooks}", "-C", str(cwd), *args,
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert p.returncode == 0, p.stderr
+    return p.stdout.strip()
+
+
+def _make_repo_pair(projects_root: Path, repo_name: str, monkeypatch) -> tuple[Path, Path]:
+    """Build a bare origin and clone `<projects_root>/<repo_name>` on `main`."""
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(projects_root))
+    origins = projects_root / "_origins"
+    origins.mkdir(exist_ok=True)
+    bare = origins / f"{repo_name}.git"
+    seed = origins / f"{repo_name}-seed"
+    seed.mkdir()
+    _git(origins, "init", "--bare", str(bare))
+    _git(seed, "init")
+    (seed / "README.md").write_text("initial\n", encoding="utf-8")
+    _git(seed, "add", "README.md")
+    _git(seed, "commit", "-m", "initial")
+    _git(seed, "push", str(bare), "main")
+    checkout = projects_root / repo_name
+    _git(projects_root, "clone", str(bare), str(checkout))
+    return checkout, bare
+
+
+def _push_origin_commit(bare: Path, tmp_path: Path, filename: str, content: str,
+                        tag: str = "upstream") -> str:
+    clone = tmp_path / f"_pusher-{tag}"
+    _git(tmp_path, "clone", str(bare), str(clone))
+    target = clone / filename
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(content, encoding="utf-8")
+    _git(clone, "add", filename)
+    _git(clone, "commit", "-m", f"commit {tag}")
+    _git(clone, "push", "origin", "main")
+    return _git(clone, "rev-parse", "HEAD")
+
+
+def _dummy_session():
+    class _Ctx:
+        def __enter__(self):
+            return "pat"
+
+        def __exit__(self, *exc):
+            return False
+
+    return lambda reason=None: _Ctx()
+
+
+def _install_fake_lsw_github(monkeypatch, *, already_exists: bool = False):
+    """Stub GitHub calls in `lsw` for full `lsw.main()` exercises."""
+    encoded = base64.b64encode(WORKFLOW.encode()).decode()
+
+    def get(url, params=None, headers=None, timeout=None):
+        if "/contents/.github/workflows/" in url:
+            if already_exists:
+                return FakeResponse({"content": encoded, "sha": "live1"})
+            return FakeResponse({}, status=404)
+        if "/contents/docs/ci/" in url:
+            return FakeResponse({"content": encoded, "sha": "staged1"})
+        if url.endswith("/git/ref/heads/main"):
+            return FakeResponse({"object": {"sha": "a" * 40}})
+        if url.endswith("/pulls"):
+            return FakeResponse([])
+        if "/pulls/" in url:
+            return FakeResponse({"head": {"sha": "b" * 40}, "mergeable_state": "clean"})
+        if url.endswith("/actions/runs"):
+            return FakeResponse({"workflow_runs": [{
+                "name": "tests", "status": "completed", "conclusion": "success",
+                "created_at": "2026-12-03T00:00:00Z", "html_url": RUN_URL,
+            }]})
+        raise AssertionError(f"unexpected GET {url}")
+
+    def post(url, headers=None, json=None, timeout=None):
+        if url.endswith("/pulls"):
+            return FakeResponse({"number": 12}, status=201)
+        return FakeResponse({}, status=201)
+
+    def put(url, headers=None, json=None, timeout=None):
+        return FakeResponse({}, status=200)
+
+    def delete(url, headers=None, json=None, timeout=None):
+        return FakeResponse({}, status=204)
+
+    monkeypatch.setattr(lsw, "requests", SimpleNamespace(
+        get=get, post=post, put=put, delete=delete))
+    monkeypatch.setattr(lsw.time, "sleep", lambda s: None)
+
+
+class TestCheckoutParitySingleLander:
+    """#4732 Tests 1-7 against real git repositories under tmp_path."""
+
+    def test_t1_main_behind_is_fast_forwarded(self, tmp_path, monkeypatch, capsys):
+        checkout, bare = _make_repo_pair(tmp_path, "EXAMPLE", monkeypatch)
+        old7 = _git(checkout, "rev-parse", "--short=7", "HEAD")
+        upstream = _push_origin_commit(bare, tmp_path, "added.txt", "hi\n", "t1")
+        _install_fake_lsw_github(monkeypatch)
+
+        rc = lsw.main(CFG_ARGS, projects_root=tmp_path, session=_dummy_session())
+        out = capsys.readouterr().out
+        assert rc == 0
+        assert f"checkout {checkout}: fast-forwarded {old7}..{upstream[:7]}" in out
+        assert "Checkouts not brought to origin/main:" not in out
+        assert _git(checkout, "rev-parse", "HEAD") == upstream
+        assert _git(checkout, "branch", "--show-current") == "main"
+
+    def test_t2_other_branch_untouched_and_exit_unchanged(self, tmp_path, monkeypatch, capsys):
+        checkout, bare = _make_repo_pair(tmp_path, "EXAMPLE", monkeypatch)
+        _git(checkout, "checkout", "-b", "feature")
+        orig_head = _git(checkout, "rev-parse", "HEAD")
+        _push_origin_commit(bare, tmp_path, "added.txt", "hi\n", "t2")
+        _install_fake_lsw_github(monkeypatch)
+
+        rc = lsw.main(CFG_ARGS, projects_root=tmp_path, session=_dummy_session())
+        out = capsys.readouterr().out
+        assert rc == 0
+        assert f"checkout {checkout}: left behind -- on branch feature, not main" in out
+        assert "Checkouts not brought to origin/main:" in out
+        assert _git(checkout, "branch", "--show-current") == "feature"
+        assert _git(checkout, "rev-parse", "HEAD") == orig_head
+
+    def test_t3_local_commit_ahead_fails_and_nothing_moves(self, tmp_path, monkeypatch, capsys):
+        checkout, bare = _make_repo_pair(tmp_path, "EXAMPLE", monkeypatch)
+        (checkout / "local.txt").write_text("local\n", encoding="utf-8")
+        _git(checkout, "add", "local.txt")
+        _git(checkout, "commit", "-m", "local ahead")
+        orig_head = _git(checkout, "rev-parse", "HEAD")
+        _push_origin_commit(bare, tmp_path, "remote.txt", "remote\n", "t3")
+        _install_fake_lsw_github(monkeypatch)
+
+        rc = lsw.main(CFG_ARGS, projects_root=tmp_path, session=_dummy_session())
+        out = capsys.readouterr().out
+        assert rc == 1
+        assert f"checkout {checkout}: left behind -- " in out
+        assert "Checkouts not brought to origin/main:" in out
+        assert str(checkout) in out.split("Checkouts not brought to origin/main:")[1]
+        assert _git(checkout, "rev-parse", "HEAD") == orig_head
+        assert _git(checkout, "branch", "--show-current") == "main"
+
+    def test_t3_strictly_ahead_without_divergence_also_fails(self, tmp_path, monkeypatch, capsys):
+        checkout, _ = _make_repo_pair(tmp_path, "EXAMPLE", monkeypatch)
+        (checkout / "local.txt").write_text("local\n", encoding="utf-8")
+        _git(checkout, "add", "local.txt")
+        _git(checkout, "commit", "-m", "strictly ahead")
+        orig_head = _git(checkout, "rev-parse", "HEAD")
+        _install_fake_lsw_github(monkeypatch)
+
+        rc = lsw.main(CFG_ARGS, projects_root=tmp_path, session=_dummy_session())
+        out = capsys.readouterr().out
+        assert rc == 1
+        assert "ahead of origin/main" in out
+        assert _git(checkout, "rev-parse", "HEAD") == orig_head
+
+    def test_t4_dirty_incoming_file_survives_and_fails(self, tmp_path, monkeypatch, capsys):
+        checkout, bare = _make_repo_pair(tmp_path, "EXAMPLE", monkeypatch)
+        dirty_bytes = b"operator uncommitted edits\nkeep byte for byte\n"
+        (checkout / "README.md").write_bytes(dirty_bytes)
+        orig_head = _git(checkout, "rev-parse", "HEAD")
+        _push_origin_commit(bare, tmp_path, "README.md", "upstream readme\n", "t4")
+        _install_fake_lsw_github(monkeypatch)
+
+        rc = lsw.main(CFG_ARGS, projects_root=tmp_path, session=_dummy_session())
+        out = capsys.readouterr().out
+        assert rc == 1
+        assert f"checkout {checkout}: left behind -- " in out
+        assert "Checkouts not brought to origin/main:" in out
+        assert (checkout / "README.md").read_bytes() == dirty_bytes
+        assert _git(checkout, "rev-parse", "HEAD") == orig_head
+        assert _git(checkout, "branch", "--show-current") == "main"
+
+    def test_t5_missing_checkout_reported_and_exit_unchanged(self, tmp_path, monkeypatch, capsys):
+        _install_fake_lsw_github(monkeypatch)
+        expected_path = tmp_path / "EXAMPLE"
+
+        rc = lsw.main(CFG_ARGS, projects_root=tmp_path, session=_dummy_session())
+        out = capsys.readouterr().out
+        assert rc == 0
+        assert f"checkout {expected_path}: left behind -- checkout absent" in out
+        assert "Checkouts not brought to origin/main:" in out
+
+    def test_t6_dry_run_runs_no_git_and_names_checkout(self, tmp_path, monkeypatch, capsys):
+        started: list[object] = []
+
+        def _forbid_popen(self_proc, args, *rest, **kwargs):
+            started.append(args)
+            raise AssertionError(f"dry run must not run git: {args!r}")
+
+        monkeypatch.setattr(subprocess.Popen, "__init__", _forbid_popen)
+        rc = lsw.main([*CFG_ARGS, "--dry-run"], projects_root=tmp_path)
+        out = capsys.readouterr().out
+        assert rc == 0
+        assert started == []
+        assert f"{tmp_path / 'EXAMPLE'}" in out
+
+    def test_t7_already_exists_still_fast_forwards_behind_checkout(self, tmp_path, monkeypatch, capsys):
+        checkout, bare = _make_repo_pair(tmp_path, "EXAMPLE", monkeypatch)
+        upstream = _push_origin_commit(bare, tmp_path, "already.txt", "ok\n", "t7")
+        _install_fake_lsw_github(monkeypatch, already_exists=True)
+
+        rc = lsw.main(CFG_ARGS, projects_root=tmp_path, session=_dummy_session())
+        out = capsys.readouterr().out
+        assert rc == 0
+        assert "fast-forwarded" in out
+        assert _git(checkout, "rev-parse", "HEAD") == upstream

@@ -37,7 +37,9 @@ variable inside the `with classic_pat_session()` block, is consumed by
      versions that can drift (--keep-staged opts out).
   6. Open a PR ("Closes #<issue>"), WAIT for the workflow run to CONCLUDE, and
      report it.
-  7. Squash-merge, then delete the remote branch. Local git is never touched.
+  7. Squash-merge, delete the remote branch, and bring the local primary
+     checkout (`<Projects root>/<repo>`) to `origin/main` via `git fetch origin`
+     and `git merge --ff-only origin/main` when it is already on `main` (#4732).
 
 The wait in step 6 has two parts (#4699). A run must APPEAR within forty polls
 fifteen seconds apart, about ten minutes; if none does, the run did not start.
@@ -83,6 +85,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import subprocess
 import sys
 import time
 from collections.abc import Callable
@@ -92,11 +95,12 @@ from typing import NamedTuple
 import requests
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _pat_session import classic_pat_session  # noqa: E402
+from _pat_session import classic_pat_session
 
 GH_API = "https://api.github.com"
 DEFAULT_OWNER = "martymcenroe"
 HTTP_TIMEOUT_S = 30
+GIT_TIMEOUT_S = 60
 MERGE_POLL_ATTEMPTS = 30
 MERGE_POLL_SLEEP_S = 10
 # The budget for a run to APPEAR, and only that (#4699).
@@ -517,6 +521,124 @@ def delete_branch(pat: str, cfg: argparse.Namespace) -> None:
     r.raise_for_status()
 
 
+class CheckoutResult(NamedTuple):
+    """Outcome of bringing a target's local primary checkout to origin/main (#4732).
+
+    `status` is one of:
+      - "fast-forwarded": local `main` moved via `--ff-only` (`detail` is `<old7>..<new7>`)
+      - "already": local `main` already equalled `origin/main`
+      - "skipped": checkout absent, not a git checkout, or on another branch (does not fail exit)
+      - "failed": fetch failed, or fast-forward refused / local main ahead (fails exit)
+    """
+
+    repo: str
+    path: Path
+    status: str
+    detail: str = ""
+
+    def format_line(self) -> str:
+        if self.status == "fast-forwarded":
+            return f"checkout {self.path}: fast-forwarded {self.detail}"
+        if self.status == "already":
+            return f"checkout {self.path}: already at origin/main"
+        return f"checkout {self.path}: left behind -- {self.detail}"
+
+
+def default_projects_root() -> Path:
+    """The Projects root: parent of the AssemblyZero checkout this script lives in (#4732)."""
+    return Path(__file__).resolve().parent.parent.parent
+
+
+def checkout_path(repo: str, projects_root: Path | None = None) -> Path:
+    root = default_projects_root() if projects_root is None else projects_root
+    return root / repo
+
+
+def _first_error_line(stderr: str, stdout: str, rc: int) -> str:
+    for stream in (stderr, stdout):
+        for line in stream.splitlines():
+            stripped = line.strip()
+            if stripped:
+                return stripped
+    return f"git exited {rc}"
+
+
+def _run_git(checkout: Path, *args: str) -> tuple[int, str, str]:
+    try:
+        p = subprocess.run(
+            ["git", "-C", str(checkout), *args],
+            check=False,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=GIT_TIMEOUT_S,
+        )
+        return p.returncode, p.stdout.strip(), p.stderr.strip()
+    except subprocess.TimeoutExpired:
+        return 124, "", f"git timed out after {GIT_TIMEOUT_S}s"
+    except OSError as exc:
+        return 126, "", str(exc)
+
+
+def sync_local_checkout(repo: str, projects_root: Path | None = None) -> CheckoutResult:
+    """Bring `<Projects root>/<repo>` to `origin/main` via `--ff-only` when on `main` (#4732).
+
+    Never switches branch, never stashes, never resets, never rebases.
+    """
+    path = checkout_path(repo, projects_root)
+    if not path.is_dir():
+        return CheckoutResult(repo, path, "skipped", "checkout absent")
+    if not (path / ".git").exists():
+        return CheckoutResult(repo, path, "skipped", "not a git checkout")
+    rc_wt, out_wt, _ = _run_git(path, "rev-parse", "--is-inside-work-tree")
+    if rc_wt != 0 or out_wt != "true":
+        return CheckoutResult(repo, path, "skipped", "not a git checkout")
+    rc_br, branch, err_br = _run_git(path, "branch", "--show-current")
+    if rc_br != 0:
+        return CheckoutResult(repo, path, "skipped", _first_error_line(err_br, branch, rc_br))
+    if branch != "main":
+        reason = f"on branch {branch}, not main" if branch else "detached HEAD, not main"
+        return CheckoutResult(repo, path, "skipped", reason)
+    rc_old, old_full, err_old = _run_git(path, "rev-parse", "HEAD")
+    if rc_old != 0:
+        return CheckoutResult(repo, path, "failed", _first_error_line(err_old, old_full, rc_old))
+    _, old7, _ = _run_git(path, "rev-parse", "--short=7", "HEAD")
+    rc_fetch, out_fetch, err_fetch = _run_git(path, "fetch", "origin")
+    if rc_fetch != 0:
+        return CheckoutResult(repo, path, "failed", _first_error_line(err_fetch, out_fetch, rc_fetch))
+    rc_ff, out_ff, err_ff = _run_git(path, "merge", "--ff-only", "origin/main")
+    if rc_ff != 0:
+        return CheckoutResult(repo, path, "failed", _first_error_line(err_ff, out_ff, rc_ff))
+    rc_new, new_full, err_new = _run_git(path, "rev-parse", "HEAD")
+    rc_orig, orig_full, err_orig = _run_git(path, "rev-parse", "origin/main")
+    if rc_new != 0 or rc_orig != 0:
+        err = err_new if rc_new != 0 else err_orig
+        return CheckoutResult(repo, path, "failed", _first_error_line(err, "", rc_new or rc_orig))
+    if new_full != orig_full:
+        _, ahead, _ = _run_git(path, "rev-list", "--count", "origin/main..HEAD")
+        return CheckoutResult(
+            repo,
+            path,
+            "failed",
+            f"local main is {ahead or '1+'} commit(s) ahead of origin/main",
+        )
+    if new_full == old_full:
+        return CheckoutResult(repo, path, "already", "")
+    _, new7, _ = _run_git(path, "rev-parse", "--short=7", "HEAD")
+    return CheckoutResult(repo, path, "fast-forwarded", f"{old7}..{new7}")
+
+
+def print_checkout_summary(results: list[CheckoutResult]) -> bool:
+    """Print summary of checkouts not brought to origin/main; True iff any failed (#4732)."""
+    left_behind = [r for r in results if r.status in ("skipped", "failed")]
+    if left_behind:
+        print("\nCheckouts not brought to origin/main:")
+        for r in left_behind:
+            print(f"  {r.path}: {r.detail}")
+    return any(r.status == "failed" for r in results)
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--repo", required=True, help="Target repository name.")
@@ -555,9 +677,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return cfg
 
 
-def main() -> int:
-    cfg = parse_args()
+def main(
+    argv: list[str] | None = None,
+    *,
+    projects_root: Path | None = None,
+    session: Callable | None = None,
+) -> int:
+    cfg = parse_args(argv)
     target = f"{cfg.owner}/{cfg.repo}"
+    session = session or classic_pat_session
 
     if cfg.dry_run:
         print("DRY-RUN -- no credentials requested, no writes performed.\n")
@@ -571,14 +699,21 @@ def main() -> int:
         print(f"  wait     : up to {CHECK_POLL_ATTEMPTS * CHECK_POLL_SLEEP_S // 60} min for the run to appear, "
               f"then until it finishes (Ctrl-C stops the wait; nothing merges)")
         print(f"  on red   : {'merge anyway' if cfg.merge_on_red else 'stop and report'}")
+        print(f"  checkout : {checkout_path(cfg.repo, projects_root)} (would fast-forward main)")
         return 0
 
-    with classic_pat_session(reason=f"land {cfg.workflow} in {target}") as pat:
+    def _finish_checkout() -> int:
+        co = sync_local_checkout(cfg.repo, projects_root=projects_root)
+        print(f"  {co.format_line()}")
+        failed = print_checkout_summary([co])
+        return 1 if failed else 0
+
+    with session(reason=f"land {cfg.workflow} in {target}") as pat:
         live_rec = get_file(pat, cfg, cfg.workflow, "main")
         if live_rec and not cfg.replace:
             print(f"{cfg.workflow} already exists on {target}@main -- nothing to do. "
                   f"Pass --replace to update it.")
-            return 0
+            return _finish_checkout()
 
         print(f"Landing {cfg.workflow} in {target} ...")
         content = read_staged(pat, cfg)
@@ -586,7 +721,7 @@ def main() -> int:
         live = base64.b64decode(live_rec["content"]).decode("utf-8") if live_rec else None
         if landing_action(live, content, cfg.replace) == "identical":
             print(f"{cfg.workflow} on {target}@main already matches {cfg.staged} -- nothing to do.")
-            return 0
+            return _finish_checkout()
         ensure_branch(pat, cfg, main_sha(pat, cfg))
         put_workflow(pat, cfg, content)
         if not cfg.keep_staged:
@@ -609,7 +744,7 @@ def main() -> int:
         merge_pr(pat, cfg, num)
         delete_branch(pat, cfg)
         print(f"Done. CI is live on {target}; #{cfg.issue} closed by the merge.")
-    return 0
+    return _finish_checkout()
 
 
 if __name__ == "__main__":
