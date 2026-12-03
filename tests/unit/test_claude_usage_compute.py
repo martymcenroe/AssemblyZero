@@ -4,8 +4,10 @@ from __future__ import annotations
 import importlib.util
 import json
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
+
+import pytest
 
 TOOLS_DIR = Path(__file__).resolve().parents[2] / "tools"
 _spec = importlib.util.spec_from_file_location(
@@ -52,14 +54,17 @@ class TestParseTimestamp:
         ts = ledger.parse_timestamp("2026-04-19T14:53:54+00:00")
         assert ts is not None
 
-    def test_garbage_returns_none(self):
-        assert ledger.parse_timestamp("not a timestamp") is None
+    def test_garbage_raises(self):
+        with pytest.raises(ValueError, match="unparseable"):
+            ledger.parse_timestamp("not a timestamp")
 
-    def test_none_returns_none(self):
-        assert ledger.parse_timestamp(None) is None
+    def test_none_raises(self):
+        with pytest.raises(ValueError, match="missing or non-string"):
+            ledger.parse_timestamp(None)
 
-    def test_int_returns_none(self):
-        assert ledger.parse_timestamp(1234567890) is None
+    def test_int_raises(self):
+        with pytest.raises(ValueError, match="missing or non-string"):
+            ledger.parse_timestamp(1234567890)
 
 
 # ---- extract_record ----
@@ -115,10 +120,11 @@ class TestExtractRecord:
     def test_missing_message(self):
         assert ledger.extract_record({"type": "assistant"}) is None
 
-    def test_missing_timestamp_returns_none(self):
+    def test_missing_timestamp_raises(self):
         evt = _assistant_event()
         del evt["timestamp"]
-        assert ledger.extract_record(evt) is None
+        with pytest.raises(ValueError, match="timestamp"):
+            ledger.extract_record(evt)
 
     def test_missing_token_fields_default_to_zero(self):
         """Tolerance: partial usage blocks don't crash."""
@@ -161,9 +167,10 @@ class TestIterSessionJsonls:
         names = sorted(p.name for p in files)
         assert names == ["parent.jsonl"]
 
-    def test_missing_root_returns_empty(self, tmp_path):
+    def test_missing_root_raises(self, tmp_path):
         nonexistent = tmp_path / "nonexistent"
-        assert ledger.iter_session_jsonls(nonexistent) == []
+        with pytest.raises(FileNotFoundError):
+            ledger.iter_session_jsonls(nonexistent)
 
     def test_handles_multiple_projects(self, tmp_path):
         for name in ("proj-1", "proj-2", "proj-3"):
@@ -191,7 +198,7 @@ class TestIterRecords:
         assert records[0].family == "opus"
         assert records[1].family == "sonnet"
 
-    def test_skips_corrupt_lines(self, tmp_path):
+    def test_corrupt_lines_raise(self, tmp_path):
         jsonl = tmp_path / "session.jsonl"
         jsonl.write_text(
             json.dumps(_assistant_event()) + "\n"
@@ -199,8 +206,8 @@ class TestIterRecords:
             + json.dumps(_assistant_event(session="sess-2")) + "\n",
             encoding="utf-8",
         )
-        records = ledger.iter_records(jsonl)
-        assert len(records) == 2
+        with pytest.raises(ValueError, match="corrupt JSONL"):
+            ledger.iter_records(jsonl)
 
     def test_skips_blank_lines(self, tmp_path):
         jsonl = tmp_path / "session.jsonl"
@@ -211,9 +218,9 @@ class TestIterRecords:
         records = ledger.iter_records(jsonl)
         assert len(records) == 1
 
-    def test_missing_file_returns_empty(self, tmp_path):
-        records = ledger.iter_records(tmp_path / "nonexistent.jsonl")
-        assert records == []
+    def test_missing_file_raises(self, tmp_path):
+        with pytest.raises(FileNotFoundError):
+            ledger.iter_records(tmp_path / "nonexistent.jsonl")
 
 
 # ---- most_recent_sunday ----
@@ -222,7 +229,7 @@ class TestIterRecords:
 class TestMostRecentSunday:
     def test_sunday_returns_same_day_midnight(self):
         # 2026-04-12 was a Sunday
-        ref = datetime(2026, 4, 12, 14, 30, tzinfo=timezone.utc)
+        ref = datetime(2026, 4, 12, 14, 30, tzinfo=UTC)
         sun = ledger.most_recent_sunday(ref)
         assert sun.weekday() == 6  # Sunday
         assert sun.hour == 0
@@ -230,14 +237,14 @@ class TestMostRecentSunday:
 
     def test_monday_returns_previous_sunday(self):
         # 2026-04-13 was a Monday
-        ref = datetime(2026, 4, 13, 9, 0, tzinfo=timezone.utc)
+        ref = datetime(2026, 4, 13, 9, 0, tzinfo=UTC)
         sun = ledger.most_recent_sunday(ref)
         assert sun.weekday() == 6
         assert sun.day == 12  # Sunday before
 
     def test_saturday_returns_previous_sunday(self):
         # 2026-04-18 was a Saturday
-        ref = datetime(2026, 4, 18, 23, 59, tzinfo=timezone.utc)
+        ref = datetime(2026, 4, 18, 23, 59, tzinfo=UTC)
         sun = ledger.most_recent_sunday(ref)
         assert sun.weekday() == 6
         assert sun.day == 12
@@ -256,7 +263,7 @@ class TestMostRecentSunday:
 def _mk_record(family: str = "opus", session: str = "s1", tokens: int = 100,
                ts: datetime | None = None) -> ledger.UsageRecord:
     return ledger.UsageRecord(
-        timestamp=ts or datetime(2026, 4, 19, tzinfo=timezone.utc),
+        timestamp=ts or datetime(2026, 4, 19, tzinfo=UTC),
         session_id=session,
         model=f"claude-{family}-4-7",
         family=family,
@@ -288,11 +295,11 @@ class TestBySession:
     def test_aggregates_per_session(self):
         records = [
             _mk_record(session="s1", tokens=100,
-                       ts=datetime(2026, 4, 19, 14, tzinfo=timezone.utc)),
+                       ts=datetime(2026, 4, 19, 14, tzinfo=UTC)),
             _mk_record(session="s1", tokens=200,
-                       ts=datetime(2026, 4, 19, 15, tzinfo=timezone.utc)),
+                       ts=datetime(2026, 4, 19, 15, tzinfo=UTC)),
             _mk_record(session="s2", tokens=300,
-                       ts=datetime(2026, 4, 20, 10, tzinfo=timezone.utc)),
+                       ts=datetime(2026, 4, 20, 10, tzinfo=UTC)),
         ]
         totals = ledger.by_session(records)
         assert totals["s1"].total_tokens == 300
@@ -306,9 +313,9 @@ class TestCurrentSessionRecord:
     def test_picks_most_recent_session(self):
         records = [
             _mk_record(session="old", tokens=100,
-                       ts=datetime(2026, 4, 19, tzinfo=timezone.utc)),
+                       ts=datetime(2026, 4, 19, tzinfo=UTC)),
             _mk_record(session="new", tokens=200,
-                       ts=datetime(2026, 4, 20, tzinfo=timezone.utc)),
+                       ts=datetime(2026, 4, 20, tzinfo=UTC)),
         ]
         current = ledger.current_session_record(records)
         assert current is not None
@@ -341,13 +348,13 @@ class TestComputeCapsPayload:
 
 class TestBuildPayload:
     def test_records_outside_week_are_filtered(self):
-        now = datetime(2026, 4, 15, 12, tzinfo=timezone.utc)  # Wednesday
+        now = datetime(2026, 4, 15, 12, tzinfo=UTC)  # Wednesday
         # week_start = Sunday 2026-04-12
         records = [
             _mk_record(family="opus", tokens=400,
-                       ts=datetime(2026, 4, 14, tzinfo=timezone.utc)),  # in-week
+                       ts=datetime(2026, 4, 14, tzinfo=UTC)),  # in-week
             _mk_record(family="opus", tokens=800,
-                       ts=datetime(2026, 4, 1, tzinfo=timezone.utc)),  # too old
+                       ts=datetime(2026, 4, 1, tzinfo=UTC)),  # too old
         ]
         payload = ledger.build_payload(records, caps={}, now=now)
         assert payload["week_records"] == 1
@@ -357,17 +364,17 @@ class TestBuildPayload:
         """current_session picks across ALL records (most recent message),
         not just the week. A user who hasn't run claude in 30 days should
         still see their last session."""
-        now = datetime(2026, 4, 15, tzinfo=timezone.utc)
+        now = datetime(2026, 4, 15, tzinfo=UTC)
         records = [
             _mk_record(session="old", tokens=400,
-                       ts=datetime(2026, 4, 1, tzinfo=timezone.utc)),  # outside week
+                       ts=datetime(2026, 4, 1, tzinfo=UTC)),  # outside week
         ]
         payload = ledger.build_payload(records, caps={}, now=now)
         assert payload["current_session"] is not None
         assert payload["current_session"]["session_id"] == "old"
 
     def test_empty_records_safe(self):
-        now = datetime(2026, 4, 15, tzinfo=timezone.utc)
+        now = datetime(2026, 4, 15, tzinfo=UTC)
         payload = ledger.build_payload([], caps={}, now=now)
         assert payload["total_records"] == 0
         assert payload["week_records"] == 0
@@ -377,7 +384,7 @@ class TestBuildPayload:
     def test_divergence_placeholder_present(self):
         """The divergence field is a placeholder per the #1111 plan -- it
         documents the intent until calibration data exists."""
-        now = datetime(2026, 4, 15, tzinfo=timezone.utc)
+        now = datetime(2026, 4, 15, tzinfo=UTC)
         payload = ledger.build_payload([], caps={}, now=now)
         assert "divergence_placeholder" in payload
 
@@ -425,7 +432,7 @@ class TestMainIntegration:
         # 1800 total tokens (100+200+1000+500) on opus
         (proj / "s.jsonl").write_text(
             json.dumps(_assistant_event(
-                ts=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+                ts=datetime.now(UTC).isoformat().replace("+00:00", "Z"),
             )) + "\n",
             encoding="utf-8",
         )

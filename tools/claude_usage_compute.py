@@ -57,9 +57,15 @@ import argparse
 import json
 import sys
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from assemblyzero.core import alert
 
 PROJECTS_ROOT = Path.home() / ".claude" / "projects"
 
@@ -126,17 +132,36 @@ def detect_family(model: str) -> str:
     return UNKNOWN_FAMILY
 
 
-def parse_timestamp(raw: Any) -> datetime | None:
-    """Parse a Claude-Code-style timestamp (ISO 8601 with Z suffix)."""
-    if not isinstance(raw, str):
-        return None
+def parse_timestamp(raw: Any) -> datetime:
+    """Parse a Claude-Code-style timestamp (ISO 8601 with Z suffix).
+
+    Raises ValueError loudly (and alerts) when missing or unparseable.
+    """
+    if not isinstance(raw, str) or not raw.strip():
+        msg = f"ERROR: missing or non-string usage event timestamp: {raw!r}"
+        print(msg, file=sys.stderr)
+        alert.alert_operator(
+            what="Unparseable timestamp in claude_usage_compute",
+            where="tools/claude_usage_compute.py:parse_timestamp",
+            cause=msg,
+            consequence="refused to silently drop usage record; raised ValueError",
+        )
+        raise ValueError(msg)
     # Python's fromisoformat is permissive enough on 3.11+ but Z suffix
     # needs swap to +00:00.
     text = raw.replace("Z", "+00:00") if raw.endswith("Z") else raw
     try:
         return datetime.fromisoformat(text)
-    except ValueError:
-        return None
+    except ValueError as exc:
+        msg = f"ERROR: unparseable usage event timestamp {raw!r}: {exc}"
+        print(msg, file=sys.stderr)
+        alert.alert_operator(
+            what="Unparseable timestamp in claude_usage_compute",
+            where="tools/claude_usage_compute.py:parse_timestamp",
+            cause=msg,
+            consequence="refused to silently drop usage record; raised ValueError",
+        )
+        raise ValueError(msg) from exc
 
 
 def extract_record(event: dict) -> UsageRecord | None:
@@ -152,8 +177,6 @@ def extract_record(event: dict) -> UsageRecord | None:
     if not isinstance(usage, dict):
         return None
     timestamp = parse_timestamp(event.get("timestamp"))
-    if timestamp is None:
-        return None
     model = str(message.get("model") or "")
     session_id = str(event.get("sessionId") or "")
     return UsageRecord(
@@ -175,7 +198,15 @@ def iter_session_jsonls(projects_root: Path) -> list[Path]:
     session; including them would double-count tokens.
     """
     if not projects_root.is_dir():
-        return []
+        msg = f"ERROR: Claude projects root does not exist or is not a directory: {projects_root}"
+        print(msg, file=sys.stderr)
+        alert.alert_operator(
+            what="Claude projects root directory missing",
+            where="tools/claude_usage_compute.py:iter_session_jsonls",
+            cause=msg,
+            consequence="refused to report zero tokens for missing root; raised FileNotFoundError",
+        )
+        raise FileNotFoundError(msg)
     out: list[Path] = []
     for proj_dir in projects_root.iterdir():
         if not proj_dir.is_dir():
@@ -189,28 +220,42 @@ def iter_session_jsonls(projects_root: Path) -> list[Path]:
 
 def iter_records(path: Path) -> list[UsageRecord]:
     """Stream a single jsonl, returning every usage-bearing assistant
-    message as a UsageRecord. Corrupt lines are skipped silently
-    (the cost-of-best-effort vs. crashing on transient I/O is bounded).
+    message as a UsageRecord. Raises loudly on corrupt JSONL lines or I/O errors.
     """
     records: list[UsageRecord] = []
     try:
         with path.open(encoding="utf-8") as fp:
-            for line in fp:
-                line = line.strip()
+            for line_num, raw_line in enumerate(fp, start=1):
+                line = raw_line.strip()
                 if not line:
                     continue
                 try:
                     event = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
+                except json.JSONDecodeError as exc:
+                    msg = f"ERROR: corrupt JSONL line at {path}:{line_num}: {exc}"
+                    print(msg, file=sys.stderr)
+                    alert.alert_operator(
+                        what="Corrupt JSONL line in Claude session usage log",
+                        where="tools/claude_usage_compute.py:iter_records",
+                        cause=msg,
+                        consequence="refused to undercount tokens; raised ValueError",
+                    )
+                    raise ValueError(msg) from exc
                 if not isinstance(event, dict):
                     continue
                 rec = extract_record(event)
                 if rec is not None:
                     records.append(rec)
-    except OSError:
-        # File disappeared mid-read or permissions changed; nothing to do.
-        pass
+    except OSError as exc:
+        msg = f"ERROR: failed reading Claude session file {path}: {type(exc).__name__}: {exc}"
+        print(msg, file=sys.stderr)
+        alert.alert_operator(
+            what="Failed reading Claude session usage file",
+            where="tools/claude_usage_compute.py:iter_records",
+            cause=msg,
+            consequence="refused to return partial token records; re-raised OSError",
+        )
+        raise
     return records
 
 
@@ -223,7 +268,7 @@ def collect_all_records(projects_root: Path) -> list[UsageRecord]:
 
 def most_recent_sunday(reference: datetime) -> datetime:
     """Return the most recent Sunday 00:00 UTC at or before `reference`."""
-    ref_utc = reference.astimezone(timezone.utc)
+    ref_utc = reference.astimezone(UTC)
     # Python: Monday=0 ... Sunday=6
     weekday = ref_utc.weekday()  # 0=Mon, 6=Sun
     days_since_sunday = (weekday + 1) % 7  # 0 when ref is Sunday
@@ -271,7 +316,7 @@ def current_session_record(records: list[UsageRecord]) -> SessionTotals | None:
         return None
     return max(
         sessions.values(),
-        key=lambda s: (s.last_message or datetime.min.replace(tzinfo=timezone.utc)),
+        key=lambda s: (s.last_message or datetime.min.replace(tzinfo=UTC)),
     )
 
 
@@ -307,7 +352,7 @@ def build_payload(
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Aggregate `records` into the output JSON shape."""
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     week_start = most_recent_sunday(now)
 
     week_records = filter_to_window(records, week_start)
@@ -378,20 +423,31 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    records = collect_all_records(args.projects_root)
-    caps = parse_caps_args(args)
-    payload = build_payload(records, caps)
+    try:
+        records = collect_all_records(args.projects_root)
+        caps = parse_caps_args(args)
+        payload = build_payload(records, caps)
 
-    if args.output:
-        # Append as one JSON line for ledger-style consumption.
-        args.output.parent.mkdir(parents=True, exist_ok=True)
-        with args.output.open("a", encoding="utf-8") as fp:
-            fp.write(json.dumps(payload, default=str) + "\n")
-        print(f"Appended ledger row to {args.output}", file=sys.stderr)
-    else:
-        print(json.dumps(payload, indent=2, default=str))
+        if args.output:
+            # Append as one JSON line for ledger-style consumption.
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            with args.output.open("a", encoding="utf-8") as fp:
+                fp.write(json.dumps(payload, default=str) + "\n")
+            print(f"Appended ledger row to {args.output}", file=sys.stderr)
+        else:
+            print(json.dumps(payload, indent=2, default=str))
 
-    return 0
+        return 0
+    except Exception as exc:  # noqa: BLE001
+        cause = f"{type(exc).__name__}: {exc}"
+        print(f"ERROR: claude_usage_compute failed: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="claude_usage_compute failed",
+            where="tools/claude_usage_compute.py:main",
+            cause=cause,
+            consequence="claude_usage_compute exited 1",
+        )
+        return 1
 
 
 if __name__ == "__main__":

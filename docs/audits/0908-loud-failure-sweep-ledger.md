@@ -1880,19 +1880,19 @@ A file is marked read only after every line of it has been read. Each finding is
 | `tools/backfill_assemblyzero_flag.py:352` | --repos names nothing that exists | prints "No repos" to stdout, exit 0 | loud, stops, alerts | FIXED (#4662): exit non-zero when requested repos are missing (`test_352_missing_requested_repos_exits_1_and_alerts`) |
 | `tools/backfill_assemblyzero_flag.py:364` | per-repo ERROR_* results | printed to stdout only | loud | FIXED (#4662): write errors to stderr at ERROR (`test_364_391_per_repo_errors_written_to_stderr_alert_and_exit_2`) |
 | `tools/backfill_assemblyzero_flag.py:391` | one or more repos errored | exit 2, no alert | alerts | FIXED (#4662): call alert_operator (`test_364_391_per_repo_errors_written_to_stderr_alert_and_exit_2`) |
-| `tools/batch_cleanup_quality_hooks.py:86` | settings.json malformed | returns False; hook files already deleted while settings still reference them, PR proceeds | loud, logged, stops, alerts | raise before any file is removed |
-| `tools/batch_cleanup_quality_hooks.py:149` | no default branch found | status string on stdout, exit 1 at end | loud, alerts | ERROR to stderr and alert_operator |
-| `tools/batch_cleanup_quality_hooks.py:152` | pull fails | ignored; branch cut from stale base | loud, logged, stops, alerts | use check=True |
-| `tools/batch_cleanup_quality_hooks.py:258` | any per-repo step fails, possibly after issue/branch created | stdout ERROR line, partial state left, loop continues | loud, logged, alerts | ERROR to stderr naming partial state and alert_operator |
-| `tools/batch_cleanup_quality_hooks.py:276` | errors occurred | exit 1, no alert | alerts | call alert_operator |
-| `tools/batch_deploy_hooks.py:101` | settings.json malformed | returns False; repo treated as unpatched and redeployed | loud, logged, stops, alerts | raise |
-| `tools/batch_deploy_hooks.py:135` | neither main nor master exists | falls back to current HEAD as the base | loud, logged, stops | raise when no default branch resolves |
-| `tools/batch_deploy_hooks.py:208` | pull fails | ignored | loud, logged, stops, alerts | use check=True |
-| `tools/batch_deploy_hooks.py:243` | existing settings.json malformed | set to None, then whole file overwritten, losing content | loud, logged, stops, alerts | raise instead of overwriting |
-| `tools/batch_deploy_hooks.py:328` | any per-repo step fails | stdout ERROR, continues, partial state | loud, logged, alerts | ERROR to stderr and alert_operator |
-| `tools/batch_deploy_hooks.py:354` | errors occurred | exit 1, no alert | alerts | call alert_operator |
-| `tools/check_requirements_form.py:91` | issue/file cannot be read | ERROR line on stderr, exit 2 | alerts | call alert_operator |
-| `tools/check_requirements_form.py:102` | other exceptions (gh failure, OSError, decode error) | traceback, no alert | alerts | wrap main with an alert_operator handler |
+| `tools/batch_cleanup_quality_hooks.py:86` | settings.json malformed | fixed (#4022): logs ERROR, alerts, and raises ValueError before any file is removed | compliant | done (#4022) |
+| `tools/batch_cleanup_quality_hooks.py:149` | no default branch found | fixed (#4022): logs ERROR to stderr and alerts operator before returning error status | compliant | done (#4022) |
+| `tools/batch_cleanup_quality_hooks.py:152` | pull fails | fixed (#4022): git pull runs with check=True so stale base cannot proceed | compliant | done (#4022) |
+| `tools/batch_cleanup_quality_hooks.py:258` | any per-repo step fails, possibly after issue/branch created | fixed (#4022): logs ERROR to stderr naming partial state and alerts operator | compliant | done (#4022) |
+| `tools/batch_cleanup_quality_hooks.py:276` | errors occurred | fixed (#4022): logs ERROR to stderr, alerts operator, and exits 1 | compliant | done (#4022) |
+| `tools/batch_deploy_hooks.py:101` | settings.json malformed | fixed (#4022/#4024): logs ERROR, alerts, and raises ValueError | compliant | done (#4024) |
+| `tools/batch_deploy_hooks.py:135` | neither main nor master exists | fixed (#4024): logs ERROR, alerts, and raises RuntimeError when no default branch resolves | compliant | done (#4024) |
+| `tools/batch_deploy_hooks.py:208` | pull fails | fixed (#4024): git pull runs with check=True | compliant | done (#4024) |
+| `tools/batch_deploy_hooks.py:243` | existing settings.json malformed | fixed (#4024): logs ERROR, alerts, and raises ValueError instead of overwriting | compliant | done (#4024) |
+| `tools/batch_deploy_hooks.py:328` | any per-repo step fails | fixed (#4024): logs ERROR to stderr and alerts operator | compliant | done (#4024) |
+| `tools/batch_deploy_hooks.py:354` | errors occurred | fixed (#4024): logs ERROR to stderr, alerts operator, and exits 1 | compliant | done (#4024) |
+| `tools/check_requirements_form.py:91` | issue/file cannot be read | fixed (#4028): logs ERROR to stderr, alerts operator, and exits 2 | compliant | done (#4028) |
+| `tools/check_requirements_form.py:102` | other exceptions (gh failure, OSError, decode error) | fixed (#4028): entry-point handler logs ERROR to stderr, alerts operator, and exits 1 | compliant | done (#4028) |
 | `tools/collect-cross-project-metrics.py:106` | config cannot load | logger.error, return 2 | alerts | call alert_operator |
 | `tools/collect-cross-project-metrics.py:113` | token env var empty | WARNING, continues; private repos then fail | loud, stops, alerts | ERROR and stop |
 | `tools/collect-cross-project-metrics.py:145` | a repo's metrics collection fails | WARNING, continues, partial snapshot written | loud, stops, alerts | ERROR, write no partial output, alert |
@@ -2242,24 +2242,24 @@ A file is marked read only after every line of it has been read. Each finding is
 | `tools/batch-workflow.sh:315` | git remote get-url on line 317 fails or is not GitHub | falls back to a hardcoded repo or the raw URL with no message | loud, logged, stops, alerts | Fail with exit 1 when the repo cannot be determined. |
 | `tools/batch-workflow.sh:332` | gh issue list on line 330 fails | its stderr is discarded; under set -e and pipefail the script dies silently; --limit 100 truncates silently | loud, logged, alerts | Capture gh stderr, report it on stderr, alert, and fail on truncation. |
 | `tools/batch-workflow.sh:373` | grep on line 375 matches nothing (empty log dir) | non-zero pipeline under set -e and pipefail ends the script silently | loud, logged, alerts | Tolerate no match explicitly and report real failures on stderr. |
-| `tools/batch_cleanup_security_hooks.py:71` | more repos than the limit | list silently truncated | logged, stops, alerts | Fail when the count equals the limit. |
-| `tools/batch_cleanup_security_hooks.py:94` | settings.json unparseable | returns False; hook files are still deleted and the stale registration stays | loud, logged, stops, alerts | Raise naming the file before any deletion. |
-| `tools/batch_cleanup_security_hooks.py:150` | repo not cloned locally | counted as skipped, exit 0 | loud, logged, stops, alerts | Count as an error. |
-| `tools/batch_cleanup_security_hooks.py:167` | no default branch | status string on stdout, next repo, exit 1 | loud, alerts | ERROR to stderr and alert. |
-| `tools/batch_cleanup_security_hooks.py:171` | pull fails | return code ignored, branch cut from stale main | loud, logged, stops, alerts | Use check=True. |
-| `tools/batch_cleanup_security_hooks.py:200` | settings cleanup fails | return value discarded | loud, logged, stops, alerts | Act on a False result. |
-| `tools/batch_cleanup_security_hooks.py:289` | any step for a repo fails | stdout ERROR, next repo, created issue or branch left behind, exit 1 | loud, alerts | ERROR to stderr with the step, alert, stop. |
-| `tools/campaign_timing_dashboard.py:162` | gh issue view fails | stdout note, empty set, chart rendered without hatching, exit 0 | loud, logged, stops, alerts | Raise with stderr, alert, exit 1. |
-| `tools/campaign_timing_dashboard.py:166` | ledger output is not JSON | empty set returned silently | loud, logged, stops, alerts | Raise with the parse error. |
-| `tools/campaign_timing_dashboard.py:181` | git remote fails or is not GitHub | empty slug passed on to gh | loud, logged, stops, alerts | Raise naming the repo and URL. |
-| `tools/campaign_timing_dashboard.py:201` | no runs found | stdout, exit 1 | loud, alerts | ERROR to stderr and alert. |
-| `tools/claude_spend_lock.py:106` | settings unreadable under --status | reported as a line, exit 0 | loud, stops, alerts | Exit non-zero with ERROR on stderr and alert. |
+| `tools/batch_cleanup_security_hooks.py:71` | more repos than the limit | fixed (#4023): logs ERROR, alerts, and raises RuntimeError when count reaches limit | compliant | done (#4023) |
+| `tools/batch_cleanup_security_hooks.py:94` | settings.json unparseable | fixed (#4023): logs ERROR, alerts, and raises ValueError naming file before any deletion | compliant | done (#4023) |
+| `tools/batch_cleanup_security_hooks.py:150` | repo not cloned locally | fixed (#4023): logs ERROR, alerts, and counts missing clone as an error | compliant | done (#4023) |
+| `tools/batch_cleanup_security_hooks.py:167` | no default branch | fixed (#4023): logs ERROR to stderr and alerts operator | compliant | done (#4023) |
+| `tools/batch_cleanup_security_hooks.py:171` | pull fails | fixed (#4023): git pull runs with check=True | compliant | done (#4023) |
+| `tools/batch_cleanup_security_hooks.py:200` | settings cleanup fails | fixed (#4023): checks cleanup return value, logs ERROR, alerts, and aborts repo | compliant | done (#4023) |
+| `tools/batch_cleanup_security_hooks.py:289` | any step for a repo fails | fixed (#4023): logs ERROR to stderr naming step, alerts operator, and stops batch | compliant | done (#4023) |
+| `tools/campaign_timing_dashboard.py:162` | gh issue view fails | fixed (#4025): logs stderr ERROR, alerts operator, and raises RuntimeError | compliant | done (#4025) |
+| `tools/campaign_timing_dashboard.py:166` | ledger output is not JSON | fixed (#4025): logs ERROR, alerts operator, and raises ValueError | compliant | done (#4025) |
+| `tools/campaign_timing_dashboard.py:181` | git remote fails or is not GitHub | fixed (#4025): logs ERROR, alerts operator, and raises RuntimeError naming repo/URL | compliant | done (#4025) |
+| `tools/campaign_timing_dashboard.py:201` | no runs found | fixed (#4025): logs ERROR to stderr, alerts operator, and exits 1 | compliant | done (#4025) |
+| `tools/claude_spend_lock.py:106` | settings unreadable under --status | fixed (#4030): logs ERROR to stderr, alerts operator, and exits non-zero | compliant | done (#4030) |
 | `tools/claude_spend_lock.py:172` | staged write or replace fails | removes the .tmp and re-raises | compliant | none |
-| `tools/claude_spend_lock.py:214` | one home fails | loop continues to the other home, lock can end half-thrown | stops, alerts | Stop at the first failing home and alert. |
-| `tools/claude_spend_lock.py:238` | settings not usable | stdout, return 2 | loud, alerts | ERROR to stderr and alert. |
-| `tools/claude_spend_lock.py:274` | replace fails | stdout, return 3 | loud, alerts | ERROR to stderr and alert. |
-| `tools/claude_spend_lock.py:278` | read-back mismatch | stdout, return 3 | loud, alerts | ERROR to stderr and alert. |
-| `tools/claude_spend_lock.py:283` | lock file write fails after settings were changed | unhandled exception, half lock, no alert | alerts | Catch, alert naming both halves, exit 1. |
+| `tools/claude_spend_lock.py:214` | one home fails | fixed (#4030): stops at first failing home with stderr ERROR and operator alert | compliant | done (#4030) |
+| `tools/claude_spend_lock.py:238` | settings not usable | fixed (#4030): logs ERROR to stderr, alerts operator, and returns 2 | compliant | done (#4030) |
+| `tools/claude_spend_lock.py:274` | replace fails | fixed (#4030): logs ERROR to stderr, alerts operator, and returns 3 | compliant | done (#4030) |
+| `tools/claude_spend_lock.py:278` | read-back mismatch | fixed (#4030): logs ERROR to stderr, alerts operator, and returns 3 | compliant | done (#4030) |
+| `tools/claude_spend_lock.py:283` | lock file write fails after settings were changed | fixed (#4030): catches failure, logs ERROR + alerts naming both halves, and exits 1 | compliant | done (#4030) |
 | `tools/factory_report.py:88` | --repo does not exist | stdout, exit 0 | loud, logged, stops, alerts | FIXED (#4048): writes ERROR to stderr, calls alert_operator, and exits 1; test_88_missing_repo_errors_alerts_and_exits_1 in tests/unit/test_reporting_tools_loud_failure_4128.py |
 | `tools/factory_report.py:97` | --since unparseable | argparse error on stderr, exit 2 | alerts | FIXED (#4048): calls alert_operator before parser.error exits 2; test_97_unparseable_since_alerts_and_exits_2 in tests/unit/test_reporting_tools_loud_failure_4128.py |
 | `tools/factory_report.py:100` | building the report raises | unhandled, no alert | alerts | FIXED (#4048): main() catches report build/render exceptions, logs ERROR, calls alert_operator, and exits 1; test_100_build_report_exception_alerts_and_exits_1 in tests/unit/test_reporting_tools_loud_failure_4128.py |
@@ -2763,10 +2763,10 @@ A file is marked read only after every line of it has been read. Each finding is
 | `tools/banned_command_sweep.py:88` | reading a command or skill file | WARNING on stderr, file skipped; the sweep can exit 0 | loud, stops, alerts | FIXED (#4666): scan_file logs ERROR to stderr and raises OSError; main() catches, alerts, and exits 2; test_88_unreadable_file_raises_and_main_alerts_exit_2 in tests/unit/test_audit_tools_loud_failure_4666.py |
 | `tools/banned_command_sweep.py:161` | root missing | stderr, return 2, no alert | alerts | FIXED (#4666): main() calls alert_operator before exiting 2; test_161_missing_root_exits_2_and_alerts in tests/unit/test_audit_tools_loud_failure_4666.py |
 | `tools/banned_command_sweep.py:176` | unhandled exceptions | traceback, no alert | alerts | FIXED (#4666): main() entry-point handler logs ERROR to stderr, calls alert_operator, and exits 2; test_176_unhandled_exception_alerts_and_exits_2 in tests/unit/test_audit_tools_loud_failure_4666.py |
-| `tools/cerberus_worker_key.py:58` | wrangler secret put fails | stderr, exit 1, no alert | alerts | Call alert_operator before exiting. |
-| `tools/cerberus_worker_key.py:65` | npx missing | stderr, exit 1, no alert | alerts | Call alert_operator before exiting. |
-| `tools/cerberus_worker_key.py:78` | wrangler secret list fails | returncode never checked; prints whatever stdout holds and exits 0 | loud, logged, stops, alerts | Check returncode and fail loudly. |
-| `tools/cerberus_worker_key.py:85` | unhandled (decrypt, PEM parse) | traceback, no alert | alerts | Entry-point handler that calls alert_operator. |
+| `tools/cerberus_worker_key.py:58` | wrangler secret put fails | fixed (#4026): logs ERROR to stderr, alerts operator, and exits 1 | compliant | done (#4026) |
+| `tools/cerberus_worker_key.py:65` | npx missing | fixed (#4026): logs ERROR to stderr, alerts operator, and exits 1 | compliant | done (#4026) |
+| `tools/cerberus_worker_key.py:78` | wrangler secret list fails | fixed (#4026): checks returncode, logs ERROR to stderr, alerts operator, and exits 1 | compliant | done (#4026) |
+| `tools/cerberus_worker_key.py:85` | unhandled (decrypt, PEM parse) | fixed (#4026): entry-point handler logs ERROR to stderr, alerts operator, and exits 1 | compliant | done (#4026) |
 | `tools/claude-usage-scraper.py:37` | pywinpty import | winpty=None by documented contract; main() calls _require_winpty (line 368), which exits 1 before any use | compliant | none |
 | `tools/claude-usage-scraper.py:49` | pywinpty not installed | error JSON on stdout, exit 1 | loud, alerts | Also write an ERROR to stderr and alert_operator. |
 | `tools/claude-usage-scraper.py:177` | PTY read raises | reader thread stops silently, so the later parse failure loses the cause | loud, logged, alerts | Record the exception and surface it as the scrape error. |
@@ -2778,11 +2778,11 @@ A file is marked read only after every line of it has been read. Each finding is
 | `tools/claude-usage-scraper.py:345` | graceful /exit of claude fails | falls back to terminate, silently | loud, logged, alerts | Log the cleanup failure at ERROR. |
 | `tools/claude-usage-scraper.py:348` | terminate fails | pass; a claude process may be left running | loud, logged, alerts | Log at ERROR and alert. |
 | `tools/claude-usage-scraper.py:414` | any scrape failure | exit 1 with the reason only in stdout JSON and the log; no alert | loud, alerts | Write the ERROR line to stderr and call alert_operator on failure. |
-| `tools/claude_usage_compute.py:138` | timestamp unparseable | None; the usage record is dropped as if it were a non-usage event | loud, logged, stops, alerts | Raise naming the event. |
-| `tools/claude_usage_compute.py:177` | projects root missing | returns []; the payload reports zero tokens, exit 0 | loud, logged, stops, alerts | Raise when the root is absent. |
-| `tools/claude_usage_compute.py:204` | corrupt jsonl line | skipped silently, so token totals undercount | loud, logged, stops, alerts | Raise or count and fail. |
-| `tools/claude_usage_compute.py:211` | reading a session file | pass; partial records returned, the rest lost | loud, logged, stops, alerts | Raise. |
-| `tools/claude_usage_compute.py:398` | unhandled (int() on usage fields, output write) | traceback, no alert | alerts | Entry-point handler that calls alert_operator. |
+| `tools/claude_usage_compute.py:138` | timestamp unparseable | fixed (#4031): logs ERROR, alerts operator, and raises ValueError naming event | compliant | done (#4031) |
+| `tools/claude_usage_compute.py:177` | projects root missing | fixed (#4031): logs ERROR, alerts operator, and raises FileNotFoundError | compliant | done (#4031) |
+| `tools/claude_usage_compute.py:204` | corrupt jsonl line | fixed (#4031): logs ERROR, alerts operator, and raises ValueError naming file/line | compliant | done (#4031) |
+| `tools/claude_usage_compute.py:211` | reading a session file | fixed (#4031): logs ERROR, alerts operator, and raises OSError | compliant | done (#4031) |
+| `tools/claude_usage_compute.py:398` | unhandled (int() on usage fields, output write) | fixed (#4031): entry-point handler logs ERROR to stderr, alerts operator, and exits 1 | compliant | done (#4031) |
 | `tools/clean_transcript.py:235` | --fix-spaces requested without wordninja | silently a no-op; stats report 0 fixed | loud, logged, stops, alerts | FIXED (#4032): fix_merged_spaces raises RuntimeError when wordninja is unavailable; test_235_fix_spaces_without_wordninja_raises in tests/unit/test_reporting_tools_loud_failure_4128.py |
 | `tools/clean_transcript.py:347` | input missing | stdout, exit 1 | loud, alerts | FIXED (#4032): writes ERROR to stderr and calls alert_operator before exiting 1; test_347_missing_input_errors_alerts_and_exits_1 in tests/unit/test_reporting_tools_loud_failure_4128.py |
 | `tools/clean_transcript.py:364` | unhandled (read/write errors) | traceback, no alert | alerts | FIXED (#4032): main() entry-point handler logs ERROR to stderr, calls alert_operator, and exits 1; test_364_unhandled_read_error_alerts_and_exits_1 in tests/unit/test_reporting_tools_loud_failure_4128.py |

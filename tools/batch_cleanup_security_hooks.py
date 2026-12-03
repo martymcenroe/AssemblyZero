@@ -24,6 +24,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from assemblyzero.core import alert
 from assemblyzero.core.projects_root import PROJECTS as PROJECTS_ROOT  # #3609
 
 # Hook files being removed (now global)
@@ -50,10 +51,13 @@ Part of AssemblyZero #872 (consolidate per-repo security hooks to global).
 BRANCH_PREFIX = "cleanup-security-hooks"
 
 
+REPO_LIST_LIMIT = 200
+
+
 def run(cmd: list[str], cwd: str | None = None, check: bool = True) -> subprocess.CompletedProcess:
     """Run a command and return the result."""
     result = subprocess.run(
-        cmd, capture_output=True, text=True, cwd=cwd,
+        cmd, check=False, capture_output=True, text=True, cwd=cwd,
         encoding="utf-8", errors="replace"
     )
     if check and result.returncode != 0:
@@ -68,16 +72,50 @@ def list_repos(owner: str) -> list[str]:
     """List all non-archived repos for the owner."""
     result = run([
         "gh", "repo", "list", owner,
-        "--limit", "200", "--no-archived",
+        "--limit", str(REPO_LIST_LIMIT), "--no-archived",
         "--json", "name", "--jq", ".[].name"
     ])
-    return [r.strip() for r in result.stdout.strip().split("\n") if r.strip()]
+    repos = [r.strip() for r in result.stdout.strip().split("\n") if r.strip()]
+    if len(repos) >= REPO_LIST_LIMIT:
+        msg = (
+            f"ERROR: gh repo list returned {len(repos)} repos (hit limit {REPO_LIST_LIMIT}); "
+            "list may be truncated"
+        )
+        print(msg, file=sys.stderr)
+        alert.alert_operator(
+            what="Repo list hit truncation limit in batch_cleanup_security_hooks",
+            where="tools/batch_cleanup_security_hooks.py:list_repos",
+            cause=msg,
+            consequence="refused to run on truncated fleet list; raised RuntimeError",
+        )
+        raise RuntimeError(msg)
+    return repos
 
 
 def repo_has_hooks_to_clean(repo_path: Path) -> bool:
     """Check if repo has per-repo security hooks that need removal."""
     hooks_dir = repo_path / ".claude" / "hooks"
     return any((hooks_dir / f).exists() for f in HOOK_FILES_TO_REMOVE)
+
+
+def _validate_settings_json(repo_path: Path) -> None:
+    """Validate .claude/settings.json parses cleanly before deleting hook files."""
+    settings_path = repo_path / ".claude" / "settings.json"
+    if not settings_path.exists():
+        return
+    try:
+        json.loads(settings_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        msg = f"ERROR: unparseable settings.json at {settings_path}: {exc}"
+        print(msg, file=sys.stderr)
+        alert.alert_operator(
+            what="Unparseable .claude/settings.json blocked security-hook cleanup",
+            where="tools/batch_cleanup_security_hooks.py:clean_settings_json",
+            cause=msg,
+            consequence="stopped before deleting any hook files; raised ValueError",
+            repo=str(repo_path),
+        )
+        raise ValueError(msg) from exc
 
 
 def clean_settings_json(repo_path: Path) -> bool:
@@ -91,8 +129,17 @@ def clean_settings_json(repo_path: Path) -> bool:
 
     try:
         settings = json.loads(settings_path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError:
-        return False
+    except json.JSONDecodeError as exc:
+        msg = f"ERROR: unparseable settings.json at {settings_path}: {exc}"
+        print(msg, file=sys.stderr)
+        alert.alert_operator(
+            what="Unparseable .claude/settings.json during security-hook cleanup",
+            where="tools/batch_cleanup_security_hooks.py:clean_settings_json",
+            cause=msg,
+            consequence="refused to leave stale hook registration; raised ValueError",
+            repo=str(repo_path),
+        )
+        raise ValueError(msg) from exc
 
     hooks = settings.get("hooks", {})
     pre_tool_use = hooks.get("PreToolUse", [])
@@ -147,7 +194,16 @@ def cleanup_repo(owner: str, repo_name: str, dry_run: bool) -> str:
     """Remove per-repo security hooks from a single repo. Returns status."""
     repo_path = PROJECTS_ROOT / repo_name
     if not repo_path.exists() or not (repo_path / ".git").exists():
-        return "SKIP (not cloned)"
+        msg = f"ERROR: {repo_name} is not cloned locally at {repo_path}"
+        print(msg, file=sys.stderr)
+        alert.alert_operator(
+            what="Target repository not cloned locally",
+            where="tools/batch_cleanup_security_hooks.py:cleanup_repo",
+            cause=msg,
+            consequence="counted repo as ERROR instead of skipped; run will exit 1",
+            repo=repo_name,
+        )
+        return f"ERROR: not cloned ({repo_path})"
 
     if not repo_has_hooks_to_clean(repo_path):
         return "SKIP (no hooks to clean)"
@@ -157,6 +213,9 @@ def cleanup_repo(owner: str, repo_name: str, dry_run: bool) -> str:
         found = [f for f in HOOK_FILES_TO_REMOVE if (hooks_dir / f).exists()]
         return f"WOULD CLEAN ({', '.join(found)})"
 
+    # Validate settings.json BEFORE touching git or deleting hook files (#4023).
+    _validate_settings_json(repo_path)
+
     # Get default branch
     for branch in ["main", "master"]:
         check = run(["git", "rev-parse", "--verify", branch], cwd=str(repo_path), check=False)
@@ -164,11 +223,20 @@ def cleanup_repo(owner: str, repo_name: str, dry_run: bool) -> str:
             default_branch = branch
             break
     else:
+        msg = f"ERROR: {repo_name}: no main/master branch found in {repo_path}"
+        print(msg, file=sys.stderr)
+        alert.alert_operator(
+            what="No default branch found during security-hook cleanup",
+            where="tools/batch_cleanup_security_hooks.py:cleanup_repo",
+            cause=msg,
+            consequence="repo failed as ERROR; run will exit 1",
+            repo=repo_name,
+        )
         return "ERROR: no main/master branch"
 
     # Ensure on default branch and up to date
     run(["git", "checkout", default_branch], cwd=str(repo_path))
-    run(["git", "pull", "--ff-only"], cwd=str(repo_path), check=False)
+    run(["git", "pull", "--ff-only"], cwd=str(repo_path), check=True)
 
     # Create issue
     result = run([
@@ -196,8 +264,23 @@ def cleanup_repo(owner: str, repo_name: str, dry_run: bool) -> str:
     if hooks_dir.exists() and not any(hooks_dir.iterdir()):
         hooks_dir.rmdir()
 
-    # Clean settings.json
-    clean_settings_json(repo_path)
+    # Clean settings.json and verify cleanup acted if settings existed (#4023).
+    settings_existed = (repo_path / ".claude" / "settings.json").exists()
+    settings_cleaned = clean_settings_json(repo_path)
+    if settings_existed and not settings_cleaned:
+        msg = (
+            f"ERROR: {repo_name}: settings.json existed at {repo_path / '.claude' / 'settings.json'} "
+            "but clean_settings_json returned False (no hook entries cleaned)"
+        )
+        print(msg, file=sys.stderr)
+        alert.alert_operator(
+            what="settings.json cleanup returned False during security-hook cleanup",
+            where="tools/batch_cleanup_security_hooks.py:cleanup_repo",
+            cause=msg,
+            consequence="stopped before committing partial hook removal; raised RuntimeError",
+            repo=repo_name,
+        )
+        raise RuntimeError(msg)
 
     # Remove empty .claude directory (only if nothing remains)
     claude_dir = repo_path / ".claude"
@@ -252,15 +335,16 @@ def cleanup_repo(owner: str, repo_name: str, dry_run: bool) -> str:
     return f"CLEANED ({', '.join(removed_files)}) -- Issue #{issue_number}, PR {pr_url}"
 
 
-def main() -> int:
-    sys.stdout.reconfigure(encoding="utf-8")
+def main(argv: list[str] | None = None) -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
 
     parser = argparse.ArgumentParser(description="Batch cleanup per-repo security hooks")
     parser.add_argument("--owner", default="martymcenroe", help="GitHub owner")
     parser.add_argument("--dry-run", action="store_true",
                         help="Show what would be done without making changes")
     parser.add_argument("--repo", help="Clean a single repo (for testing)")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     print(f"Security Hook Cleanup -- {'DRY RUN' if args.dry_run else 'LIVE'}")
     print(f"Owner: {args.owner}")
@@ -286,9 +370,21 @@ def main() -> int:
             status = cleanup_repo(args.owner, repo_name, args.dry_run)
             results[repo_name] = status
             print(f"  [{repo_name}] {status}")
-        except Exception as e:
-            results[repo_name] = f"ERROR: {e}"
-            print(f"  [{repo_name}] ERROR: {e}")
+        except Exception as e:  # noqa: BLE001
+            cause = f"{type(e).__name__}: {e}"
+            results[repo_name] = f"ERROR: {cause}"
+            print(
+                f"ERROR: [{repo_name}] security-hook cleanup failed (stopping batch; inspect repo/GitHub for partial state): {cause}",
+                file=sys.stderr,
+            )
+            alert.alert_operator(
+                what=f"Security-hook cleanup failed for {repo_name}",
+                where="tools/batch_cleanup_security_hooks.py:main",
+                cause=cause,
+                consequence="stopped remaining repos in batch; will exit 1",
+                repo=repo_name,
+            )
+            break
 
     # Summary
     print()
@@ -306,13 +402,13 @@ def main() -> int:
     print(f"  Total:   {len(results)}")
 
     if errors:
-        print()
-        print("ERRORS:")
+        print("\nERRORS:", file=sys.stderr)
         for repo, status in sorted(results.items()):
             if status.startswith("ERROR"):
-                print(f"  {repo}: {status}")
+                print(f"  ERROR: {repo}: {status}", file=sys.stderr)
+        return 1
 
-    return 1 if errors else 0
+    return 0
 
 
 if __name__ == "__main__":
