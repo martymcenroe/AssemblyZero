@@ -33,6 +33,18 @@ if str(TOOLS) not in sys.path:
 import speedrun_reset
 import speedrun_roll
 
+
+@pytest.fixture(autouse=True)
+def _fake_ses_client(monkeypatch):
+    """#4601: loud-failure alerts never reach real SES in unit tests."""
+    from assemblyzero.core import alert
+
+    class _FakeSES:
+        def send_email(self, **_kw):
+            return {"MessageId": "fake"}
+
+    monkeypatch.setattr(alert, "_ses_client", lambda: _FakeSES())
+
 from assemblyzero.workflows.orchestrator import resume
 
 # ---------------------------------------------------------------------------
@@ -288,10 +300,13 @@ class TestTheResetRefusesUnderALiveOrchestrator:
     def test_no_lock_at_all_does_not_block(self, repo, az):
         speedrun_reset.refuse_if_orchestrator_is_live(repo, 4)
 
-    def test_a_corrupt_lock_does_not_block(self, repo, az):
+    def test_a_corrupt_lock_refuses_loudly(self, repo, az):
+        """#4601: an unreadable or corrupt lock raises loudly so destructive
+        reset refuses instead of assuming no live orchestrator."""
         path = az / ".assemblyzero" / "orchestrator" / "locks" / "4.lock"
         path.write_text("{not json", encoding="utf-8")
-        speedrun_reset.refuse_if_orchestrator_is_live(repo, 4)
+        with pytest.raises(RuntimeError, match="Unreadable or corrupt orchestration lock"):
+            speedrun_reset.refuse_if_orchestrator_is_live(repo, 4)
 
     def test_another_issues_live_lock_does_not_block_this_one(
         self, repo, az, monkeypatch
@@ -360,8 +375,11 @@ class TestLiveOrchestratorPid:
         monkeypatch.chdir(az)
         assert resume.live_orchestrator_pid(4) == 36848
 
-    def test_a_lock_with_no_pid_field_is_not_a_live_run(self, repo, az, monkeypatch):
+    def test_a_lock_with_no_pid_field_raises_loudly(self, repo, az, monkeypatch):
+        """#4601: a corrupt/incomplete lock file raises loudly instead of
+        silently reporting no live run to a destructive caller."""
         path = az / ".assemblyzero" / "orchestrator" / "locks" / "4.lock"
         path.write_text(json.dumps({"hostname": "h"}), encoding="utf-8")
         monkeypatch.chdir(az)
-        assert resume.live_orchestrator_pid(4) is None
+        with pytest.raises(RuntimeError, match="missing 'pid'"):
+            resume.live_orchestrator_pid(4)

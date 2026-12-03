@@ -156,6 +156,10 @@ def test_a_full_suite_regression_is_not_a_pass() -> None:
     {"previous_green_failures": "not a list"},
     {"full_suite_regressions": 3},
 ])
-def test_an_unanswerable_state_never_invents_a_failure(sub_result: dict) -> None:
-    """A verdict check must not turn a genuine pass into a spurious halt."""
-    assert _unresolved_test_failures(sub_result) == 0
+def test_an_unmeasured_state_returns_none_distinct_from_zero(
+    sub_result: dict, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#4602: absent or unreadable green-phase measurement keys return None
+    (distinct from 0) and log ERROR so an unmeasured run never counts as clean."""
+    assert _unresolved_test_failures(sub_result) is None
+    assert "ERROR:" in capsys.readouterr().err

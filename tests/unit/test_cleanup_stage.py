@@ -9,9 +9,23 @@ deletes the now-redundant LLD/spec working-tree copies once the LLD landed
 """
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from assemblyzero.workflows.orchestrator import stages
 from assemblyzero.workflows.orchestrator.config import get_default_config
 from assemblyzero.workflows.orchestrator.state import STAGE_ORDER, create_initial_state
+
+
+@pytest.fixture(autouse=True)
+def _fake_ses_client(monkeypatch):
+    """#4602: loud-failure alerts never reach real SES in unit tests."""
+    from assemblyzero.core import alert
+
+    class _FakeSES:
+        def send_email(self, **_kw):
+            return {"MessageId": "fake"}
+
+    monkeypatch.setattr(alert, "_ses_client", lambda: _FakeSES())
 
 
 def _resp(returncode=0, stdout="", stderr=""):
@@ -54,16 +68,17 @@ def test_cleanup_deletes_and_removes_when_the_lld_landed(tmp_path):
     assert new_state["current_stage"] == "done"
 
 
-def test_cleanup_without_a_landed_lld_keeps_the_copies(tmp_path):
-    """No landed LLD: the working-tree copies are the only copies and are NOT
-    deleted; the stage still passes and the worktrees are still removed."""
+def test_cleanup_without_a_landed_lld_fails_and_keeps_the_copies(tmp_path):
+    """#4602: No landed LLD fails cleanup loudly instead of passing without verifying
+    LLD landing; working-tree copies are not deleted."""
     state = _state(tmp_path)  # lld_pr_url == "" from create_initial_state
     with patch.object(stages, "_delete_landed_working_copies") as m_del, \
          patch.object(stages, "_remove_orchestrator_worktrees") as m_rm:
         new_state = stages.run_cleanup_stage(state)
     m_del.assert_not_called()
     m_rm.assert_called_once()
-    assert new_state["stage_results"]["cleanup"]["status"] == "passed"
+    assert new_state["stage_results"]["cleanup"]["status"] == "failed"
+    assert "lld_pr_url" in new_state["stage_results"]["cleanup"]["error_message"]
 
 
 def test_cleanup_merges_nothing(tmp_path):
@@ -191,7 +206,7 @@ def test_lld_stage_captures_lld_pr_url(tmp_path):
     with patch(
         "assemblyzero.workflows.requirements.graph.create_requirements_graph",
         return_value=_Graph(),
-    ):
+    ), patch.object(stages, "fetch_issue_body", return_value="issue body"):
         new_state = stages.run_lld_stage(state)
 
     assert new_state.get("lld_pr_url") == "https://github.com/o/r/pull/9", (
@@ -212,7 +227,12 @@ def test_cleanup_confirms_the_impl_squash_on_the_base(tmp_path):
         seen.append((sha, base))
         return True
 
-    state = _state(tmp_path, impl_squash_sha="abc1234", base_branch="arc")
+    state = _state(
+        tmp_path,
+        lld_pr_url="https://github.com/o/r/pull/9",
+        impl_squash_sha="abc1234",
+        base_branch="arc",
+    )
     state["impl_pr_url"] = "https://github.com/o/r/pull/155"
     with patch.object(stages, "_squash_on_base", side_effect=fake_check), \
          patch.object(stages, "_delete_landed_working_copies"), \
@@ -226,7 +246,7 @@ def test_cleanup_confirms_the_impl_squash_on_the_base(tmp_path):
 def test_an_unconfirmed_impl_squash_fails_the_stage(tmp_path):
     """Reporting an unlanded implementation as green is exactly how the gap
     stayed invisible (#2011)."""
-    state = _state(tmp_path)
+    state = _state(tmp_path, lld_pr_url="https://github.com/o/r/pull/9")
     state["impl_pr_url"] = "https://github.com/o/r/pull/155"
     with patch.object(stages, "_squash_on_base", return_value=False), \
          patch.object(stages, "_delete_landed_working_copies"), \
@@ -238,10 +258,9 @@ def test_an_unconfirmed_impl_squash_fails_the_stage(tmp_path):
     assert "cannot accumulate" in result.get("error_message", "")
 
 
-def test_a_cleanup_hiccup_without_an_impl_pr_still_passes(tmp_path):
-    """Best-effort housekeeping keeps its old contract; only the landing is
-    load-bearing."""
-    state = _state(tmp_path)
+def test_a_cleanup_hiccup_without_an_impl_pr_still_passes_when_lld_landed(tmp_path):
+    """#4602: with LLD landing verified and no impl_pr_url, cleanup passes."""
+    state = _state(tmp_path, lld_pr_url="https://github.com/o/r/pull/9")
     with patch.object(stages, "_squash_on_base", return_value=False), \
          patch.object(stages, "_delete_landed_working_copies"), \
          patch.object(stages, "_remove_orchestrator_worktrees"):

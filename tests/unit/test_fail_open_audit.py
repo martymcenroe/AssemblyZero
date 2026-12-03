@@ -26,9 +26,9 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 
-import audit_fail_open as cli  # noqa: E402
+import audit_fail_open as cli
 
-from assemblyzero.core.fail_open_audit import (  # noqa: E402
+from assemblyzero.core.fail_open_audit import (
     CATEGORY_HANDLER,
     CATEGORY_UNMET_PRECONDITION,
     CATEGORY_VACUOUS_PASS,
@@ -647,14 +647,21 @@ class TestTheRepoGate:
         assert not ok
         assert [f.key for f in fresh] == [undeclared[0].key]
 
-    def test_a_declared_site_does_not_need_a_baseline_entry(self, repo_scan):
-        """The escape hatch has to work, or the only way to clear a finding is
-        to edit the baseline -- which would make the marker decorative."""
+    def test_a_declared_site_does_not_need_a_baseline_entry(self, repo_scan, tmp_path):
+        """ADR 0236 withdrew `# fail-open:` tags across the repo (#3581/#4602), so
+        no declared sites remain in tree; a synthetic declared finding scanned
+        through the real classifier still passes against an empty baseline."""
         findings, _ = repo_scan
         declared = [f for f in findings if f.declared]
-        assert declared, "at least one site should be ruled on by now"
+        assert declared == [], f"withdrawn # fail-open: tags remain: {declared}"
 
-        ok, _ = cli.check(declared, set())
+        synthetic = _findings(
+            tmp_path,
+            "def f():\n    try:\n        return 1\n    except OSError:\n"
+            "        # fail-open: synthetic escape-hatch check\n        return 0\n",
+        )
+        assert len(synthetic) == 1 and synthetic[0].declared
+        ok, _ = cli.check(synthetic, set())
 
         assert ok, "a ruled site must pass against an empty baseline"
 

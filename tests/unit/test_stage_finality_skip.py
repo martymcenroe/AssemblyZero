@@ -22,6 +22,19 @@ from assemblyzero.workflows.orchestrator import stages
 from assemblyzero.workflows.orchestrator.state import OrchestrationState
 from assemblyzero.workflows.requirements.audit import save_settlement
 
+
+@pytest.fixture(autouse=True)
+def _fake_ses_client(monkeypatch):
+    """#4602: loud-failure alerts never reach real SES in unit tests."""
+    from assemblyzero.core import alert
+
+    class _FakeSES:
+        def send_email(self, **_kw):
+            return {"MessageId": "fake"}
+
+    monkeypatch.setattr(alert, "_ses_client", lambda: _FakeSES())
+
+
 ISSUE = 331
 
 TABLE = """\
@@ -259,15 +272,18 @@ class TestSettleStage:
     def test_a_stage_that_cannot_settle_is_a_no_op(self, repo, state) -> None:
         stages.settle_stage(state, "impl", "", "")  # must not raise
 
-    def test_settlement_failure_never_fails_the_stage(
-        self, repo, lld, state, monkeypatch, capsys
+    def test_settlement_failure_raises_loudly(
+        self, repo, lld, state, body_is, monkeypatch, capsys
     ) -> None:
-        """A stage that passed its gate stays passed."""
+        """#4602: writing the settlement record failing logs ERROR, alerts, and raises."""
+        body_is(BODY)
+
         def boom(*_a, **_k):
             raise OSError("disk full")
 
         monkeypatch.setattr(
             "assemblyzero.workflows.requirements.audit.save_settlement", boom
         )
-        stages.settle_stage(state, "lld", str(lld), "APPROVED")  # must not raise
-        assert "settlement not recorded" in capsys.readouterr().out
+        with pytest.raises(OSError, match="disk full"):
+            stages.settle_stage(state, "lld", str(lld), "APPROVED")
+        assert "ERROR:" in capsys.readouterr().err

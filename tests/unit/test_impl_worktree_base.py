@@ -16,6 +16,7 @@ observable output distinguishes "carved from the right base" from "carved from
 whatever was checked out" until a whole roll has run and silently built nothing.
 """
 
+import contextlib
 import subprocess
 from pathlib import Path
 from unittest.mock import patch
@@ -26,6 +27,18 @@ from assemblyzero.utils.git import GitBranchError
 from assemblyzero.workflows.orchestrator import stages
 
 
+@pytest.fixture(autouse=True)
+def _fake_ses_client(monkeypatch):
+    """#4602: loud-failure alerts never reach real SES in unit tests."""
+    from assemblyzero.core import alert
+
+    class _FakeSES:
+        def send_email(self, **_kw):
+            return {"MessageId": "fake"}
+
+    monkeypatch.setattr(alert, "_ses_client", lambda: _FakeSES())
+
+
 def _completed(returncode=0, stdout="", stderr=""):
     # mock-ok: subprocess boundary, and a REAL CompletedProcess (standard 0024).
     return subprocess.CompletedProcess(
@@ -34,13 +47,16 @@ def _completed(returncode=0, stdout="", stderr=""):
 
 
 class _Recorder:
-    """Captures every run_command argv, succeeding for all of them."""
+    """Captures every run_command argv, reporting absent leftover branch for show-ref."""
 
     def __init__(self):
         self.calls: list[list[str]] = []
 
     def __call__(self, cmd, *args, **kwargs):
-        self.calls.append(list(cmd) if isinstance(cmd, list) else [cmd])
+        cmd_list = list(cmd) if isinstance(cmd, list) else [cmd]
+        self.calls.append(cmd_list)
+        if "show-ref" in cmd_list:
+            return _completed(returncode=1)
         return _completed()
 
     def worktree_add(self) -> list[str] | None:
@@ -63,14 +79,20 @@ def state(tmp_path):
 
 def _run_impl(state, recorder, worktree_missing=True):
     """Drive run_impl_stage far enough to issue the worktree add."""
+    wt_path = stages.worktree_path_for(state["issue_number"], state.get("target_repo"))
+    real_is_dir = Path.is_dir
+
+    def _is_dir(self):
+        if self == wt_path:
+            return not worktree_missing
+        return real_is_dir(self)
+
     with patch.object(stages, "run_command", recorder), \
-         patch.object(Path, "is_dir", return_value=not worktree_missing):
-        try:
-            stages.run_impl_stage(state)
-        except Exception:
-            # Downstream stage work (provisioning, workflow invocation) is not
-            # under test; the worktree add has already been recorded.
-            pass
+         patch.object(Path, "is_dir", _is_dir), \
+         contextlib.suppress(Exception):
+        # Downstream stage work (provisioning, workflow invocation) is not
+        # under test; the worktree add has already been recorded.
+        stages.run_impl_stage(state)
     return recorder.worktree_add()
 
 
@@ -117,13 +139,17 @@ class TestBaseIsNamedExplicitly:
         class _FetchRefused(_Recorder):
             def __call__(self, cmd, *args, **kwargs):
                 self.calls.append(list(cmd))
+                if "show-ref" in cmd:
+                    return _completed(returncode=1)
                 if "fetch" in cmd:
                     return _completed(returncode=1, stderr="fatal: could not read from remote")
                 return _completed()
 
         recorder = _FetchRefused()
+        wt_path = stages.worktree_path_for(state["issue_number"], state.get("target_repo"))
+        real_is_dir = Path.is_dir
         with patch.object(stages, "run_command", recorder), \
-             patch.object(Path, "is_dir", return_value=False):
+             patch.object(Path, "is_dir", lambda self: False if self == wt_path else real_is_dir(self)):
             new_state = stages.run_impl_stage(state)
 
         assert recorder.worktree_add() is None, "no worktree may be cut from a stale ref"
@@ -146,34 +172,38 @@ class TestFallbackWhenStateCarriesNoBase:
 
         assert cmd[-1] == "main", cmd
 
-    def test_detached_head_keeps_the_previous_ambient_behaviour(
+    def test_detached_head_fails_the_stage_loudly(
         self, state, capsys
     ):
-        """Resolving the base is an improvement, not a new failure mode: a repo
-        git cannot answer for must not start failing rolls."""
+        """#4602: an unresolved base branch fails the impl stage loudly rather
+        than silently carving a worktree from ambient HEAD."""
+        recorder = _Recorder()
         with patch.object(
             stages, "current_branch", side_effect=GitBranchError("detached")
-        ):
-            cmd = _run_impl(state, _Recorder())
+        ), patch.object(stages, "run_command", recorder):
+            new_state = stages.run_impl_stage(state)
 
-        assert cmd is not None
-        assert cmd[-1] == "issue-4", cmd  # -b <name>, no trailing base ref
-        out = capsys.readouterr().out
-        assert "base branch unresolved" in out
+        assert recorder.worktree_add() is None
+        res = new_state["stage_results"]["impl"]
+        assert res["status"] == "failed"
+        assert "Base branch unresolved" in res["error_message"]
+        assert "ERROR:" in capsys.readouterr().err
 
     @pytest.mark.parametrize(
         "error", [FileNotFoundError("no such dir"), NotADirectoryError("nope")]
     )
-    def test_unrunnable_target_path_does_not_fail_the_stage(self, state, error):
-        """A target_repo git cannot chdir into raises OSError, not
-        GitBranchError. Letting that escape aborted the stage before it issued
-        a single command -- caught by the existing orchestrator suite when the
-        first version of this change only handled GitBranchError."""
-        with patch.object(stages, "current_branch", side_effect=error):
-            cmd = _run_impl(state, _Recorder())
+    def test_unrunnable_target_path_fails_the_stage_loudly(self, state, error):
+        """#4602: an OSError resolving base branch fails the impl stage loudly
+        and never attempts to carve from ambient HEAD."""
+        recorder = _Recorder()
+        with patch.object(stages, "current_branch", side_effect=error), \
+             patch.object(stages, "run_command", recorder):
+            new_state = stages.run_impl_stage(state)
 
-        assert cmd is not None, "the worktree add must still be attempted"
-        assert cmd[-1] == "issue-4", cmd
+        assert recorder.worktree_add() is None
+        res = new_state["stage_results"]["impl"]
+        assert res["status"] == "failed"
+        assert "Base branch unresolved" in res["error_message"]
 
 
 class TestExistingWorktreeUntouched:

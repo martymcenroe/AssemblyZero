@@ -23,32 +23,31 @@ from unittest.mock import patch
 from assemblyzero.core.recovery_plan import RecoveryPlan
 from assemblyzero.workflows.orchestrator import stages as stages_mod
 
-
 # ---------------------------------------------------------------------------
 # #2299 — the halt block's Error field
 # ---------------------------------------------------------------------------
 
 
 def _plan(**over) -> RecoveryPlan:
-    base = dict(
-        issue_number=7,
-        workflow="implementation_spec",
-        stage="N5_review_iter3",
-        error_type="unknown",
-        error_message=(
+    base = {
+        "issue_number": 7,
+        "workflow": "implementation_spec",
+        "stage": "N5_review_iter3",
+        "error_type": "unknown",
+        "error_message": (
             "Iteration cap: 3 revision(s) ended with 1 unresolved completeness "
             "check(s). Unfixed: Functions missing input/output examples: "
             "`test_req_10()`, `test_req_11()`"
         ),
-        is_transient=False,
-        state_path="/tmp/state.json",
-        cost_spent_usd=0.0,
-        cost_budget_usd=0.0,
-        halted_at="2026-08-13T16:07:00Z",
-        resume_command="orchestrate --issue 7 --resume-from spec",
-        earliest_retry="",
-        recommendation="Fix the unresolved checks and re-run.",
-    )
+        "is_transient": False,
+        "state_path": "/tmp/state.json",
+        "cost_spent_usd": 0.0,
+        "cost_budget_usd": 0.0,
+        "halted_at": "2026-08-13T16:07:00Z",
+        "resume_command": "orchestrate --issue 7 --resume-from spec",
+        "earliest_retry": "",
+        "recommendation": "Fix the unresolved checks and re-run.",
+    }
     base.update(over)
     return RecoveryPlan(**base)
 
@@ -128,7 +127,8 @@ def _run_spec_stage(tmp_path, sub_result):
 
     with patch.object(
         specgraph, "create_implementation_spec_graph", lambda: _FakeApp(sub_result)
-    ), patch.object(stages_mod, "_ride_spec_on_lld_pr", lambda **k: None), \
+    ), patch.object(stages_mod, "_ride_spec_on_lld_pr", lambda **k: True), \
+            patch.object(stages_mod, "fetch_issue_body", lambda *a, **k: "issue body"), \
             patch.object(stages_mod, "_record_spec_convergence_failure", lambda *a, **k: None):
         out = stages_mod.run_spec_stage(state)
     return out["stage_results"]["spec"]

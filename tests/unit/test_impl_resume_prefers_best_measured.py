@@ -25,6 +25,7 @@ is rather than that the code reads one.
 
 from __future__ import annotations
 
+import contextlib
 import subprocess
 from pathlib import Path
 from unittest.mock import patch
@@ -239,10 +240,12 @@ class TestSelection:
     def test_an_unresolved_base_declines(self, repo, the_three_graves):
         assert stages._best_measured_attempt(str(repo), 4, "") is None
 
-    def test_an_unreadable_repo_declines(self, tmp_path):
-        assert stages._best_measured_attempt(
-            str(tmp_path / "not-a-repo"), 4, "hardening-run-20",
-        ) is None
+    def test_an_unreadable_repo_raises_loudly(self, tmp_path):
+        """#4602: git branch --list failing on an unreadable repo raises loudly."""
+        with pytest.raises(RuntimeError, match="git branch --list"):
+            stages._best_measured_attempt(
+                str(tmp_path / "not-a-repo"), 4, "hardening-run-20",
+            )
 
 
 # =============================================================================
@@ -266,11 +269,9 @@ def _run_impl(state, repo):
         return real(cmd, *args, **kwargs)
 
     with patch.object(stages, "run_command", recording), \
-         patch.object(Path, "is_dir", return_value=False):
-        try:
-            stages.run_impl_stage(state)
-        except Exception:
-            pass
+         patch.object(Path, "is_dir", return_value=False), \
+         contextlib.suppress(Exception):
+        stages.run_impl_stage(state)
     for cmd in seen:
         if "worktree" in cmd and "add" in cmd:
             return cmd

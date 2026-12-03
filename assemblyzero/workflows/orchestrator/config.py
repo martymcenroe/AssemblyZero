@@ -5,7 +5,13 @@ Issue #305: End-to-End Orchestration Workflow (Issue → Code)
 
 from __future__ import annotations
 
+import logging
+import sys
 from typing import Any, TypedDict
+
+from assemblyzero.core.alert import alert_operator
+
+logger = logging.getLogger(__name__)
 
 
 class StageConfig(TypedDict, total=False):
@@ -120,12 +126,30 @@ def load_config(overrides: dict[str, Any] | None = None) -> OrchestratorConfig:
     """Load orchestrator configuration with optional overrides.
 
     Starts from defaults, then deep-merges any provided overrides.
+    Raises ValueError loudly if any top-level override key is not in
+    OrchestratorConfig.
     """
     defaults = get_default_config()
     if not overrides:
         return defaults
+    valid_keys = set(OrchestratorConfig.__annotations__.keys())
+    unknown = sorted(set(overrides.keys()) - valid_keys)
+    if unknown:
+        cause = (
+            f"Unknown orchestrator config override key(s): {', '.join(unknown)}. "
+            f"Valid keys: {', '.join(sorted(valid_keys))}"
+        )
+        logger.error("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert_operator(
+            what="load orchestrator configuration overrides",
+            where="assemblyzero/workflows/orchestrator/config.py load_config",
+            cause=cause,
+            consequence="refusing to silently drop unknown orchestrator config override keys",
+        )
+        raise ValueError(cause)
     merged = _deep_merge(dict(defaults), overrides)
-    return OrchestratorConfig(**{k: v for k, v in merged.items() if k in OrchestratorConfig.__annotations__})
+    return OrchestratorConfig(**merged)
 
 
 def validate_config(config: OrchestratorConfig) -> list[str]:

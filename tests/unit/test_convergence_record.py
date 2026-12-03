@@ -15,6 +15,7 @@ measured and are not.
 from __future__ import annotations
 
 import json
+from typing import ClassVar
 
 import pytest
 
@@ -107,11 +108,11 @@ class TestTheRollWritesItsOwnRecord:
 
 
 def _banner_facts(**kwargs) -> RunLogFacts:
-    base = dict(
-        run_id=TAG, issue=4, path="", mtime="2026-09-02 18:39:41",
-        outcome="failed", failed_stage="spec", furthest_stage="spec",
-        cause="spec.review_cap",
-    )
+    base = {
+        "run_id": TAG, "issue": 4, "path": "", "mtime": "2026-09-02 18:39:41",
+        "outcome": "failed", "failed_stage": "spec", "furthest_stage": "spec",
+        "cause": "spec.review_cap",
+    }
     base.update(kwargs)
     return RunLogFacts(**base)
 
@@ -260,7 +261,9 @@ class TestNarrationRecordsEveryNode:
     itself, so wrapping the record there means a graph cannot grow a node that
     forgets to record."""
 
-    ATLAS = {"N2_generate_spec": {"ordinal": 5, "title": "draft", "goal": "g"}}
+    ATLAS: ClassVar[dict[str, dict[str, object]]] = {
+        "N2_generate_spec": {"ordinal": 5, "title": "draft", "goal": "g"},
+    }
 
     def test_entering_a_node_records_it(self, tmp_path, tagged, capsys):
         from assemblyzero.workflows.narration import narrated
@@ -357,11 +360,16 @@ class TestTheOrchestratorTerminal:
 
     def test_the_gate_key_reads_the_tag_first_and_the_classifier_second(self):
         from assemblyzero.core.gate_registry import halted
-        from assemblyzero.workflows.orchestrator.graph import _terminal_gate_key
+        from assemblyzero.workflows.orchestrator.graph import (
+            KEY_UNKNOWN_FAILURE,
+            _terminal_gate_key,
+        )
 
         tagged_message = halted("spec.review_cap", "Iteration cap: 3 rounds")
         assert _terminal_gate_key(tagged_message) == "spec.review_cap"
         assert _terminal_gate_key(
             "Coverage stagnant: 72.0% -> 70.0% (< 1% improvement)."
         ) == "impl.stagnation.coverage"
-        assert _terminal_gate_key("") == KEY_FINALIZE
+        # #4600: empty error_message on a failed run records explicit unknown-cause key, never KEY_FINALIZE.
+        assert _terminal_gate_key("") == KEY_UNKNOWN_FAILURE
+        assert _terminal_gate_key("") != KEY_FINALIZE

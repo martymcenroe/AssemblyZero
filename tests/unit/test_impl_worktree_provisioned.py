@@ -288,7 +288,11 @@ class _SubWorkflow:
 
     def invoke(self, payload, config=None):
         self.invoked.append(payload)
-        return {"workflow_status": "completed", "error_message": ""}
+        return {
+            "workflow_status": "completed",
+            "error_message": "",
+            "previous_green_failures": [],
+        }
 
 
 def _impl_stage(target: Path, monkeypatch, events: list[str], **state):

@@ -11,10 +11,10 @@ kept. `skip_docs`/`doc_scope` are deliberately NOT used (too broad).
 """
 from unittest.mock import MagicMock, patch
 
-from assemblyzero.workflows.testing import graph
-from assemblyzero.workflows.testing.nodes.document import document, is_cli_tool
 from assemblyzero.workflows.orchestrator.config import get_default_config
 from assemblyzero.workflows.orchestrator.state import create_initial_state
+from assemblyzero.workflows.testing import graph
+from assemblyzero.workflows.testing.nodes.document import document, is_cli_tool
 
 
 def _invoke_node(spec, state):
@@ -136,11 +136,9 @@ def _capture_impl_payload(state):
             return _StubApp()
 
     with patch("assemblyzero.workflows.orchestrator.stages.run_command") as mock_run:
-        out = MagicMock()
-        out.stdout = ""
-        out.stderr = ""
-        out.returncode = 0
-        mock_run.return_value = out
+        mock_run.side_effect = lambda cmd, *_a, **_kw: MagicMock(
+            returncode=1 if "show-ref" in cmd else 0, stdout="", stderr=""
+        )
         # The stubbed git cuts no worktree, so there is nothing to provision;
         # provisioning a worktree that is not there refuses (ADR 0236, #3585).
         with patch(
@@ -163,6 +161,7 @@ def test_impl_stage_sets_skip_cp_docs_for_external_repo(tmp_path):
         target_repo=str(tmp_path / "external"),
         assemblyzero_root=str(tmp_path / "az"),
     )
+    state["base_branch"] = "main"
     state["spec_path"] = str(tmp_path / "spec.md")
     (tmp_path / "spec.md").write_text("# spec")
     payload = _capture_impl_payload(state)
@@ -175,6 +174,7 @@ def test_impl_stage_keeps_cp_docs_for_az_self_build(tmp_path):
     config = get_default_config()
     az = str(tmp_path / "az")
     state = create_initial_state(42, config, target_repo=az, assemblyzero_root=az)
+    state["base_branch"] = "main"
     state["spec_path"] = str(tmp_path / "spec.md")
     (tmp_path / "spec.md").write_text("# spec")
     payload = _capture_impl_payload(state)

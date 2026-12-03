@@ -8,9 +8,23 @@ removes the working-tree copy after the LLD PR merges.
 """
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from assemblyzero.workflows.orchestrator import stages
 from assemblyzero.workflows.orchestrator.config import get_default_config
 from assemblyzero.workflows.orchestrator.state import create_initial_state
+
+
+@pytest.fixture(autouse=True)
+def _fake_ses_client(monkeypatch):
+    """#4602: loud-failure alerts never reach real SES in unit tests."""
+    from assemblyzero.core import alert
+
+    class _FakeSES:
+        def send_email(self, **_kw):
+            return {"MessageId": "fake"}
+
+    monkeypatch.setattr(alert, "_ses_client", lambda: _FakeSES())
 
 
 def _ok_run(cmd, **kw):
@@ -57,38 +71,45 @@ def test_ride_spec_commits_to_lld_worktree(tmp_path):
     assert any(c.startswith("git push") for c in joined), joined
 
 
-def test_ride_spec_no_worktree_returns_false(tmp_path):
-    """No {N}-lld worktree (e.g. LLD stage skipped) → no-op, returns False, no raise."""
+def test_ride_spec_no_worktree_raises_loudly(tmp_path):
+    """#4602: No {N}-lld worktree fails loudly so the spec is never silently orphaned."""
+    import pytest
+
     target = tmp_path / "target"
     drafts = target / "docs" / "lld" / "drafts"
     drafts.mkdir(parents=True)
     spec = drafts / "spec-0042-implementation-readiness.md"
     spec.write_text("# spec")
     # deliberately do NOT create the worktree
-    ok = stages._ride_spec_on_lld_pr(str(spec), str(target), 42)
-    assert ok is False
+    with pytest.raises(RuntimeError, match="No LLD worktree"):
+        stages._ride_spec_on_lld_pr(str(spec), str(target), 42)
 
 
-def test_ride_spec_commit_noop_returns_false(tmp_path):
-    """If git commit is a no-op (nothing staged), best-effort returns False."""
+def test_ride_spec_commit_failure_raises_loudly(tmp_path):
+    """#4602: If git commit fails, raise loudly naming git output."""
+    import pytest
+
     target = tmp_path / "target"
     drafts = target / "docs" / "lld" / "drafts"
     drafts.mkdir(parents=True)
     spec = drafts / "spec-0042-implementation-readiness.md"
     spec.write_text("# spec")
-    worktree = tmp_path / "target-42-lld"
-    worktree.mkdir()
+    worktree = target / "data" / "worktrees" / "42-lld"
+    worktree.mkdir(parents=True)
 
     def fake_run(cmd, **kw):
         out = MagicMock()
         out.stdout = ""
         out.stderr = "nothing to commit"
-        out.returncode = 1 if "commit" in cmd else 0
+        if (len(cmd) > 1 and cmd[1] == "check-ignore") or "commit" in cmd:
+            out.returncode = 1
+        else:
+            out.returncode = 0
         return out
 
-    with patch.object(stages, "run_command", side_effect=fake_run):
-        ok = stages._ride_spec_on_lld_pr(str(spec), str(target), 42)
-    assert ok is False
+    with patch.object(stages, "run_command", side_effect=fake_run), \
+         pytest.raises(RuntimeError, match="git commit"):
+        stages._ride_spec_on_lld_pr(str(spec), str(target), 42)
 
 
 def test_spec_stage_rides_spec_on_lld_pr(tmp_path):
@@ -117,7 +138,8 @@ def test_spec_stage_rides_spec_on_lld_pr(tmp_path):
     with patch(
         "assemblyzero.workflows.implementation_spec.graph.create_implementation_spec_graph",
         return_value=_StubApp(),
-    ), patch.object(stages, "_ride_spec_on_lld_pr", side_effect=fake_ride):
+    ), patch.object(stages, "_ride_spec_on_lld_pr", side_effect=fake_ride), \
+            patch.object(stages, "fetch_issue_body", return_value="issue body"):
         stages.run_spec_stage(state)
 
     assert rode.get("called") == (str(spec_file), str(tmp_path / "target"), 42), (

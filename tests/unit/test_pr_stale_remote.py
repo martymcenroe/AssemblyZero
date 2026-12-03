@@ -29,7 +29,7 @@ from assemblyzero.workflows.orchestrator.stages import (
 
 def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(
-        ["git", "-C", str(cwd), *args], capture_output=True, text=True,
+        ["git", "-C", str(cwd), *args], check=False, capture_output=True, text=True,
     )
 
 
@@ -39,7 +39,7 @@ def remote_and_worktree(tmp_path: Path) -> tuple[Path, Path]:
     origin = tmp_path / "origin.git"
     subprocess.run(
         ["git", "init", "--bare", "-b", "main", str(origin)],
-        capture_output=True, text=True,
+        check=False, capture_output=True, text=True,
     )
     work = tmp_path / "work"
     work.mkdir()
@@ -129,8 +129,9 @@ def test_reconcile_never_force_pushes() -> None:
         assert banned not in body, banned
 
 
-def test_an_unreachable_remote_invents_nothing(tmp_path: Path) -> None:
-    """A reconcile that cannot read the remote must not act destructively."""
+def test_an_unreachable_remote_raises_loudly(tmp_path: Path, capsys) -> None:
+    """#4602: an unreachable remote raises loudly naming the fetch error rather
+    than returning '' as though the remote branch were absent."""
     work = tmp_path / "solo"
     work.mkdir()
     _git(work, "init", "-b", "main")
@@ -140,7 +141,9 @@ def test_an_unreachable_remote_invents_nothing(tmp_path: Path) -> None:
     _git(work, "add", "a.txt")
     _git(work, "commit", "-m", "a")
 
-    assert _reconcile_stale_remote_branch(work, "issue-7") == ""
+    with pytest.raises(RuntimeError, match="git fetch origin issue-7 failed"):
+        _reconcile_stale_remote_branch(work, "issue-7")
+    assert "ERROR:" in capsys.readouterr().err
 
 
 # --------------------------------------------------- honest retry messaging
