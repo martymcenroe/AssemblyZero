@@ -3,19 +3,19 @@
 Issue #599: Test suite covering both utils and the node itself.
 """
 
-import pytest
 from pathlib import Path
 
-from assemblyzero.utils.markdown_inventory import (
-    extract_existing_inventory,
-    categorize_file,
-    inject_inventory_table,
-    InventoryItem,
-    START_TAG,
-    END_TAG,
-)
-from assemblyzero.nodes.inventory import update_inventory_node, scan_docs_directory
+import pytest
 
+from assemblyzero.nodes.inventory import scan_docs_directory, update_inventory_node
+from assemblyzero.utils.markdown_inventory import (
+    END_TAG,
+    START_TAG,
+    InventoryItem,
+    categorize_file,
+    extract_existing_inventory,
+    inject_inventory_table,
+)
 
 # ---------------------------------------------------------------------------
 # T010: extract_existing_inventory
@@ -48,11 +48,11 @@ class TestExtractExistingInventory:
         assert result == []
 
     def test_tags_missing(self, tmp_path):
-        """Edge case: tags missing -> returns []."""
+        """#4633: existing file lacking bounding tags raises ValueError."""
         doc_file = tmp_path / "no_tags.md"
         doc_file.write_text("# Some file\n\nNo inventory tags here.\n")
-        result = extract_existing_inventory(doc_file)
-        assert result == []
+        with pytest.raises(ValueError, match="bounding tags"):
+            extract_existing_inventory(doc_file)
 
     def test_empty_table_between_tags(self, tmp_path):
         """Edge case: table empty between tags -> returns []."""
@@ -93,7 +93,7 @@ class TestExtractExistingInventory:
         paths = [i["path"] for i in items]
         assert "docs/0003-file-inventory.md" in paths
         assert "docs/lld/active/123-test.md" in paths
-        legacy = [i for i in items if i["filename"] == "123-test.md"][0]
+        legacy = next(i for i in items if i["filename"] == "123-test.md")
         assert legacy["status"] == "Legacy"
 
 
@@ -129,10 +129,10 @@ class TestScanDocsDirectory:
         assert names == ["feature.md", "root.md"]
 
     def test_scan_nonexistent_directory(self, tmp_path):
-        """Edge case: directory does not exist -> returns []."""
+        """#4614: missing docs directory raises FileNotFoundError."""
         missing = tmp_path / "no_such_dir"
-        result = scan_docs_directory(missing)
-        assert result == []
+        with pytest.raises(FileNotFoundError, match="no_such_dir"):
+            scan_docs_directory(missing)
 
     def test_scan_empty_directory(self, tmp_path):
         """Empty directory returns []."""

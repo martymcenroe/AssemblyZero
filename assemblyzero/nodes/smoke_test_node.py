@@ -6,20 +6,34 @@ to catch integration breaks that unit tests with mocks might miss.
 Ref: Issue #172, LLD: docs/LLDs/active/172-smoke-test-node.md
 """
 
+import logging
 import re
 import subprocess
+import sys
 import time
 from pathlib import Path
-from typing import Optional, TypedDict
+from typing import TypedDict
 
+from assemblyzero.core import alert as _alert
+
+logger = logging.getLogger(__name__)
+
+
+def alert_operator(*args, **kwargs):
+    return _alert.alert_operator(*args, **kwargs)
+
+
+def _emit_error(message: str) -> None:
+    logger.error("%s", message)
+    print(f"ERROR: {message}", file=sys.stderr, flush=True)
 
 
 class SmokeTestResult(TypedDict):
     """Result from running a single smoke test."""
     success: bool
     entry_point: str
-    error_type: Optional[str]
-    error_message: Optional[str]
+    error_type: str | None
+    error_message: str | None
     execution_time_ms: int
 
 
@@ -33,19 +47,16 @@ class SmokeTestState(TypedDict):
 
 def discover_entry_points(project_root: Path) -> list[Path]:
     """Find all tools/run_*.py entry points in the project.
-    
+
     Excludes __pycache__ and hidden directories (.*) from discovery.
-    
-    Args:
-        project_root: Root directory of the project
-        
-    Returns:
-        List of absolute paths to entry point scripts
+    Raises FileNotFoundError when the tools/ directory does not exist.
     """
     tools_dir = project_root / "tools"
-    if not tools_dir.exists():
-        return []
-    
+    if not tools_dir.exists() or not tools_dir.is_dir():
+        msg = f"tools/ directory missing under project_root: {tools_dir}"
+        _emit_error(msg)
+        raise FileNotFoundError(msg)
+
     entry_points = []
     for path in tools_dir.rglob("run_*.py"):
         # Exclude __pycache__ and hidden directories
@@ -54,11 +65,11 @@ def discover_entry_points(project_root: Path) -> list[Path]:
         if any(part.startswith(".") for part in path.parts):
             continue
         entry_points.append(path)
-    
+
     return sorted(entry_points)
 
 
-def parse_import_error(stderr: str) -> tuple[Optional[str], Optional[str]]:
+def parse_import_error(stderr: str) -> tuple[str | None, str | None]:
     """Extract error type and module from import error output.
     
     Args:
@@ -104,10 +115,11 @@ def run_smoke_test(entry_point: Path, timeout_seconds: int = 30) -> SmokeTestRes
             errors="replace",
             timeout=timeout_seconds,
             shell=False,
+            check=False,
         )
-        
+
         execution_time_ms = int((time.perf_counter() - start_time) * 1000)
-        
+
         if result.returncode == 0:
             return SmokeTestResult(
                 success=True,
@@ -116,16 +128,15 @@ def run_smoke_test(entry_point: Path, timeout_seconds: int = 30) -> SmokeTestRes
                 error_message=None,
                 execution_time_ms=execution_time_ms,
             )
-        else:
-            error_type, error_detail = parse_import_error(result.stderr)
-            return SmokeTestResult(
-                success=False,
-                entry_point=str(entry_point),
-                error_type=error_type or "UnknownError",
-                error_message=result.stderr.strip() or result.stdout.strip(),
-                execution_time_ms=execution_time_ms,
-            )
-    
+        error_type, _error_detail = parse_import_error(result.stderr)
+        return SmokeTestResult(
+            success=False,
+            entry_point=str(entry_point),
+            error_type=error_type or "UnknownError",
+            error_message=result.stderr.strip() or result.stdout.strip(),
+            execution_time_ms=execution_time_ms,
+        )
+
     except subprocess.TimeoutExpired:
         execution_time_ms = int((time.perf_counter() - start_time) * 1000)
         return SmokeTestResult(
@@ -135,31 +146,34 @@ def run_smoke_test(entry_point: Path, timeout_seconds: int = 30) -> SmokeTestRes
             error_message=f"Process timed out after {timeout_seconds} seconds",
             execution_time_ms=execution_time_ms,
         )
-    
+
     except Exception as e:
-        execution_time_ms = int((time.perf_counter() - start_time) * 1000)
-        return SmokeTestResult(
-            success=False,
-            entry_point=str(entry_point),
-            error_type=type(e).__name__,
-            error_message=str(e),
-            execution_time_ms=execution_time_ms,
+        msg = f"Smoke test infrastructure failure launching {entry_point}: {type(e).__name__}: {e}"
+        _emit_error(msg)
+        alert_operator(
+            what="smoke test subprocess failed to launch",
+            where="assemblyzero.nodes.smoke_test_node:run_smoke_test",
+            cause=f"{type(e).__name__}: {e}",
+            consequence="raising infrastructure error to stop smoke test node",
         )
+        raise
 
 
 def integration_smoke_test(state: SmokeTestState) -> dict:
-    """LangGraph node: Run smoke tests on all entry points after green phase.
-    
-    Args:
-        state: Current workflow state
-        
-    Returns:
-        Updated state with smoke test results
-    """
+    """LangGraph node: Run smoke tests on all entry points after green phase."""
     project_root = state.get("project_root")
     if not project_root:
+        msg = "project_root not set in state for integration_smoke_test"
+        _emit_error(msg)
+        alert_operator(
+            what="smoke test node missing project_root",
+            where="assemblyzero.nodes.smoke_test_node:integration_smoke_test",
+            cause=msg,
+            consequence="returning error_message to HALT workflow",
+        )
         return {
             "smoke_test_passed": False,
+            "error_message": msg,
             "smoke_test_results": [
                 SmokeTestResult(
                     success=False,
@@ -170,25 +184,62 @@ def integration_smoke_test(state: SmokeTestState) -> dict:
                 )
             ],
         }
-    
-    entry_points = discover_entry_points(project_root)
-    
-    if not entry_points:
-        # No entry points found - consider this a pass
+
+    try:
+        entry_points = discover_entry_points(project_root)
+    except FileNotFoundError as exc:
+        msg = str(exc)
+        alert_operator(
+            what="smoke test tools/ directory missing",
+            where="assemblyzero.nodes.smoke_test_node:integration_smoke_test",
+            cause=msg,
+            consequence="returning error_message to HALT workflow",
+            repo=str(project_root),
+        )
         return {
-            "smoke_test_passed": True,
+            "smoke_test_passed": False,
+            "error_message": msg,
             "smoke_test_results": [],
         }
-    
-    results = []
-    for entry_point in entry_points:
-        result = run_smoke_test(entry_point)
-        results.append(result)
-    
-    all_passed = all(result["success"] for result in results)
-    
+
+    if not entry_points:
+        msg = f"No smoke-test entry points (tools/run_*.py) discovered under {project_root}"
+        _emit_error(msg)
+        alert_operator(
+            what="no smoke-test entry points discovered",
+            where="assemblyzero.nodes.smoke_test_node:integration_smoke_test",
+            cause=msg,
+            consequence="failing smoke test node and routing to HALT",
+            repo=str(project_root),
+        )
+        return {
+            "smoke_test_passed": False,
+            "error_message": msg,
+            "smoke_test_results": [],
+        }
+
+    results = [run_smoke_test(entry_point) for entry_point in entry_points]
+
+    failing = [r for r in results if not r["success"]]
+    if failing:
+        names = ", ".join(r["entry_point"] for r in failing)
+        msg = f"Smoke test failed for entry point(s): {names}"
+        _emit_error(msg)
+        alert_operator(
+            what="integration smoke test failed",
+            where="assemblyzero.nodes.smoke_test_node:integration_smoke_test",
+            cause=msg,
+            consequence="returning error_message to HALT workflow",
+            repo=str(project_root),
+        )
+        return {
+            "smoke_test_passed": False,
+            "error_message": msg,
+            "smoke_test_results": results,
+        }
+
     return {
-        "smoke_test_passed": all_passed,
+        "smoke_test_passed": True,
         "smoke_test_results": results,
     }
 

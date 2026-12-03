@@ -7,10 +7,11 @@ Tests: T060, T070, T080, T090, T100, T110, T260, T270, T300, T310
 from __future__ import annotations
 
 import base64
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from unittest.mock import MagicMock, patch
 
 import pytest
+from github import UnknownObjectException
 
 from assemblyzero.metrics.collector import (
     CollectionError,
@@ -20,7 +21,6 @@ from assemblyzero.metrics.collector import (
     count_lineage_artifacts,
     detect_workflows_used,
 )
-from github import UnknownObjectException
 
 
 def _mock_issue(
@@ -71,18 +71,18 @@ class TestCountIssuesInPeriod:
     def test_counts_issues_correctly(self) -> None:
         """T060: Returns correct (created, closed, open) tuple."""
         repo = MagicMock()
-        period_start = datetime(2026, 2, 1, tzinfo=timezone.utc)
-        period_end = datetime(2026, 2, 25, tzinfo=timezone.utc)
+        period_start = datetime(2026, 2, 1, tzinfo=UTC)
+        period_end = datetime(2026, 2, 25, tzinfo=UTC)
 
         all_issues = [
-            _mock_issue(1, "closed", datetime(2026, 2, 5, tzinfo=timezone.utc), datetime(2026, 2, 10, tzinfo=timezone.utc)),
-            _mock_issue(2, "closed", datetime(2026, 2, 8, tzinfo=timezone.utc), datetime(2026, 2, 15, tzinfo=timezone.utc)),
-            _mock_issue(3, "open", datetime(2026, 2, 12, tzinfo=timezone.utc)),
-            _mock_issue(4, "open", datetime(2026, 2, 20, tzinfo=timezone.utc)),
+            _mock_issue(1, "closed", datetime(2026, 2, 5, tzinfo=UTC), datetime(2026, 2, 10, tzinfo=UTC)),
+            _mock_issue(2, "closed", datetime(2026, 2, 8, tzinfo=UTC), datetime(2026, 2, 15, tzinfo=UTC)),
+            _mock_issue(3, "open", datetime(2026, 2, 12, tzinfo=UTC)),
+            _mock_issue(4, "open", datetime(2026, 2, 20, tzinfo=UTC)),
         ]
         open_issues = [
-            _mock_issue(3, "open", datetime(2026, 2, 12, tzinfo=timezone.utc)),
-            _mock_issue(4, "open", datetime(2026, 2, 20, tzinfo=timezone.utc)),
+            _mock_issue(3, "open", datetime(2026, 2, 12, tzinfo=UTC)),
+            _mock_issue(4, "open", datetime(2026, 2, 20, tzinfo=UTC)),
         ]
         repo.get_issues.side_effect = lambda state, since=None: all_issues if state == "all" else open_issues
 
@@ -94,15 +94,15 @@ class TestCountIssuesInPeriod:
     def test_skips_pull_requests(self) -> None:
         """PRs are excluded from issue counts."""
         repo = MagicMock()
-        period_start = datetime(2026, 2, 1, tzinfo=timezone.utc)
-        period_end = datetime(2026, 2, 25, tzinfo=timezone.utc)
+        period_start = datetime(2026, 2, 1, tzinfo=UTC)
+        period_end = datetime(2026, 2, 25, tzinfo=UTC)
 
         all_issues = [
-            _mock_issue(1, "closed", datetime(2026, 2, 5, tzinfo=timezone.utc), datetime(2026, 2, 10, tzinfo=timezone.utc)),
-            _mock_issue(2, "closed", datetime(2026, 2, 8, tzinfo=timezone.utc), datetime(2026, 2, 12, tzinfo=timezone.utc), is_pr=True),
+            _mock_issue(1, "closed", datetime(2026, 2, 5, tzinfo=UTC), datetime(2026, 2, 10, tzinfo=UTC)),
+            _mock_issue(2, "closed", datetime(2026, 2, 8, tzinfo=UTC), datetime(2026, 2, 12, tzinfo=UTC), is_pr=True),
         ]
         open_issues = [
-            _mock_issue(3, "open", datetime(2026, 2, 15, tzinfo=timezone.utc), is_pr=True),
+            _mock_issue(3, "open", datetime(2026, 2, 15, tzinfo=UTC), is_pr=True),
         ]
         repo.get_issues.side_effect = lambda state, since=None: all_issues if state == "all" else open_issues
 
@@ -114,8 +114,8 @@ class TestCountIssuesInPeriod:
     def test_no_issues_returns_zeros(self) -> None:
         """No issues in period returns (0, 0, 0)."""
         repo = MagicMock()
-        period_start = datetime(2026, 2, 1, tzinfo=timezone.utc)
-        period_end = datetime(2026, 2, 25, tzinfo=timezone.utc)
+        period_start = datetime(2026, 2, 1, tzinfo=UTC)
+        period_end = datetime(2026, 2, 25, tzinfo=UTC)
 
         repo.get_issues.return_value = []
 
@@ -127,14 +127,14 @@ class TestCountIssuesInPeriod:
     def test_configurable_period_7_days(self) -> None:
         """T300: Respects 7-day period for date range filtering."""
         repo = MagicMock()
-        period_start = datetime(2026, 2, 18, tzinfo=timezone.utc)
-        period_end = datetime(2026, 2, 25, tzinfo=timezone.utc)
+        period_start = datetime(2026, 2, 18, tzinfo=UTC)
+        period_end = datetime(2026, 2, 25, tzinfo=UTC)
 
         all_issues = [
-            _mock_issue(1, "open", datetime(2026, 2, 20, tzinfo=timezone.utc)),
-            _mock_issue(2, "closed", datetime(2026, 2, 1, tzinfo=timezone.utc), datetime(2026, 2, 19, tzinfo=timezone.utc)),
+            _mock_issue(1, "open", datetime(2026, 2, 20, tzinfo=UTC)),
+            _mock_issue(2, "closed", datetime(2026, 2, 1, tzinfo=UTC), datetime(2026, 2, 19, tzinfo=UTC)),
         ]
-        open_issues = [_mock_issue(1, "open", datetime(2026, 2, 20, tzinfo=timezone.utc))]
+        open_issues = [_mock_issue(1, "open", datetime(2026, 2, 20, tzinfo=UTC))]
         repo.get_issues.side_effect = lambda state, since=None: all_issues if state == "all" else open_issues
 
         created, closed, open_now = count_issues_in_period(repo, period_start, period_end)
@@ -150,10 +150,10 @@ class TestDetectWorkflowsUsed:
         """T070: Returns dict with correct workflow type counts from labels."""
         repo = MagicMock()
         issues = [
-            _mock_issue(1, "closed", datetime(2026, 2, 1, tzinfo=timezone.utc), labels=["workflow:requirements"]),
-            _mock_issue(2, "open", datetime(2026, 2, 5, tzinfo=timezone.utc), labels=["workflow:requirements", "workflow:tdd"]),
-            _mock_issue(3, "closed", datetime(2026, 2, 10, tzinfo=timezone.utc), labels=["workflow:tdd"]),
-            _mock_issue(4, "open", datetime(2026, 2, 15, tzinfo=timezone.utc), labels=["bug"]),
+            _mock_issue(1, "closed", datetime(2026, 2, 1, tzinfo=UTC), labels=["workflow:requirements"]),
+            _mock_issue(2, "open", datetime(2026, 2, 5, tzinfo=UTC), labels=["workflow:requirements", "workflow:tdd"]),
+            _mock_issue(3, "closed", datetime(2026, 2, 10, tzinfo=UTC), labels=["workflow:tdd"]),
+            _mock_issue(4, "open", datetime(2026, 2, 15, tzinfo=UTC), labels=["bug"]),
         ]
         repo.get_issues.return_value = issues
 
@@ -165,7 +165,7 @@ class TestDetectWorkflowsUsed:
         repo = MagicMock()
         # No workflow labels on issues
         issues = [
-            _mock_issue(1, "open", datetime(2026, 2, 1, tzinfo=timezone.utc), labels=["bug"]),
+            _mock_issue(1, "open", datetime(2026, 2, 1, tzinfo=UTC), labels=["bug"]),
         ]
         repo.get_issues.return_value = issues
 
@@ -378,19 +378,10 @@ class TestCollectRepoMetrics:
 
     @patch("assemblyzero.metrics.collector.Github")
     def test_empty_token_no_auth(self, mock_github_cls: MagicMock) -> None:
-        """T270: Empty token calls Github() without token."""
-        mock_gh = MagicMock()
-        mock_github_cls.return_value = mock_gh
-        mock_repo = MagicMock()
-        mock_gh.get_repo.return_value = mock_repo
-        mock_repo.get_issues.return_value = []
-        mock_repo.get_contents.side_effect = UnknownObjectException(
-            404, {"message": "Not Found"}, {}
-        )
-        mock_repo.full_name = "martymcenroe/PublicRepo"
-
-        collect_repo_metrics("martymcenroe/PublicRepo", "", period_days=30)
-        mock_github_cls.assert_called_once_with(timeout=30)
+        """T270 / #4611: Empty token raises CollectionError rather than running unauthenticated."""
+        with pytest.raises(CollectionError, match="No GitHub token"):
+            collect_repo_metrics("martymcenroe/PublicRepo", "", period_days=30)
+        mock_github_cls.assert_not_called()
 
     @patch("assemblyzero.metrics.collector.Github")
     def test_returns_repo_metrics_dict(self, mock_github_cls: MagicMock) -> None:

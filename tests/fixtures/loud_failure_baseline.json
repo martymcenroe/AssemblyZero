@@ -1,36 +1,6 @@
 {
-  "count": 55,
+  "count": 46,
   "entries": {
-    "assemblyzero/metrics/collector.py::count_gemini_verdicts::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 234
-    },
-    "assemblyzero/nodes/check_type_renames.py::check_type_renames::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 272
-    },
-    "assemblyzero/nodes/check_type_renames.py::find_type_usages::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 171
-    },
-    "assemblyzero/nodes/inventory.py::update_inventory_node::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 109
-    },
-    "assemblyzero/nodes/smoke_test_node.py::run_smoke_test::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 139
-    },
     "assemblyzero/speedrun/box_health.py::snapshot_resources::swallowed_handler::1": {
       "detail": "except Exception neither raises nor calls alert_operator",
       "issue": 3581,
@@ -48,30 +18,6 @@
       "issue": 3581,
       "kind": "swallowed_handler",
       "line": 151
-    },
-    "assemblyzero/utils/metrics_aggregator.py::MetricsAggregator.collect_repo_metrics::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 73
-    },
-    "assemblyzero/utils/metrics_aggregator.py::MetricsAggregator.collect_repo_metrics::swallowed_handler::2": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 82
-    },
-    "assemblyzero/utils/metrics_aggregator.py::MetricsAggregator.collect_repo_metrics::swallowed_handler::3": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 93
-    },
-    "assemblyzero/utils/metrics_aggregator.py::MetricsAggregator.collect_workflow_metrics::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 243
     },
     "assemblyzero/workflows/death/hourglass.py::_node_archive::swallowed_handler::1": {
       "detail": "except Exception neither raises nor calls alert_operator",

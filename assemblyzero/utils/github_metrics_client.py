@@ -10,14 +10,41 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from github import Github, GithubException, UnknownObjectException
-from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
+from tenacity import (
+    RetryCallState,
+    retry,
+    retry_if_exception,
+    stop_after_attempt,
+    wait_exponential,
+)
+
+from assemblyzero.core import alert as _alert
 
 logger = logging.getLogger(__name__)
+
+
+def alert_operator(*args, **kwargs):
+    return _alert.alert_operator(*args, **kwargs)
+
+
+def _log_retry_exhaustion(retry_state: RetryCallState) -> Any:
+    exc = retry_state.outcome.exception() if retry_state.outcome else None
+    fn_name = getattr(retry_state.fn, "__name__", "github_call")
+    msg = (
+        f"GitHub API call {fn_name} exhausted {retry_state.attempt_number} "
+        f"attempts: {type(exc).__name__ if exc else 'UnknownError'}: {exc}"
+    )
+    logger.error("%s", msg)
+    print(f"ERROR: {msg}", file=sys.stderr, flush=True)
+    if exc is not None:
+        raise exc
+    raise RuntimeError(msg)
 
 
 def _is_retryable_github_error(exc: BaseException) -> bool:
@@ -60,6 +87,7 @@ class GitHubMetricsClient:
         stop=stop_after_attempt(3),
         wait=wait_exponential(multiplier=1, max=30),
         retry=retry_if_exception(_is_retryable_github_error),
+        retry_error_callback=_log_retry_exhaustion,
     )
     def fetch_issues(
         self,
@@ -88,9 +116,9 @@ class GitHubMetricsClient:
             logger.debug("Cache hit for issues: %s", cache_key)
             return self._cache[cache_key][1]
 
-        since_dt = datetime.fromisoformat(since.replace("Z", "+00:00"))
+        since_dt = datetime.fromisoformat(since)
         if since_dt.tzinfo is None:
-            since_dt = since_dt.replace(tzinfo=timezone.utc)
+            since_dt = since_dt.replace(tzinfo=UTC)
 
         repo = self._github.get_repo(repo_full_name)
         issues_paged = repo.get_issues(state=state, since=since_dt, sort="created")
@@ -122,6 +150,7 @@ class GitHubMetricsClient:
         stop=stop_after_attempt(3),
         wait=wait_exponential(multiplier=1, max=30),
         retry=retry_if_exception(_is_retryable_github_error),
+        retry_error_callback=_log_retry_exhaustion,
     )
     def fetch_repo_contents(
         self,
@@ -185,9 +214,17 @@ class GitHubMetricsClient:
                 "limit": core.limit,
                 "reset_at": core.reset.isoformat() if core.reset else "unknown",
             }
-        except GithubException:
-            logger.warning("Failed to fetch rate limit status")
-            return {"remaining": 0, "limit": 0, "reset_at": "unknown"}
+        except GithubException as exc:
+            msg = f"Failed to fetch GitHub API rate limit status: {exc}"
+            logger.error("%s", msg)
+            print(f"ERROR: {msg}", file=sys.stderr, flush=True)
+            alert_operator(
+                what="fetch GitHub API rate limit status failed",
+                where="assemblyzero.utils.github_metrics_client:get_rate_limit_remaining",
+                cause=f"{type(exc).__name__}: {exc}",
+                consequence="raising GithubException rather than reporting 0/0 exhausted",
+            )
+            raise
 
     def _get_cache_key(
         self, repo_full_name: str, endpoint: str, params: dict

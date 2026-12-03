@@ -16,7 +16,6 @@ from assemblyzero.nodes.smoke_test_node import (
     should_run_smoke_test,
 )
 
-
 # Unit Tests
 # -----------
 
@@ -297,18 +296,16 @@ def test_integration_smoke_test_one_fails(tmp_path):
 
 @pytest.mark.integration
 def test_integration_smoke_test_no_entry_points(tmp_path):
-    """test_integration_smoke_test_no_entry_points | Passes when no entry points found | RED"""
-    # TDD: Arrange
+    """#4615: missing tools/ or zero entry points fails loudly with error_message."""
     state: SmokeTestState = {
         "smoke_test_enabled": True,
         "smoke_test_results": [],
         "smoke_test_passed": False,
         "project_root": tmp_path,
     }
-    
-    # TDD: Act
+
     result = integration_smoke_test(state)
-    
-    # TDD: Assert
-    assert result["smoke_test_passed"] is True
+
+    assert result["smoke_test_passed"] is False
+    assert result["error_message"]
     assert len(result["smoke_test_results"]) == 0
