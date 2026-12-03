@@ -28,6 +28,7 @@ from unittest.mock import patch
 
 import pytest
 
+from assemblyzero.workflows.target_env import TargetEnvironmentError
 from assemblyzero.workflows.testing.nodes import verify_phases
 from assemblyzero.workflows.testing.nodes.implementation import (
     orchestrator as impl_orchestrator,
@@ -188,7 +189,10 @@ class TestTheScaffoldIsTheContract:
 
 class TestCoverageScopeIsTheWholeFeature:
     def _capture(self, coverage_module):
-        with patch.object(verify_phases, "run_command") as run_command:
+        with (
+            patch.object(verify_phases, "require_pytest", return_value=None),
+            patch.object(verify_phases, "run_command") as run_command,
+        ):
             run_command.return_value = SimpleNamespace(
                 returncode=0, stdout="", stderr=""
             )
@@ -197,6 +201,34 @@ class TestCoverageScopeIsTheWholeFeature:
                 coverage_module=coverage_module,
             )
         return run_command.call_args.args[0]
+
+    def test_run_pytest_refuses_directory_without_environment(self, tmp_path: Path) -> None:
+        """#4735 T2 (R2, AC2): run_pytest refuses, naming the directory, when no env exists."""
+        no_pyproject = tmp_path / "empty_target"
+        no_pyproject.mkdir()
+        with (
+            patch.object(verify_phases, "run_command") as run_command,
+            pytest.raises(verify_phases.PhaseStepError) as raised,
+        ):
+            run_pytest(["tests/test_x.py"], repo_root=no_pyproject)
+        assert isinstance(raised.value.__cause__, TargetEnvironmentError)
+        assert str(no_pyproject) in str(raised.value)
+        run_command.assert_not_called()
+
+        uninstalled = tmp_path / "uninstalled_project"
+        uninstalled.mkdir()
+        (uninstalled / "pyproject.toml").write_text(
+            '[project]\nname = "no-env-target"\nversion = "0.0.0"\n',
+            encoding="utf-8",
+        )
+        with (
+            patch.object(verify_phases, "run_command") as run_command,
+            pytest.raises(verify_phases.PhaseStepError) as raised_uninstalled,
+        ):
+            run_pytest(["tests/test_x.py"], repo_root=uninstalled)
+        assert isinstance(raised_uninstalled.value.__cause__, TargetEnvironmentError)
+        assert str(uninstalled) in str(raised_uninstalled.value)
+        run_command.assert_not_called()
 
     def test_one_cov_flag_per_target_in_order(self) -> None:
         cmd = self._capture(["boostgauge.collector", "boostgauge.collectors.windows"])

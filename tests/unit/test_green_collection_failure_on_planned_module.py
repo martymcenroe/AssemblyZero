@@ -246,7 +246,10 @@ class TestContinueOnCollectionErrors:
             seen.append(list(cmd))
             return self._completed()
 
-        with patch.object(verify_phases, "run_command", record):
+        with (
+            patch.object(verify_phases, "require_pytest", return_value=None),
+            patch.object(verify_phases, "run_command", record),
+        ):
             run_pytest(["tests/test_a.py"], continue_on_collection_errors=True)
             run_pytest(["tests/test_a.py"])
 
