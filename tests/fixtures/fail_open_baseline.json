@@ -2,8 +2,8 @@
   "_comment": "Undeclared fail-open sites known at the time this was written (#2475). CI fails on any key not listed here. To clear one, either make the site fail closed or write '# fail-open: <reason>' on it, then regenerate with tools/audit_fail_open.py --write-baseline. Do not add keys by hand: the point is that each removal is a decision somebody made in the code.",
   "measured_against": {
     "files_scanned": 320,
-    "sites_examined": 11458,
-    "findings_total": 181
+    "sites_examined": 11477,
+    "findings_total": 165
   },
   "undeclared": [
     "assemblyzero/core/capacity.py::parse_reset_time::except_handler::0",
@@ -73,22 +73,6 @@
     "assemblyzero/utils/github_metrics_client.py::GitHubMetricsClient.fetch_repo_contents::except_handler::0",
     "assemblyzero/utils/process.py::kill_process_tree::except_handler::0",
     "assemblyzero/utils/speedrun.py::_next_attempt_number::except_handler::0",
-    "assemblyzero/workflows/checkpoint.py::get_repo_root::except_handler::0",
-    "assemblyzero/workflows/death/age_meter.py::load_age_meter_state::except_handler::0",
-    "assemblyzero/workflows/death/age_meter.py::load_age_meter_state::warned_return::0",
-    "assemblyzero/workflows/death/drift_scorer.py::scan_inventory_accuracy::unmet_precondition::0",
-    "assemblyzero/workflows/death/drift_scorer.py::scan_readme_claims::unmet_precondition::0",
-    "assemblyzero/workflows/death/hourglass.py::_node_archive::except_handler::0",
-    "assemblyzero/workflows/death/hourglass.py::_node_chronicle::except_handler::0",
-    "assemblyzero/workflows/death/hourglass.py::_node_harvest::except_handler::0",
-    "assemblyzero/workflows/death/hourglass.py::_node_rest::except_handler::0",
-    "assemblyzero/workflows/death/hourglass.py::_node_rest::except_handler::1",
-    "assemblyzero/workflows/death/hourglass.py::_node_walk_field::except_handler::0",
-    "assemblyzero/workflows/death/hourglass.py::should_death_arrive::except_handler::0",
-    "assemblyzero/workflows/death/hourglass.py::should_death_arrive::except_handler::1",
-    "assemblyzero/workflows/death/reconciler.py::archive_old_age::except_handler::0",
-    "assemblyzero/workflows/death/reconciler.py::chronicle::except_handler::0",
-    "assemblyzero/workflows/death/reconciler.py::harvest::except_handler::0",
     "assemblyzero/workflows/implementation_spec/nodes/analyze_codebase.py::gather_symbols::except_handler::0",
     "assemblyzero/workflows/implementation_spec/nodes/validate_completeness.py::_scan_fences::except_handler::0",
     "assemblyzero/workflows/implementation_spec/nodes/validate_completeness.py::check_call_signatures_match::except_handler::0",

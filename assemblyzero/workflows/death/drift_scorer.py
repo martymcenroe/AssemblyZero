@@ -10,7 +10,8 @@ import glob
 import logging
 import os
 import re
-from datetime import datetime, timezone
+import sys
+from datetime import UTC, datetime
 
 from assemblyzero.workflows.death.constants import (
     CRITICAL_DRIFT_THRESHOLD,
@@ -64,10 +65,12 @@ def scan_readme_claims(
     Checks numeric claims (tool counts, file counts, persona counts).
     """
     if not os.path.exists(readme_path):
-        logger.warning("README not found at %s", readme_path)
-        return []
+        msg = f"README not found at {readme_path}"
+        logger.error("%s", msg)
+        print(f"ERROR: {msg}", file=sys.stderr)
+        raise FileNotFoundError(msg)
 
-    with open(readme_path, "r", encoding="utf-8") as f:
+    with open(readme_path, encoding="utf-8") as f:
         content = f.read()
 
     findings: list[DriftFinding] = []
@@ -120,10 +123,12 @@ def scan_inventory_accuracy(
     Detects files listed in inventory but missing from disk.
     """
     if not os.path.exists(inventory_path):
-        logger.warning("Inventory not found at %s", inventory_path)
-        return []
+        msg = f"Inventory not found at {inventory_path}"
+        logger.error("%s", msg)
+        print(f"ERROR: {msg}", file=sys.stderr)
+        raise FileNotFoundError(msg)
 
-    with open(inventory_path, "r", encoding="utf-8") as f:
+    with open(inventory_path, encoding="utf-8") as f:
         content = f.read()
 
     findings: list[DriftFinding] = []
@@ -151,6 +156,50 @@ def scan_inventory_accuracy(
     return findings
 
 
+def _scan_architecture_markdown(
+    md_file: str,
+    codebase_root: str,
+) -> list[DriftFinding]:
+    """Scan a single markdown file for claims contradicting codebase directories."""
+    findings: list[DriftFinding] = []
+    with open(md_file, encoding="utf-8") as f:
+        content = f.read()
+
+    negation_pattern = re.compile(
+        r"(?:does\s+not|doesn't|not)\s+(?:use|include|have|support)\s+(.+?)(?:\.|,|\n)",
+        re.IGNORECASE,
+    )
+
+    for match in negation_pattern.finditer(content):
+        claimed_absent = match.group(1).strip().lower()
+
+        for dirpath, dirnames, _filenames in os.walk(codebase_root):
+            dirnames[:] = [
+                d
+                for d in dirnames
+                if d not in {"__pycache__", ".git", "node_modules", ".assemblyzero"}
+            ]
+            rel_dir = os.path.relpath(dirpath, codebase_root)
+
+            if (
+                claimed_absent.replace(" ", "_") in rel_dir.lower()
+                or claimed_absent.replace(" ", "-") in rel_dir.lower()
+            ):
+                findings.append({
+                    "id": _next_finding_id(),
+                    "severity": "major",
+                    "doc_file": os.path.relpath(md_file, codebase_root),
+                    "doc_claim": match.group(0).strip(),
+                    "code_reality": f"Directory {rel_dir} exists in codebase",
+                    "category": "feature_contradiction",
+                    "confidence": 0.7,
+                    "evidence": f"Found directory matching '{claimed_absent}' at {rel_dir}",
+                })
+                break  # One finding per claim
+
+    return findings
+
+
 def scan_architecture_docs(
     docs_dir: str,
     codebase_root: str,
@@ -159,43 +208,15 @@ def scan_architecture_docs(
 
     Uses simple heuristics — checks for "not" claims and verifies.
     """
-    findings: list[DriftFinding] = []
-
     if not os.path.isdir(docs_dir):
-        logger.warning("Docs directory not found at %s", docs_dir)
-        return findings
+        msg = f"Docs directory not found at {docs_dir}"
+        logger.error("%s", msg)
+        print(f"ERROR: {msg}", file=sys.stderr)
+        raise FileNotFoundError(msg)
 
-    # Scan markdown files in docs directory
+    findings: list[DriftFinding] = []
     for md_file in glob.glob(os.path.join(docs_dir, "**/*.md"), recursive=True):
-        with open(md_file, "r", encoding="utf-8") as f:
-            content = f.read()
-
-        # Check for "does not use X" or "not X" patterns
-        negation_pattern = re.compile(
-            r"(?:does\s+not|doesn't|not)\s+(?:use|include|have|support)\s+(.+?)(?:\.|,|\n)",
-            re.IGNORECASE,
-        )
-
-        for match in negation_pattern.finditer(content):
-            claimed_absent = match.group(1).strip().lower()
-
-            # Check if something matching this exists in codebase
-            for dirpath, dirnames, filenames in os.walk(codebase_root):
-                dirnames[:] = [d for d in dirnames if d not in {"__pycache__", ".git", "node_modules", ".assemblyzero"}]
-                rel_dir = os.path.relpath(dirpath, codebase_root)
-
-                if claimed_absent.replace(" ", "_") in rel_dir.lower() or claimed_absent.replace(" ", "-") in rel_dir.lower():
-                    findings.append({
-                        "id": _next_finding_id(),
-                        "severity": "major",
-                        "doc_file": os.path.relpath(md_file, codebase_root),
-                        "doc_claim": match.group(0).strip(),
-                        "code_reality": f"Directory {rel_dir} exists in codebase",
-                        "category": "feature_contradiction",
-                        "confidence": 0.7,
-                        "evidence": f"Found directory matching '{claimed_absent}' at {rel_dir}",
-                    })
-                    break  # One finding per claim
+        findings.extend(_scan_architecture_markdown(md_file, codebase_root))
 
     return findings
 
@@ -246,7 +267,17 @@ def build_drift_report(
     if docs_to_scan:
         for doc_path in docs_to_scan:
             full_path = os.path.join(codebase_root, doc_path)
-            if os.path.exists(full_path) and doc_path not in scanned_docs:
+            if not os.path.exists(full_path):
+                msg = f"Requested doc_to_scan not found at {full_path}"
+                logger.error("%s", msg)
+                print(f"ERROR: {msg}", file=sys.stderr)
+                raise FileNotFoundError(msg)
+            if doc_path not in scanned_docs:
+                if os.path.isdir(full_path):
+                    all_findings.extend(scan_architecture_docs(full_path, codebase_root))
+                else:
+                    all_findings.extend(scan_readme_claims(full_path, codebase_root))
+                    all_findings.extend(_scan_architecture_markdown(full_path, codebase_root))
                 scanned_docs.append(doc_path)
 
     total_score = compute_drift_score(all_findings)
@@ -262,7 +293,7 @@ def build_drift_report(
         "minor_count": minor_count,
         "scanned_docs": scanned_docs,
         "scanned_code_paths": [codebase_root],
-        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "timestamp": datetime.now(UTC).isoformat(),
     }
 
 

@@ -9,8 +9,10 @@ from __future__ import annotations
 import logging
 import os
 import shutil
-from datetime import datetime, timezone
+import sys
+from datetime import UTC, datetime
 
+from assemblyzero.core.alert import alert_operator
 from assemblyzero.workflows.death.models import (
     DriftFinding,
     DriftReport,
@@ -38,12 +40,18 @@ def walk_the_field(
     actions: list[ReconciliationAction] = []
 
     for finding in drift_report["findings"]:
-        action_type = _CATEGORY_TO_ACTION.get(finding["category"], "update_description")
+        category = finding["category"]
+        if category not in _CATEGORY_TO_ACTION:
+            msg = f"Unknown drift category {category!r} for finding {finding.get('id', '?')}"
+            logger.error("%s", msg)
+            print(f"ERROR: {msg}", file=sys.stderr)
+            raise KeyError(msg)
+        action_type = _CATEGORY_TO_ACTION[category]
 
         action: ReconciliationAction = {
             "target_file": finding["doc_file"],
             "action_type": action_type,
-            "description": f"Fix {finding['category']}: {finding['doc_claim']} -> {finding['code_reality']}",
+            "description": f"Fix {category}: {finding['doc_claim']} -> {finding['code_reality']}",
             "old_content": finding["doc_claim"],
             "new_content": finding["code_reality"],
             "drift_finding_id": finding["id"],
@@ -76,7 +84,16 @@ def harvest(
                     f.write(action["new_content"])
                 logger.info("Wrote ADR to %s", target)
             except OSError as exc:
-                logger.error("Failed to write %s: %s", target, exc)
+                msg = f"Failed to write ADR {target}: {type(exc).__name__}: {exc}"
+                logger.exception("Failed to write ADR %s", target)
+                print(f"ERROR: {msg}", file=sys.stderr)
+                alert_operator(
+                    what=f"write ADR {target}",
+                    where="assemblyzero.workflows.death.reconciler:harvest",
+                    cause=msg,
+                    consequence="DEATH harvest raised OSError instead of claiming ADR was written",
+                )
+                raise
 
     return actions
 
@@ -94,15 +111,28 @@ def archive_old_age(
     for action in actions:
         if action["action_type"] == "archive":
             source = os.path.join(codebase_root, action["target_file"])
+            if not os.path.exists(source):
+                msg = f"Archive source file not found: {source}"
+                logger.error("%s", msg)
+                print(f"ERROR: {msg}", file=sys.stderr)
+                raise FileNotFoundError(msg)
             legacy_dir = os.path.join(codebase_root, "docs", "legacy")
             os.makedirs(legacy_dir, exist_ok=True)
             dest = os.path.join(legacy_dir, os.path.basename(action["target_file"]))
             try:
-                if os.path.exists(source):
-                    shutil.move(source, dest)
-                    logger.info("Archived %s -> %s", source, dest)
+                shutil.move(source, dest)
+                logger.info("Archived %s -> %s", source, dest)
             except OSError as exc:
-                logger.error("Failed to archive %s: %s", source, exc)
+                msg = f"Failed to archive {source} -> {dest}: {type(exc).__name__}: {exc}"
+                logger.exception("Failed to archive %s", source)
+                print(f"ERROR: {msg}", file=sys.stderr)
+                alert_operator(
+                    what=f"archive {source} to {dest}",
+                    where="assemblyzero.workflows.death.reconciler:archive_old_age",
+                    cause=msg,
+                    consequence="DEATH archive raised OSError instead of claiming move succeeded",
+                )
+                raise
 
     return actions
 
@@ -120,17 +150,41 @@ def chronicle(
     for action in actions:
         if action["action_type"] in ("update_count", "update_description"):
             target = os.path.join(codebase_root, action["target_file"])
-            if os.path.exists(target) and action["old_content"] and action["new_content"]:
-                try:
-                    with open(target, "r", encoding="utf-8") as f:
-                        content = f.read()
-                    updated = content.replace(action["old_content"], action["new_content"])
-                    if updated != content:
-                        with open(target, "w", encoding="utf-8") as f:
-                            f.write(updated)
-                        logger.info("Updated %s", target)
-                except OSError as exc:
-                    logger.error("Failed to update %s: %s", target, exc)
+            if not os.path.exists(target):
+                msg = f"Chronicle target file not found: {target}"
+                logger.error("%s", msg)
+                print(f"ERROR: {msg}", file=sys.stderr)
+                raise FileNotFoundError(msg)
+            old_content = action["old_content"]
+            new_content = action["new_content"]
+            if not old_content or not new_content:
+                msg = f"Chronicle action for {target} missing old_content or new_content"
+                logger.error("%s", msg)
+                print(f"ERROR: {msg}", file=sys.stderr)
+                raise ValueError(msg)
+            try:
+                with open(target, encoding="utf-8") as f:
+                    content = f.read()
+                if old_content not in content:
+                    msg = f"Chronicle old_content not found in {target}: {old_content!r}"
+                    logger.error("%s", msg)
+                    print(f"ERROR: {msg}", file=sys.stderr)
+                    raise ValueError(msg)
+                updated = content.replace(old_content, new_content)
+                with open(target, "w", encoding="utf-8") as f:
+                    f.write(updated)
+                logger.info("Updated %s", target)
+            except OSError as exc:
+                msg = f"Failed to update {target}: {type(exc).__name__}: {exc}"
+                logger.exception("Failed to update %s", target)
+                print(f"ERROR: {msg}", file=sys.stderr)
+                alert_operator(
+                    what=f"update {target} during DEATH chronicle",
+                    where="assemblyzero.workflows.death.reconciler:chronicle",
+                    cause=msg,
+                    consequence="DEATH chronicle raised OSError instead of claiming update succeeded",
+                )
+                raise
 
     return actions
 
@@ -238,6 +292,6 @@ def build_reconciliation_report(
         "drift_report": drift_report,
         "actions": actions,
         "mode": mode,
-        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "timestamp": datetime.now(UTC).isoformat(),
         "summary": summary,
     }
