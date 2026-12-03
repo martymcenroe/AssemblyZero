@@ -352,9 +352,16 @@ def _preserve_dirty(repo: Path, path: Path, log) -> SweepEntry:
 
     created = _run(["git", "-C", str(path), "checkout", "-b", grave])
     if created.returncode != 0:
-        return SweepEntry(
-            path, "dirty", "reported", ok=False,
-            detail=f"could not create {grave}: {created.stderr.strip()}",
+        stderr = (created.stderr or "").strip()
+        return _sweep_failed(
+            repo, path, "dirty", where="_preserve_dirty",
+            what=f"create graveyard branch {grave} for stranded worktree {path.name}",
+            cause=f"git checkout -b {grave} exited {created.returncode}: {stderr}",
+            consequence=(
+                "nothing is committed and the worktree is kept as it was; "
+                "its uncommitted changes remain unpreserved"
+            ),
+            detail=f"could not create {grave}: {stderr}",
         )
 
     added = _run(["git", "-C", str(path), "add", "-A"])
@@ -375,9 +382,16 @@ def _preserve_dirty(repo: Path, path: Path, log) -> SweepEntry:
         "-m", f"chore(graveyard): preserve stranded worktree {path.name}",
     ])
     if committed.returncode != 0 and "nothing to commit" not in committed.stdout.lower():
-        return SweepEntry(
-            path, "dirty", "reported", ok=False, branch=grave,
-            detail=f"commit failed: {committed.stderr.strip() or committed.stdout.strip()}",
+        output = (committed.stderr or "").strip() or (committed.stdout or "").strip()
+        return _sweep_failed(
+            repo, path, "dirty", where="_preserve_dirty", branch=grave,
+            what=f"commit stranded worktree {path.name} onto {grave}",
+            cause=f"git commit exited {committed.returncode}: {output}",
+            consequence=(
+                "the worktree is kept as it was; staged changes were not "
+                f"committed onto {grave}"
+            ),
+            detail=f"commit failed: {output}",
         )
 
     pushed = _run(["git", "-C", str(path), "push", "-u", "origin", grave])

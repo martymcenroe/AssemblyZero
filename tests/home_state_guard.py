@@ -42,6 +42,8 @@ Two pieces here:
 
 from __future__ import annotations
 
+import os
+import sys
 from pathlib import Path
 
 #: What a real run writes under the home directory and a test must not: the
@@ -76,6 +78,113 @@ def real_bindings() -> dict[str, Path]:
 _REAL: dict[str, Path] = {}
 
 
+#: Read events that inspect or read the operator's real workflow_state (#4288).
+_READ_EVENTS: frozenset[str] = frozenset({"open", "os.scandir", "os.listdir"})
+
+#: Refused reads recorded as ``(test, event, path)``; ``conftest.py`` reports them.
+READ_RECORDS: list[tuple[str, str, str]] = []
+
+#: Current test nodeid and read-guard state.
+_READ_STATE: dict[str, object] = {
+    "installed": False,
+    "root": None,
+    "custom_root": False,
+    "active": False,
+    "current": "(outside any test)",
+    "suppress_depth": 0,
+}
+
+READ_HEADLINE = (
+    "FAIL: a unit test read the operator's real ~/.assemblyzero/workflow_state "
+    "(#4288). Redirect through state_persistence.STATE_DIR or pass a per-test "
+    "workflow_state_dir (tests/home_state_guard.py):"
+)
+
+
+def _normalize_path(raw: object) -> str | None:
+    if raw is None or isinstance(raw, int):
+        return None
+    try:
+        text = os.fsdecode(os.fspath(raw))
+    except TypeError:
+        return None
+    return os.path.normcase(os.path.abspath(text))
+
+
+def _is_under_root(path: str, root: str) -> bool:
+    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def _read_hook(event: str, args: tuple) -> None:
+    if event not in _READ_EVENTS or not _READ_STATE["active"] or _READ_STATE["suppress_depth"]:
+        return
+    root = _READ_STATE["root"]
+    if not root or not args:
+        return
+    refused = None
+    try:
+        path = _normalize_path(args[0])
+        if path is not None and _is_under_root(path, root):
+            READ_RECORDS.append((str(_READ_STATE["current"]), event, path))
+            refused = path
+    except Exception:  # noqa: BLE001 - the hook must never break unrelated I/O
+        return
+    if refused is not None:
+        raise PermissionError(
+            13,
+            "a unit test read the operator's real ~/.assemblyzero/workflow_state; "
+            "read through state_persistence.STATE_DIR or pass a per-test directory "
+            "(tests/home_state_guard.py, #4288)",
+            refused,
+        )
+
+
+def install_read_guard(root: Path | None = None) -> None:
+    """Arm the read guard for ``workflow_state`` during unit tests (#4288)."""
+    target = GUARDED_PATHS[0] if root is None else Path(root)
+    _READ_STATE["root"] = os.path.normcase(os.path.abspath(str(target)))
+    _READ_STATE["custom_root"] = root is not None
+    if not _READ_STATE["installed"]:
+        sys.addaudithook(_read_hook)
+        _READ_STATE["installed"] = True
+
+
+def enter_test(nodeid: str, *, active: bool | None = None) -> None:
+    """Track the running test; arm the read guard for unit tests (#4288)."""
+    _READ_STATE["current"] = nodeid
+    if active is not None:
+        _READ_STATE["active"] = active
+    else:
+        normalized = nodeid.replace("\\", "/")
+        _READ_STATE["active"] = (
+            normalized.startswith("tests/unit/") or bool(_READ_STATE["custom_root"])
+        )
+
+
+def leave_test() -> None:
+    _READ_STATE["current"] = "(between tests)"
+    _READ_STATE["active"] = False
+
+
+def read_report() -> list[str]:
+    """One line per test, event and path refused by the read guard."""
+    return [f"{test}: {event} {path}" for test, event, path in dict.fromkeys(READ_RECORDS)]
+
+
+def fail_session_on_reads(session) -> None:
+    """Fail the pytest session if any unit test tried to read real workflow_state."""
+    lines = read_report()
+    if not lines:
+        return
+    reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+    if reporter is not None:
+        reporter.write_line("")
+        reporter.write_line(READ_HEADLINE)
+        for line in lines:
+            reporter.write_line("  " + line)
+    session.exitstatus = 1
+
+
 def snapshot(paths: tuple[Path, ...] = WATCHED_PATHS) -> dict[str, tuple[int, int]]:
     """``{path: (size, mtime_ns)}`` for every file under ``paths``.
 
@@ -84,19 +193,23 @@ def snapshot(paths: tuple[Path, ...] = WATCHED_PATHS) -> dict[str, tuple[int, in
     both, an in-place rewrite of the same length changes the mtime.
     """
     seen: dict[str, tuple[int, int]] = {}
-    for root in paths:
-        if root.is_file():
-            files = [root]
-        elif root.is_dir():
-            files = sorted(p for p in root.rglob("*") if p.is_file())
-        else:
-            continue
-        for path in files:
-            try:
-                stat = path.stat()
-            except OSError:
+    _READ_STATE["suppress_depth"] = int(_READ_STATE["suppress_depth"]) + 1
+    try:
+        for root in paths:
+            if root.is_file():
+                files = [root]
+            elif root.is_dir():
+                files = sorted(p for p in root.rglob("*") if p.is_file())
+            else:
                 continue
-            seen[str(path)] = (stat.st_size, stat.st_mtime_ns)
+            for path in files:
+                try:
+                    stat = path.stat()
+                except OSError:
+                    continue
+                seen[str(path)] = (stat.st_size, stat.st_mtime_ns)
+    finally:
+        _READ_STATE["suppress_depth"] = max(0, int(_READ_STATE["suppress_depth"]) - 1)
     return seen
 
 

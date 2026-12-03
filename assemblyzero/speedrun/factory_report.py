@@ -1026,7 +1026,7 @@ def read_halt_bundles(
     A bundle that cannot be read, is not JSON, or is not a JSON object alerts
     the operator and raises: it used to drop that halt from the count, and
     the halt count printed no denominator for it. So does a bundle whose
-    stamp cannot be dated when a window is asked for.
+    stamp is missing or cannot be dated when a window is asked for (#4286).
     """
     bundles: list[dict] = []
     seen: set[str] = set()
@@ -1045,8 +1045,16 @@ def read_halt_bundles(
                     Path(audit_dir), Path(scope_repo)
                 ):
                     continue
-            halted = str(data.get("halted_at", ""))
-            if since is not None and halted:
+            raw_halted = data.get("halted_at")
+            halted = "" if raw_halted is None else str(raw_halted).strip()
+            if since is not None:
+                if not halted:
+                    cause = (
+                        f"{path}: missing halted_at stamp to place against "
+                        f"the window"
+                    )
+                    _alert("date a halt bundle", "read_halt_bundles", cause)
+                    raise ValueError(cause)
                 # Bundles stamp UTC ISO-8601; compare on the date portion
                 # only, because the window bound is local and converting
                 # would claim a precision the comparison does not have.
@@ -1091,6 +1099,7 @@ def build_report(
     *,
     since: datetime | None = None,
     extra_halt_roots: list[Path] | None = None,
+    workflow_state_dir: Path | None = None,
 ) -> dict:
     """Read every store and return the counted picture. Read-only."""
     from assemblyzero.speedrun.healing import heals_path, read_heals
@@ -1124,7 +1133,11 @@ def build_report(
     runs = scan_run_logs(repo, since)
 
     halt_roots = list(extra_halt_roots or [])
-    halt_roots.append(Path.home() / ".assemblyzero" / "workflow_state")
+    if workflow_state_dir is None:
+        from assemblyzero.core import state_persistence
+
+        workflow_state_dir = Path(state_persistence.STATE_DIR)
+    halt_roots.append(workflow_state_dir)
     halt_roots.extend(halt_bundle_roots(repo))
     # scope_repo: the state dir is shared across every repo the fleet rolls.
     # See read_halt_bundles -- counting it unscoped would attribute other
