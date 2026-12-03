@@ -16,9 +16,9 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 
-import speedrun_roll  # noqa: E402
+import speedrun_roll
 
-from assemblyzero.speedrun.must_resolve import (  # noqa: E402
+from assemblyzero.speedrun.must_resolve import (
     open_must_resolve_issues,
     refusal_message,
 )
@@ -59,11 +59,11 @@ def target_repo(tmp_path) -> Path:
         ["config", "user.email", "t@example.com"],
         ["config", "user.name", "Test"],
     ):
-        subprocess.run(["git", "-C", str(tmp_path), *args], capture_output=True, text=True)
+        subprocess.run(["git", "-C", str(tmp_path), *args], check=False, capture_output=True, text=True)
     (tmp_path / "README.md").write_text("base\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(tmp_path), "add", "."], capture_output=True)
+    subprocess.run(["git", "-C", str(tmp_path), "add", "."], check=False, capture_output=True)
     subprocess.run(
-        ["git", "-C", str(tmp_path), "commit", "-qm", "base"], capture_output=True
+        ["git", "-C", str(tmp_path), "commit", "-qm", "base"], check=False, capture_output=True
     )
     return tmp_path
 
@@ -79,6 +79,8 @@ def launcher(monkeypatch, target_repo):
         lambda *_a, **_k: type("Sweep", (), {"problems": []})(),
     )
     monkeypatch.setattr(speedrun_roll, "install_signal_handlers", lambda _s: None)
+    monkeypatch.setattr(speedrun_roll, "resolve_attempt_branch", lambda _r: "")
+    monkeypatch.setattr(speedrun_roll, "restore_repo", lambda *_a, **_k: [])
 
     def fake_roll(repo_root, issue, log_dir, az_root, extra):
         state["rolls"].append(issue)
@@ -282,6 +284,6 @@ def test_open_must_resolve_reads_number_and_title(tmp_path):
     assert error is None
     assert issues == [{"number": 224, "title": "a title"}]
 
-    listing = [c for c in gh.calls if "issue" in c and "list" in c][0]
+    listing = next(c for c in gh.calls if "issue" in c and "list" in c)
     assert listing[listing.index("--label") + 1] == "must-resolve"
     assert listing[listing.index("--state") + 1] == "open"

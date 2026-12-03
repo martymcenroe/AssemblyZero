@@ -28,12 +28,12 @@ TOOLS = Path(__file__).resolve().parents[2] / "tools"
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
-import speedrun_roll as sr  # noqa: E402
+import speedrun_roll as sr
 
-from assemblyzero.core import settlement as s  # noqa: E402
-from assemblyzero.workflows.orchestrator import stages  # noqa: E402
-from assemblyzero.workflows.orchestrator.state import OrchestrationState  # noqa: E402
-from assemblyzero.workflows.requirements.audit import save_settlement  # noqa: E402
+from assemblyzero.core import settlement as s
+from assemblyzero.workflows.orchestrator import stages
+from assemblyzero.workflows.orchestrator.state import OrchestrationState
+from assemblyzero.workflows.requirements.audit import save_settlement
 
 ISSUE = 331
 
@@ -163,10 +163,15 @@ class TestUnknowableIsStale:
         resume_sees(BODY)
         assert sr.draft_is_stale(repo, ISSUE, _Log()) is True
 
-    def test_an_unreadable_issue_is_stale(self, repo, settled, resume_sees) -> None:
+    def test_an_unreadable_issue_raises_and_alerts(
+        self, repo, settled, resume_sees, capsys, operator_alerts
+    ) -> None:
         settled()
         resume_sees(None)
-        assert sr.draft_is_stale(repo, ISSUE, _Log()) is True
+        with pytest.raises(RuntimeError, match="gh unavailable"):
+            sr.draft_is_stale(repo, ISSUE, _Log())
+        assert "ERROR:" in capsys.readouterr().err
+        assert operator_alerts
 
     def test_the_decline_says_why(self, repo, settled, resume_sees) -> None:
         settled()

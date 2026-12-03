@@ -50,13 +50,14 @@ def repo(tmp_path, monkeypatch):
 class _Recorder:
     """Stands in for _run, recording argv and replaying scripted exit codes."""
 
-    def __init__(self, codes=None, task_repo=None):
+    def __init__(self, codes=None, task_repo=None, stderr="boom"):
         self.calls = []
         self.codes = codes or {}
         # #2831: what the scheduler says the task was registered for. A stop
         # ends the task only when this names the repo being stopped; None
         # plays a scheduler that cannot say.
         self.task_repo = task_repo
+        self.stderr = stderr
 
     def __call__(self, cmd, cwd=None):
         self.calls.append(cmd)
@@ -68,7 +69,7 @@ class _Recorder:
                 f"Task To Run:   pythonw.exe speedrun_roll.py --repo {self.task_repo} "
                 "--issue 7 --log-dir x\n"
             )
-        return subprocess.CompletedProcess(cmd, code, stdout=stdout, stderr="boom")
+        return subprocess.CompletedProcess(cmd, code, stdout=stdout, stderr=self.stderr)
 
     def schtasks(self, verb):
         return [c for c in self.calls if c[0] == "schtasks" and c[1] == verb]
@@ -82,9 +83,16 @@ def _detach(repo, recorder, issues=("7",), platform="win32"):
     argv = ["--repo", str(repo), "--detach", "--no-follow"]
     for i in issues:
         argv += ["--issue", str(i)]
+    env_patch = (
+        patch.dict(sr.os.environ, {"USERNAME": "testuser"})
+        if platform == "win32"
+        else patch.dict(sr.os.environ, {})
+    )
     with patch.object(sr, "check_assemblyzero_tree", lambda p: []), \
+            patch.object(sr, "resolve_attempt_branch", lambda p: ""), \
             patch.object(sr, "_run", recorder), \
-            patch.object(sr.sys, "platform", platform):
+            patch.object(sr.sys, "platform", platform), \
+            env_patch:
         return sr.main(argv)
 
 
@@ -141,7 +149,13 @@ class TestRelaunchArgv:
                 patch.object(sr, "roll_issue",
                              lambda *a: rolled.append(a) or 0), \
                 patch.object(sr, "restore_repo", lambda *a: []), \
-                patch.object(sr, "untracked_files", lambda *_a: []):
+                patch.object(sr, "untracked_files", lambda *_a: []), \
+                patch.object(
+                    sr, "sweep_pipeline_worktrees",
+                    lambda *_a, **_k: type("S", (), {"entries": [], "problems": []})(),
+                ), \
+                patch.object(sr, "classify_dirt", lambda *_a, **_k: ([], [])), \
+                patch.object(sr, "resolve_attempt_branch", lambda _r: ""):
             code = sr.main(argv)
 
         assert code == 0
@@ -340,7 +354,11 @@ class TestStoppingADetachedRoll:
         assert not pid.exists()
 
     def test_stopping_with_nothing_running_is_not_an_error(self, repo, runs):
-        rec = _Recorder(codes={"/End": 1}, task_repo=repo)
+        rec = _Recorder(
+            codes={"/End": 1},
+            task_repo=repo,
+            stderr="INFO: The task is not currently running.",
+        )
         assert self._stop(repo, rec) == 0
         assert rec.schtasks("/End"), rec.calls
 
@@ -363,6 +381,12 @@ class TestStoppingADetachedRoll:
         with patch.object(sr, "check_assemblyzero_tree", lambda p: []), \
                 patch.object(sr, "restore_repo", lambda *a: []), \
                 patch.object(sr, "untracked_files", lambda *_a: []), \
+                patch.object(
+                    sr, "sweep_pipeline_worktrees",
+                    lambda *_a, **_k: type("S", (), {"entries": [], "problems": []})(),
+                ), \
+                patch.object(sr, "classify_dirt", lambda *_a, **_k: ([], [])), \
+                patch.object(sr, "resolve_attempt_branch", lambda _r: ""), \
                 patch.object(sr, "roll_issue", lambda *a: 0):
             seen = {}
 
@@ -379,6 +403,12 @@ class TestStoppingADetachedRoll:
         with patch.object(sr, "check_assemblyzero_tree", lambda p: []), \
                 patch.object(sr, "restore_repo", lambda *a: []), \
                 patch.object(sr, "untracked_files", lambda *_a: []), \
+                patch.object(
+                    sr, "sweep_pipeline_worktrees",
+                    lambda *_a, **_k: type("S", (), {"entries": [], "problems": []})(),
+                ), \
+                patch.object(sr, "classify_dirt", lambda *_a, **_k: ([], [])), \
+                patch.object(sr, "resolve_attempt_branch", lambda _r: ""), \
                 patch.object(sr, "roll_issue", lambda *a: 0):
             sr.main(["--repo", str(repo), "--issue", "7"])
 

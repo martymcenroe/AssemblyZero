@@ -87,6 +87,12 @@ def _main(repo, issues, rolls, *, questions=None, gh_error=None, extra_argv=()):
             patch.object(sr, "roll_issue", _roll), \
             patch.object(sr, "restore_repo", lambda *a: []), \
             patch.object(sr, "untracked_files", lambda *_a: []), \
+            patch.object(
+                sr, "sweep_pipeline_worktrees",
+                lambda *_a, **_k: type("S", (), {"entries": [], "problems": []})(),
+            ), \
+            patch.object(sr, "classify_dirt", lambda *_a, **_k: ([], [])), \
+            patch.object(sr, "resolve_attempt_branch", lambda _r: ""), \
             patch.object(sr.time, "sleep", lambda s: None):
         # #3585: the baseline `untracked_files` read is patched too, since a
         # `git status` that fails now raises instead of reading as "none".

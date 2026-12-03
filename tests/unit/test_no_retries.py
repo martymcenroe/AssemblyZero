@@ -23,7 +23,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 
-import speedrun_roll  # noqa: E402
+import speedrun_roll
 
 ARC = "hardening-run-17"
 DRAFTED = "2026-08-11T01:27:12Z"
@@ -38,15 +38,15 @@ def repo(tmp_path) -> Path:
     for args in (["init", "-q", "-b", "main"],
                  ["config", "user.email", "t@example.com"],
                  ["config", "user.name", "Test"]):
-        subprocess.run(["git", "-C", str(root), *args], capture_output=True)
+        subprocess.run(["git", "-C", str(root), *args], check=False, capture_output=True)
     (root / "README.md").write_text("base\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(root), "add", "."], capture_output=True)
-    subprocess.run(["git", "-C", str(root), "commit", "-qm", "base"], capture_output=True)
+    subprocess.run(["git", "-C", str(root), "add", "."], check=False, capture_output=True)
+    subprocess.run(["git", "-C", str(root), "commit", "-qm", "base"], check=False, capture_output=True)
     return root
 
 
 @pytest.fixture
-def log(tmp_path) -> "speedrun_roll.EventLog":
+def log(tmp_path) -> speedrun_roll.EventLog:
     return speedrun_roll.EventLog(tmp_path / "session-events.log")
 
 
@@ -102,10 +102,11 @@ def test_attempts_one_is_accepted(monkeypatch, repo):
         speedrun_roll, "sweep_pipeline_worktrees",
         lambda *_a, **_k: type("S", (), {"problems": [], "entries": []})(),
     )
-    monkeypatch.setattr(speedrun_roll, "classify_dirt", lambda *_a: ([], []))
+    monkeypatch.setattr(speedrun_roll, "classify_dirt", lambda *_a, **_k: ([], []))
+    monkeypatch.setattr(speedrun_roll, "resolve_attempt_branch", lambda _r: "")
     monkeypatch.setattr(speedrun_roll, "untracked_files", lambda *_a: [])
     monkeypatch.setattr(speedrun_roll, "restore_repo", lambda *a: [])
-    monkeypatch.setattr(speedrun_roll, "print_verdict", lambda *a, **k: None)
+    monkeypatch.setattr(speedrun_roll, "print_verdict", lambda *a, **k: True)
     monkeypatch.setattr(speedrun_roll, "resume_plan", lambda *a: None)
     rolls: list[int] = []
     monkeypatch.setattr(
@@ -132,10 +133,11 @@ def test_a_failure_rolls_the_issue_exactly_once(monkeypatch, repo):
         speedrun_roll, "sweep_pipeline_worktrees",
         lambda *_a, **_k: type("S", (), {"problems": [], "entries": []})(),
     )
-    monkeypatch.setattr(speedrun_roll, "classify_dirt", lambda *_a: ([], []))
+    monkeypatch.setattr(speedrun_roll, "classify_dirt", lambda *_a, **_k: ([], []))
+    monkeypatch.setattr(speedrun_roll, "resolve_attempt_branch", lambda _r: "")
     monkeypatch.setattr(speedrun_roll, "untracked_files", lambda *_a: [])
     monkeypatch.setattr(speedrun_roll, "restore_repo", lambda *a: [])
-    monkeypatch.setattr(speedrun_roll, "print_verdict", lambda *a, **k: None)
+    monkeypatch.setattr(speedrun_roll, "print_verdict", lambda *a, **k: True)
     monkeypatch.setattr(speedrun_roll, "resume_plan", lambda *a: None)
     calls: list[int] = []
     monkeypatch.setattr(
@@ -162,10 +164,11 @@ def test_a_storm_does_not_wait_or_redraw(monkeypatch, repo):
         speedrun_roll, "sweep_pipeline_worktrees",
         lambda *_a, **_k: type("S", (), {"problems": [], "entries": []})(),
     )
-    monkeypatch.setattr(speedrun_roll, "classify_dirt", lambda *_a: ([], []))
+    monkeypatch.setattr(speedrun_roll, "classify_dirt", lambda *_a, **_k: ([], []))
+    monkeypatch.setattr(speedrun_roll, "resolve_attempt_branch", lambda _r: "")
     monkeypatch.setattr(speedrun_roll, "untracked_files", lambda *_a: [])
     monkeypatch.setattr(speedrun_roll, "restore_repo", lambda *a: [])
-    monkeypatch.setattr(speedrun_roll, "print_verdict", lambda *a, **k: None)
+    monkeypatch.setattr(speedrun_roll, "print_verdict", lambda *a, **k: True)
     monkeypatch.setattr(speedrun_roll, "resume_plan", lambda *a: None)
 
     def _no_sleep(*_a, **_k):  # pragma: no cover - the assertion IS the test
@@ -283,11 +286,12 @@ def test_no_settlement_record_is_stale(repo, log, body_is):
 
 
 def test_an_unreadable_issue_is_stale(repo, log, body_is):
-    """`gh` down must never read as 'nothing changed'."""
+    """`gh` down must fail loudly rather than reading as 'nothing changed' (#4109)."""
     settled(repo)
     body_is(None)
 
-    assert speedrun_roll.draft_is_stale(repo, 1, log) is True
+    with pytest.raises(RuntimeError, match="gh unavailable"):
+        speedrun_roll.draft_is_stale(repo, 1, log)
 
 
 def test_the_mismatch_is_named_in_the_log(repo, log, body_is, tmp_path):

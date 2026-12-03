@@ -47,14 +47,17 @@ import argparse
 import csv
 import fnmatch
 import json
+import logging
 import os
 import re
 import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
+from typing import Self
 from xml.sax.saxutils import escape
 
 import speedrun_clean_check as gate
@@ -65,47 +68,35 @@ import speedrun_reset as reset
 # no console for them to inherit. Installed at import, so it is in force before
 # the first _run().
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-try:
-    from assemblyzero.core.no_console import install as _install_no_console
+from assemblyzero.core import alert as _alert
+from assemblyzero.core.no_console import install as _install_no_console
+from assemblyzero.core.utf8_console import install as _install_utf8_console
 
-    _install_no_console()
-except ImportError:  # pragma: no cover - tool copied outside the package
-    pass
-
+_install_no_console()
 # #2673: installed before anything can PRINT, same reasoning and position as
-# orchestrate.py's #2662 block. This tool echoes the requirements-form check —
-# raw issue text — before any child process exists, and launching boostgauge
-# #384 it died at its own print() on U+2192 under a cp1252 stdout: the seventh
-# kill in the class, in the one process that prints first. The child-env
-# PYTHONUTF8 half of #2662 (line ~1499) never covered the launcher's own
-# streams.
-try:
-    from assemblyzero.core.utf8_console import install as _install_utf8_console
-
-    _install_utf8_console()
-except ImportError:  # pragma: no cover - tool copied outside the package
-    pass
+# orchestrate.py's #2662 block.
+_install_utf8_console()
 
 # Imported after the sys.path insert above -- the package root is not on the
 # path when this tool is run as a script from tools/ (#2077).
-from assemblyzero.core import retry_gate  # noqa: E402  (#2423)
-from assemblyzero.core.exit_codes import (  # noqa: E402
+from assemblyzero.core import retry_gate
+from assemblyzero.core import settlement as settlement_mod
+from assemblyzero.core.exit_codes import (
     CONFLICT_EXIT_CODE,
     is_requirements_conflict,
 )
-from assemblyzero.workflows.orchestrator.state import STAGE_ORDER  # noqa: E402
-from assemblyzero.core.provider_storm import (  # noqa: E402
+from assemblyzero.core.provider_storm import (
     # backoff_minutes went with the redraw loop (#2206) -- it survives in
     # provider_storm for a future deliberate wait, but nothing here waits.
     STORM_EXIT_CODE,
 )
-from assemblyzero.speedrun.archive import (  # noqa: E402  (#2353)
+from assemblyzero.speedrun.archive import (
     archive_run,
     readonly_clearings,
     verify_manifest,
 )
-from assemblyzero.speedrun.box_health import check_box_health  # noqa: E402
-from assemblyzero.speedrun.emergency_stop import (  # noqa: E402  (#2422)
+from assemblyzero.speedrun.box_health import check_box_health
+from assemblyzero.speedrun.emergency_stop import (
     KILL_EXIT_CODE,
     KILLED_MARKER,
     KillWatch,
@@ -115,26 +106,15 @@ from assemblyzero.speedrun.emergency_stop import (  # noqa: E402  (#2422)
     killed_verdict_lines,
     tree_kill,
 )
-from assemblyzero.speedrun.roll_blockers import (  # noqa: E402  (#2436)
-    blocker_refusal_message,
-    blocker_report_lines,
-    blocker_trace_line,
-    scan_roll_blockers,
+from assemblyzero.speedrun.healing import record_heal
+from assemblyzero.speedrun.leavings import (
+    classify_dirt,
+    is_machinery_owned,
+    is_pipeline_input,
+    preserve_and_clear,
+    untracked_files,
 )
-from assemblyzero.speedrun.successes import (  # noqa: E402  (#2191)
-    completed_on,
-    describe,
-    record_success,
-    redraw_phrase,
-)
-from assemblyzero.workflows.requirements.contract_fidelity import (  # noqa: E402  (#2646)
-    check_contract_fidelity_at_preflight,
-)
-from assemblyzero.workflows.requirements.form_gate import (  # noqa: E402  (#2227)
-    check_form_at_preflight,
-)
-from assemblyzero.workflows.requirements.precheck import fetch_issue  # noqa: E402
-from assemblyzero.speedrun.must_resolve import (  # noqa: E402
+from assemblyzero.speedrun.must_resolve import (
     RUN_START_ENV,
     RUN_TAG_ENV,
     merge_questions,
@@ -142,32 +122,50 @@ from assemblyzero.speedrun.must_resolve import (  # noqa: E402
     read_filed,
     refusal_message,
 )
-from assemblyzero.speedrun.healing import record_heal  # noqa: E402
-from assemblyzero.core import settlement as settlement_mod  # noqa: E402  (#2609)
-from assemblyzero.workflows.requirements.audit import (  # noqa: E402  (#2609)
-    load_settlement,
-    settled_stages,
-)
-from assemblyzero.speedrun.leavings import (  # noqa: E402
-    classify_dirt,
-    is_machinery_owned,
-    is_pipeline_input,
-    preserve_and_clear,
-    untracked_files,
-)
+
 # #2571: the ref-restore machinery moved to a shared module so the LOADER
 # can rebuild inputs too, not just this resume planner. Aliased to the old
 # private names so every call site reads unchanged.
-from assemblyzero.speedrun.restore import (  # noqa: E402
+from assemblyzero.speedrun.restore import (
     graveyard_issue_lld_refs as _graveyard_issue_lld_refs,
+)
+from assemblyzero.speedrun.restore import (
     graveyard_leavings_refs as _graveyard_leavings_refs,
+)
+from assemblyzero.speedrun.restore import (
     restore_artifact as _restore_artifact,
 )
-from assemblyzero.speedrun.worktrees import (  # noqa: E402
+from assemblyzero.speedrun.roll_blockers import (
+    blocker_refusal_message,
+    blocker_report_lines,
+    blocker_trace_line,
+    scan_roll_blockers,
+)
+from assemblyzero.speedrun.successes import (
+    completed_on,
+    describe,
+    record_success,
+    redraw_phrase,
+)
+from assemblyzero.speedrun.worktrees import (
     discover_pipeline_worktrees,
     registered_worktrees,
     sweep_pipeline_worktrees,
 )
+from assemblyzero.workflows.orchestrator.state import STAGE_ORDER
+from assemblyzero.workflows.requirements.audit import (
+    load_settlement,
+    settled_stages,
+)
+from assemblyzero.workflows.requirements.contract_fidelity import (
+    check_contract_fidelity_at_preflight,
+)
+from assemblyzero.workflows.requirements.form_gate import (
+    check_form_at_preflight,
+)
+from assemblyzero.workflows.requirements.precheck import fetch_issue
+
+logger = logging.getLogger(__name__)
 
 HEARTBEAT_SECONDS = 15
 DEFAULT_PREFIX = "hardening-run"
@@ -175,6 +173,40 @@ DEFAULT_PREFIX = "hardening-run"
 # Directories whose contents ARE the pipeline. A tracked modification here means
 # the roll would execute code that is not what main says it is (#2007).
 _CODE_DIRS = ("tools", "assemblyzero")
+
+_EVENT_FAILURE_PREFIXES = (
+    "ABORT",
+    "GATE ",
+    "BASE FAILED",
+    "RESET ",
+    "DETACH create failed",
+    "DETACH start failed",
+    "DETACH-STOP pid",
+    "SWEEP UNRESOLVED",
+    "SWEEP FAILED",
+    "JANITOR UNRESOLVED",
+    "JANITOR FAILED",
+    "SYNC BLOCKED",
+    "RESUME planning failed",
+    "REFUSED",
+    "HALT ",
+    "BLOCKED",
+    "RESTORE INCOMPLETE",
+    "RESTORE kept",
+    "ERROR:",
+)
+
+
+def alert_operator(*args, **kwargs):
+    """Dispatch operator alerts through ``assemblyzero.core.alert``."""
+    return _alert.alert_operator(*args, **kwargs)
+
+
+def _emit_error(message: str) -> None:
+    """Log an error at ERROR level and write it to stderr."""
+    logger.error("%s", message)
+    prefix = "" if message.startswith("ERROR:") else "ERROR: "
+    print(f"{prefix}{message}", file=sys.stderr, flush=True)
 
 
 class SignalExit(SystemExit):
@@ -187,8 +219,13 @@ def _stamp() -> str:
 
 def _run(cmd: list[str], cwd: Path | None = None) -> subprocess.CompletedProcess:
     return subprocess.run(
-        cmd, cwd=str(cwd) if cwd else None,
-        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        cmd,
+        check=False,
+        cwd=str(cwd) if cwd else None,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
     )
 
 
@@ -204,32 +241,60 @@ class EventLog:
         with self.path.open("a", encoding="utf-8") as fh:
             fh.write(line + "\n")
         print(line, flush=True)
+        if message.startswith(_EVENT_FAILURE_PREFIXES):
+            _emit_error(line)
 
 
 class Heartbeat:
     """A line every 15s until stopped. Last line == time of death under SIGKILL."""
 
-    def __init__(self, path: Path, interval: int = HEARTBEAT_SECONDS) -> None:
+    def __init__(
+        self,
+        path: Path,
+        interval: int = HEARTBEAT_SECONDS,
+        on_error: Callable[[Exception], None] | None = None,
+    ) -> None:
         self.path = path
         self.interval = interval
+        self._on_error = on_error
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self.error: Exception | None = None
 
-    def __enter__(self) -> Heartbeat:
+    def __enter__(self) -> Self:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._thread = threading.Thread(target=self._beat, daemon=True)
         self._thread.start()
         return self
 
-    def __exit__(self, *exc: object) -> None:
+    def __exit__(self, exc_type: object, exc_val: object, exc_tb: object) -> None:
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=self.interval + 5)
+        if self.error is not None and exc_type is None:
+            raise RuntimeError(
+                f"Heartbeat write failed for {self.path}: {self.error}"
+            ) from self.error
 
     def _beat(self) -> None:
         while not self._stop.is_set():
-            with self.path.open("a", encoding="utf-8") as fh:
-                fh.write(f"{_stamp()} alive\n")
+            try:
+                with self.path.open("a", encoding="utf-8") as fh:
+                    fh.write(f"{_stamp()} alive\n")
+            except Exception as exc:  # noqa: BLE001
+                self.error = exc
+                msg = f"Heartbeat write failed for {self.path}: {exc}"
+                _emit_error(msg)
+                alert_operator(
+                    what="speedrun_roll heartbeat write failed",
+                    where="tools/speedrun_roll.py:Heartbeat._beat",
+                    cause=f"{type(exc).__name__}: {exc}",
+                    consequence="heartbeat stopped and roll will be stopped",
+                )
+                self._stop.set()
+                if self._on_error is not None:
+                    self._on_error(exc)
+                return
             self._stop.wait(self.interval)
 
 
@@ -265,7 +330,17 @@ def next_attempt_name(repo_root: Path, prefix: str) -> str:
     pattern = re.compile(rf"^(?:{esc}|graveyard/{esc})-(\d+)$")
 
     local = _run(["git", "branch", "--list", "--format=%(refname:short)"], cwd=repo_root)
+    if local.returncode != 0:
+        detail = (local.stderr or local.stdout or "").strip()
+        msg = f"git branch failed in {repo_root} (rc={local.returncode}): {detail}"
+        _emit_error(msg)
+        raise RuntimeError(msg)
     remote = _run(["git", "ls-remote", "--heads", "origin"], cwd=repo_root)
+    if remote.returncode != 0:
+        detail = (remote.stderr or remote.stdout or "").strip()
+        msg = f"git ls-remote failed in {repo_root} (rc={remote.returncode}): {detail}"
+        _emit_error(msg)
+        raise RuntimeError(msg)
 
     names = [line.strip() for line in local.stdout.splitlines()]
     names += [
@@ -298,6 +373,17 @@ def resolve_attempt_branch(repo_root: Path) -> str:
     pattern = re.compile(rf"^{esc}-(\d+)$")
 
     result = _run(["git", "ls-remote", "--heads", "origin"], cwd=repo_root)
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip()
+        msg = f"git ls-remote failed in {repo_root} (rc={result.returncode}): {detail}"
+        _emit_error(msg)
+        alert_operator(
+            what="git ls-remote failed while resolving attempt branch",
+            where="tools/speedrun_roll.py:resolve_attempt_branch",
+            cause=msg,
+            consequence="stopping instead of mistaking a remote failure for no attempt branch",
+        )
+        raise RuntimeError(msg)
     best: tuple[int, str] | None = None
     for line in result.stdout.splitlines():
         if "refs/heads/" not in line:
@@ -319,7 +405,14 @@ def establish_new_attempt(repo_root: Path, log: EventLog) -> str | None:
 
     code = attempt.main(["--repo", str(repo_root), "--name", name, "--apply"])
     if code != 0:
-        log.write(f"BASE FAILED to establish '{name}' (exit {code})")
+        msg = f"BASE FAILED to establish '{name}' (exit {code})"
+        log.write(msg)
+        alert_operator(
+            what="failed to establish new attempt branch",
+            where="tools/speedrun_roll.py:establish_new_attempt",
+            cause=msg,
+            consequence="returning None; roll will abort with exit 91",
+        )
         return None
     log.write(f"BASE established and verified: {name}")
     return name
@@ -373,11 +466,33 @@ def find_checkpoint(repo_root: Path, issue: int) -> str | None:
     # reset's pin reads, and it includes `issue-{N}`, the branch the impl stage
     # checkpoints on.
     for ref in reset.checkpoint_search_refs(issue):
+        exists = _run(
+            ["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+            cwd=repo_root,
+        )
+        if exists.returncode != 0:
+            detail = (exists.stderr or "").strip()
+            if exists.returncode != 1 and detail:
+                msg = (
+                    f"git rev-parse failed for '{ref}' in {repo_root} "
+                    f"(rc={exists.returncode}): {detail}"
+                )
+                _emit_error(msg)
+                raise RuntimeError(msg)
+            continue
         found = _run(
             ["git", "log", "-1", "--format=%h", "--grep=^\\[CP:", ref],
             cwd=repo_root,
         )
-        if found.returncode == 0 and found.stdout.strip():
+        if found.returncode != 0:
+            detail = (found.stderr or found.stdout or "").strip()
+            msg = (
+                f"git log failed on existing ref '{ref}' in {repo_root} "
+                f"(rc={found.returncode}): {detail}"
+            )
+            _emit_error(msg)
+            raise RuntimeError(msg)
+        if found.stdout.strip():
             return found.stdout.strip()
     return None
 
@@ -414,16 +529,21 @@ def settlement_inputs(repo_root: Path, issue: int, stage: str) -> list:
     """Current inputs for ``stage``, as the launcher can see them (#2609).
 
     The launcher hashes the same things the stage does, so the two agree on
-    whether an artifact is settled. A `gh` read that fails yields a None body,
-    which unsettles -- the launcher then behaves exactly as it did before.
+    whether an artifact is settled. Under Standard 0034 (ADR 0236), an issue
+    fetch failure raises loudly instead of returning a None body.
     """
     try:
         _title, body = fetch_issue(repo_root, issue)
-    except Exception:
-        # fail-open: only in shape -- a None body unsettles, which restores
-        # the pre-#2609 path. A settlement probe must not be able to stop a
-        # launch it was only advising.
-        body = None
+    except Exception as exc:
+        msg = f"failed to fetch issue #{issue} for {stage} settlement check: {exc}"
+        _emit_error(msg)
+        alert_operator(
+            what="issue fetch failed during settlement check",
+            where="tools/speedrun_roll.py:settlement_inputs",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence=f"stopping settlement verification for #{issue} ({stage})",
+        )
+        raise
     upstream_stage = settlement_mod.UPSTREAM_OF.get(stage)
     upstream = None
     if upstream_stage:
@@ -449,10 +569,20 @@ def settled_artifact_names(repo_root: Path, issue: int, log: EventLog) -> set[st
     for stage in settled_stages(issue, repo_root):
         record = load_settlement(issue, stage, repo_root)
         if not isinstance(record, dict):
-            continue
+            msg = (
+                f"malformed settlement record for #{issue} stage '{stage}': "
+                f"expected dict, got {type(record).__name__}"
+            )
+            _emit_error(msg)
+            raise TypeError(msg)
         artifact = record.get("artifact_path") or ""
         if not artifact:
-            continue
+            msg = (
+                f"malformed settlement record for #{issue} stage '{stage}': "
+                "missing artifact_path"
+            )
+            _emit_error(msg)
+            raise ValueError(msg)
         mismatches = settlement_mod.verify(
             record, settlement_inputs(repo_root, issue, stage)
         )
@@ -538,6 +668,12 @@ def ensure_base(
     if errors:
         for e in errors:
             log.write(f"GATE {e}")
+        alert_operator(
+            what="clean-check gate reported errors",
+            where="tools/speedrun_roll.py:ensure_base",
+            cause="; ".join(errors),
+            consequence=f"aborting base setup for #{issue} (will exit 91)",
+        )
         return None
     if not debris:
         log.write(f"BASE '{base}' verified clean for #{issue}")
@@ -677,7 +813,14 @@ def ensure_base(
     try:
         repo_slug = reset._gh_repo(repo_root)
     except RuntimeError as err:
-        log.write(f"RESET could not determine owner/repo: {err}")
+        msg = f"RESET could not determine owner/repo: {err}"
+        log.write(msg)
+        alert_operator(
+            what="cannot determine owner/repo for reset",
+            where="tools/speedrun_roll.py:ensure_base",
+            cause=str(err),
+            consequence=f"aborting reset for #{issue} (will exit 91)",
+        )
         return None
     preserve = settled_artifact_names(repo_root, issue, log)
     try:
@@ -844,7 +987,10 @@ def _lld_landed_on_base(repo_root: Path, issue: int, base: str) -> bool:
     """
     fetch = _run(["git", "fetch", "origin", base], cwd=repo_root)
     if fetch.returncode != 0:
-        return False
+        detail = (fetch.stderr or fetch.stdout or "").strip()
+        msg = f"git fetch origin {base} failed (rc={fetch.returncode}): {detail}"
+        _emit_error(msg)
+        raise RuntimeError(msg)
     for name in (f"LLD-{issue:03d}.md", f"LLD-{issue}.md"):
         found = _run(
             ["git", "cat-file", "-e", f"origin/{base}:docs/lld/active/{name}"],
@@ -864,11 +1010,16 @@ def _open_lld_pr_exists(repo_root: Path, issue: int) -> bool:
         "--state", "open", "--json", "number",
     ], cwd=repo_root)
     if result.returncode != 0:
-        return False
+        detail = (result.stderr or result.stdout or "").strip()
+        msg = f"gh pr list failed for #{issue} (rc={result.returncode}): {detail}"
+        _emit_error(msg)
+        raise RuntimeError(msg)
     try:
         return bool(json.loads(result.stdout or "[]"))
-    except json.JSONDecodeError:
-        return False
+    except json.JSONDecodeError as exc:
+        msg = f"unparseable JSON from gh pr list for #{issue}: {exc}"
+        _emit_error(msg)
+        raise ValueError(msg) from exc
 
 
 #: Where a resumable stage's artifact lives on the issue's lld branch, for the
@@ -992,7 +1143,21 @@ def sync_binding_docs_to_arc(
     if base == default:
         return []
 
-    _run(["git", "fetch", "--quiet", "origin"], cwd=repo_root)
+    fetch = _run(["git", "fetch", "--quiet", "origin"], cwd=repo_root)
+    if fetch.returncode != 0:
+        detail = (fetch.stderr or fetch.stdout or "").strip()
+        msg = (
+            f"cannot fetch origin to sync binding docs (rc={fetch.returncode}): "
+            f"{detail}"
+        )
+        _emit_error(msg)
+        alert_operator(
+            what="binding-doc sync fetch failed",
+            where="tools/speedrun_roll.py:sync_binding_docs_to_arc",
+            cause=msg,
+            consequence="refusing binding-doc sync instead of comparing stale refs",
+        )
+        return [msg]
     pending = _run(
         ["git", "log", "--oneline", f"origin/{base}..origin/{default}", "--",
          *BINDING_DOC_PATHS],
@@ -1000,8 +1165,10 @@ def sync_binding_docs_to_arc(
     )
     if pending.returncode != 0:
         return [
-            f"cannot compare binding docs between '{base}' and '{default}': "
-            f"{(pending.stderr or '').strip()}"
+            (
+                f"cannot compare binding docs between '{base}' and '{default}': "
+                f"{(pending.stderr or '').strip()}"
+            )
         ]
     commits = [ln for ln in pending.stdout.splitlines() if ln.strip()]
     if not commits:
@@ -1019,18 +1186,29 @@ def sync_binding_docs_to_arc(
     # (the stranded-worktree failure this campaign already paid for).
     sync_tree = repo_root / "data" / "speedrun" / ".arc-sync"
     problems: list[str] = []
+    worktree_added = False
     try:
         if sync_tree.exists():
-            _run(["git", "worktree", "remove", str(sync_tree)], cwd=repo_root)
+            stale_rm = _run(["git", "worktree", "remove", str(sync_tree)], cwd=repo_root)
+            if stale_rm.returncode != 0:
+                msg = (
+                    f"could not remove stale sync worktree '{sync_tree}': "
+                    f"{(stale_rm.stderr or stale_rm.stdout or '').strip()}"
+                )
+                _emit_error(msg)
+                problems.append(msg)
+                return problems
         add = _run(
             ["git", "worktree", "add", "--relative-paths", str(sync_tree), base],
             cwd=repo_root,
         )
         if add.returncode != 0:
-            return [
+            problems.append(
                 f"could not check out '{base}' to sync binding docs: "
                 f"{(add.stderr or '').strip()}"
-            ]
+            )
+            return problems
+        worktree_added = True
         # Absorb the arc's own remote movement FIRST (#2473). The local arc
         # ref goes stale the moment a pipeline PR moves origin/<arc>, and
         # nothing in the clone updates it. Building the doc merge on the
@@ -1040,19 +1218,42 @@ def sync_binding_docs_to_arc(
         # a fast-forward when merely behind, an ordinary merge when a prior
         # stranding left local-only commits -- nothing discarded, a conflict
         # refuses loudly.
-        local_sha = _run(["git", "rev-parse", base], cwd=repo_root).stdout.strip()
-        remote_sha = _run(
-            ["git", "rev-parse", f"origin/{base}"], cwd=repo_root
-        ).stdout.strip()
+        local_res = _run(["git", "rev-parse", base], cwd=repo_root)
+        if local_res.returncode != 0 or not local_res.stdout.strip():
+            msg = (
+                f"git rev-parse '{base}' failed (rc={local_res.returncode}): "
+                f"{(local_res.stderr or local_res.stdout or '').strip()}"
+            )
+            _emit_error(msg)
+            problems.append(msg)
+            return problems
+        remote_res = _run(["git", "rev-parse", f"origin/{base}"], cwd=repo_root)
+        if remote_res.returncode != 0 or not remote_res.stdout.strip():
+            msg = (
+                f"git rev-parse 'origin/{base}' failed (rc={remote_res.returncode}): "
+                f"{(remote_res.stderr or remote_res.stdout or '').strip()}"
+            )
+            _emit_error(msg)
+            problems.append(msg)
+            return problems
+        local_sha = local_res.stdout.strip()
+        remote_sha = remote_res.stdout.strip()
         if local_sha != remote_sha:
             log.write(
                 f"SYNC arc '{base}' moved on origin (local {local_sha[:8]}, "
                 f"origin {remote_sha[:8]}) -- absorbing before the doc merge"
             )
             absorb = _run(
-                ["git", "merge", f"origin/{base}", "-m",
-                 f"Merge origin/{base} into {base} - absorb the arc's remote "
-                 f"movement before carrying rulings (#2473)"],
+                [
+                    "git",
+                    "merge",
+                    f"origin/{base}",
+                    "-m",
+                    (
+                        f"Merge origin/{base} into {base} - absorb the arc's remote "
+                        f"movement before carrying rulings (#2473)"
+                    ),
+                ],
                 cwd=sync_tree,
             )
             if absorb.returncode != 0:
@@ -1060,29 +1261,53 @@ def sync_binding_docs_to_arc(
                     ["git", "diff", "--name-only", "--diff-filter=U"],
                     cwd=sync_tree,
                 ).stdout.split()
-                _run(["git", "merge", "--abort"], cwd=sync_tree)
-                return [
+                abort = _run(["git", "merge", "--abort"], cwd=sync_tree)
+                problems.append(
                     f"the arc '{base}' moved on origin and its movement "
                     f"conflicts with the local copy in "
                     f"{', '.join(conflicted) or 'unknown file(s)'} -- "
                     "resolve by hand, then roll. Nothing was changed."
-                ]
+                )
+                if abort.returncode != 0:
+                    abort_msg = (
+                        f"git merge --abort failed in '{sync_tree}' "
+                        f"(rc={abort.returncode}): "
+                        f"{(abort.stderr or abort.stdout or '').strip()}"
+                    )
+                    _emit_error(abort_msg)
+                    problems.append(abort_msg)
+                return problems
         merge = _run(
-            ["git", "merge", f"origin/{default}", "-m",
-             f"Merge {default} into {base} - carry binding-doc rulings onto "
-             f"the arc before rolling (#2205)"],
+            [
+                "git",
+                "merge",
+                f"origin/{default}",
+                "-m",
+                (
+                    f"Merge {default} into {base} - carry binding-doc rulings onto "
+                    f"the arc before rolling (#2205)"
+                ),
+            ],
             cwd=sync_tree,
         )
         if merge.returncode != 0:
             conflicted = _run(
                 ["git", "diff", "--name-only", "--diff-filter=U"], cwd=sync_tree
             ).stdout.split()
-            _run(["git", "merge", "--abort"], cwd=sync_tree)
+            abort = _run(["git", "merge", "--abort"], cwd=sync_tree)
             problems.append(
                 f"binding docs on '{default}' conflict with '{base}' in "
                 f"{', '.join(conflicted) or 'unknown file(s)'} -- resolve by "
                 "hand, then roll. Nothing was changed."
             )
+            if abort.returncode != 0:
+                abort_msg = (
+                    f"git merge --abort failed in '{sync_tree}' "
+                    f"(rc={abort.returncode}): "
+                    f"{(abort.stderr or abort.stdout or '').strip()}"
+                )
+                _emit_error(abort_msg)
+                problems.append(abort_msg)
         else:
             push = _run(["git", "push", "origin", base], cwd=sync_tree)
             if push.returncode != 0:
@@ -1101,7 +1326,19 @@ def sync_binding_docs_to_arc(
     finally:
         # This removal also clears the registration if the directory is already
         # gone; a repo-wide prune would drop the other side's worktrees (#4232).
-        _run(["git", "worktree", "remove", "--", str(sync_tree)], cwd=repo_root)
+        if worktree_added:
+            removed = _run(
+                ["git", "worktree", "remove", "--", str(sync_tree)],
+                cwd=repo_root,
+            )
+            if removed.returncode != 0:
+                rm_msg = (
+                    f"could not remove sync worktree '{sync_tree}' "
+                    f"(rc={removed.returncode}): "
+                    f"{(removed.stderr or removed.stdout or '').strip()}"
+                )
+                _emit_error(rm_msg)
+                problems.append(rm_msg)
     return problems
 
 
@@ -1256,24 +1493,39 @@ def _models_in(extra: list[str]) -> str | None:
 
 
 def _profile_label(repo_root: Path, extra: list[str]) -> str:
-    """The profile name for the run's START line. Never raises."""
+    """The profile name for the run's START line."""
     try:
         return requested_profile_name(_models_in(extra), repo_root, extra)
-    except Exception as exc:  # noqa: BLE001 - a log line never costs a roll
-        # fail-open: the child loads the same profile and refuses a bad one
-        # before any stage runs; the START line says what went wrong.
-        return f"unreadable({exc})"
+    except Exception as exc:
+        msg = f"cannot load model profile for START line: {exc}"
+        _emit_error(msg)
+        alert_operator(
+            what="model profile unreadable at roll start",
+            where="tools/speedrun_roll.py:_profile_label",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence="stopping roll instead of continuing with an unreadable profile",
+        )
+        raise
 
 
 def persisted_profile_name(az_root: Path, issue: int) -> str:
     """The profile the issue's persisted orchestrator state was rolled under,
     or "" when there is no state or it predates profiles."""
-    try:
-        data = json.loads(_orchestrator_state_path(az_root, issue).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        # fail-open: no readable state means nothing to resume, so nothing
-        # to mismatch; the resume planner reaches the same answer on its own.
+    path = _orchestrator_state_path(az_root, issue)
+    if not path.is_file():
         return ""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        msg = f"persisted orchestrator state unreadable at {path}: {exc}"
+        _emit_error(msg)
+        alert_operator(
+            what="persisted orchestrator state unreadable",
+            where="tools/speedrun_roll.py:persisted_profile_name",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence=f"stopping profile-mismatch check for #{issue}",
+        )
+        raise
     profile = data.get("model_profile") if isinstance(data, dict) else None
     return str(profile.get("name", "")) if isinstance(profile, dict) else ""
 
@@ -1328,13 +1580,29 @@ def resume_plan(
     try:
         data = json.loads(state_path.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError) as exc:
-        return declined(f"orchestrator state unreadable: {exc}")
+        msg = f"orchestrator state unreadable at {state_path}: {exc}"
+        log.write(f"ERROR: RESUME stopped for #{issue}: {msg}")
+        alert_operator(
+            what="orchestrator state unreadable during resume planning",
+            where="tools/speedrun_roll.py:resume_plan",
+            cause=msg,
+            consequence=f"stopping resume planning for #{issue} instead of starting a fresh redraw",
+        )
+        raise
 
     try:
         if Path(data.get("target_repo", "")).resolve() != repo_root.resolve():
             return declined("the state belongs to another repository")
     except OSError as exc:
-        return declined(f"the state's target repo cannot be resolved: {exc}")
+        msg = f"the state's target repo cannot be resolved for #{issue}: {exc}"
+        log.write(f"ERROR: RESUME stopped for #{issue}: {msg}")
+        alert_operator(
+            what="target repo path unresolvable during resume planning",
+            where="tools/speedrun_roll.py:resume_plan",
+            cause=msg,
+            consequence=f"stopping resume planning for #{issue} instead of starting a fresh redraw",
+        )
+        raise
 
     base = resolve_attempt_branch(repo_root)
     if not base or data.get("base_branch") != base:
@@ -1447,6 +1715,14 @@ def _preserved_inventory(repo_root: Path, issue: int) -> list[str]:
         ],
         cwd=repo_root,
     )
+    if arc_refs.returncode != 0:
+        detail = (arc_refs.stderr or arc_refs.stdout or "").strip()
+        msg = (
+            f"git for-each-ref failed in {repo_root} "
+            f"(rc={arc_refs.returncode}): {detail}"
+        )
+        _emit_error(msg)
+        raise RuntimeError(msg)
     for ref in (arc_refs.stdout or "").splitlines()[:3]:
         if ref.strip():
             lines.append(f"arc branch grafted as '{ref.strip()}'")
@@ -1508,7 +1784,7 @@ def ensure_base_for_resume(
 
 
 def _watch_visual_gate_urls(
-    repo_root: Path, stop: "threading.Event", log: "EventLog | None" = None,
+    repo_root: Path, stop: threading.Event, log: EventLog | None = None,
     announce=print, poll_seconds: float = 5.0,
 ) -> None:
     """Announce the visual gate's review URL on the LAUNCHER's surfaces (#2520).
@@ -1526,6 +1802,8 @@ def _watch_visual_gate_urls(
     the roll.
     """
     seen: set[str] = set()
+    unreadable_counts: dict[str, int] = {}
+    reported_unreadable: set[str] = set()
     gate_dir = repo_root / "data" / "visual-gate"
     while not stop.wait(poll_seconds):
         try:
@@ -1543,8 +1821,15 @@ def _watch_visual_gate_urls(
                     url = str(json.loads(
                         pending.read_text(encoding="utf-8")
                     ).get("url", ""))
-                except (OSError, ValueError):
-                    continue  # mid-write; the next poll reads it whole
+                except (OSError, ValueError) as exc:
+                    unreadable_counts[key] = unreadable_counts.get(key, 0) + 1
+                    if unreadable_counts[key] >= 2 and key not in reported_unreadable:
+                        reported_unreadable.add(key)
+                        _emit_error(
+                            f"visual-gate sentinel persistently unreadable at {pending}: {exc}"
+                        )
+                    continue  # first failure may be mid-write; retry next poll
+                unreadable_counts.pop(key, None)
                 if not url:
                     continue
                 seen.add(key)
@@ -1555,7 +1840,15 @@ def _watch_visual_gate_urls(
                 announce(line, flush=True)
                 if log is not None:
                     log.write(line)
-        except OSError:
+        except OSError as exc:
+            msg = f"visual-gate sentinel scan failed under {gate_dir}: {exc}"
+            _emit_error(msg)
+            alert_operator(
+                what="visual-gate sentinel scan failed",
+                where="tools/speedrun_roll.py:_watch_visual_gate_urls",
+                cause=f"{type(exc).__name__}: {exc}",
+                consequence="visual-gate URL could not be announced on this poll",
+            )
             continue
 
 
@@ -1578,7 +1871,14 @@ def roll_issue(
         f"profile={_profile_label(repo_root, extra)}"
     )
 
-    with Heartbeat(heartbeat_path):
+    active_proc: list[subprocess.Popen | None] = [None]
+
+    def _on_heartbeat_error(_exc: Exception) -> None:
+        proc = active_proc[0]
+        if proc is not None and proc.poll() is None:
+            tree_kill(str(proc.pid))
+
+    with Heartbeat(heartbeat_path, on_error=_on_heartbeat_error):
         base: str | None = None
         if resume_from:
             base = ensure_base_for_resume(repo_root, issue, log)
@@ -1597,6 +1897,12 @@ def roll_issue(
             )
         if base is None:
             log.write("ABORT could not establish a usable base")
+            alert_operator(
+                what="no usable base branch for speedrun roll",
+                where="tools/speedrun_roll.py:roll_issue",
+                cause=f"ensure_base returned None for #{issue}",
+                consequence="aborting roll with exit 91",
+            )
             return 91
 
         cmd = [
@@ -1636,6 +1942,7 @@ def roll_issue(
                     subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
                 ),
             )
+            active_proc[0] = proc
             # #2520: announce the visual gate's URL on the launcher's own
             # surfaces while the child runs -- concurrent, like the kill
             # watch, because the gate serves mid-stage and the operator is
@@ -1651,6 +1958,7 @@ def roll_issue(
                 with watch.watch(proc):
                     returncode = proc.wait()
             finally:
+                active_proc[0] = None
                 gate_stop.set()
         log.write(f"CHILD EXITED rc={returncode}")
 
@@ -1795,7 +2103,11 @@ def windowless_interpreter(executable: str) -> str:
 
 def current_user() -> str:
     domain = os.environ.get("USERDOMAIN", "")
-    name = os.environ.get("USERNAME", "")
+    name = os.environ.get("USERNAME") or os.environ.get("USER") or ""
+    if not name:
+        msg = "USERNAME/USER environment variable is unset; cannot build Windows scheduled task principal"
+        _emit_error(msg)
+        raise RuntimeError(msg)
     return f"{domain}\\{name}" if domain else name
 
 
@@ -1881,10 +2193,18 @@ def launch_detached(
     signal for every future diagnosis.
     """
     if sys.platform != "win32":
-        print(
+        msg = (
             "ERROR: --detach is implemented against Windows Task Scheduler and "
             f"this is {sys.platform}. Run without --detach, or add an equivalent "
             "for this platform."
+        )
+        print(msg)
+        _emit_error(msg)
+        alert_operator(
+            what="--detach requested on non-Windows platform",
+            where="tools/speedrun_roll.py:launch_detached",
+            cause=f"platform is {sys.platform}",
+            consequence="refusing detached launch with exit 91",
         )
         return 91
 
@@ -1913,12 +2233,24 @@ def launch_detached(
     if created.returncode != 0:
         detail = (created.stdout + created.stderr).strip()
         log.write(f"DETACH create failed: {detail}")
+        alert_operator(
+            what="schtasks /Create failed for detached speedrun roll",
+            where="tools/speedrun_roll.py:launch_detached",
+            cause=detail or f"exit {created.returncode}",
+            consequence="refusing detached launch with exit 91",
+        )
         return 91
 
     started = _run(["schtasks", "/Run", "/TN", TASK_NAME])
     if started.returncode != 0:
         detail = (started.stdout + started.stderr).strip()
         log.write(f"DETACH start failed: {detail}")
+        alert_operator(
+            what="schtasks /Run failed for detached speedrun roll",
+            where="tools/speedrun_roll.py:launch_detached",
+            cause=detail or f"exit {started.returncode}",
+            consequence="refusing detached launch with exit 91",
+        )
         return 91
 
     log.write(f"DETACH launched '{TASK_NAME}' for {issues} (interpreter {sys.executable})")
@@ -1965,6 +2297,17 @@ def is_live_python(pid: str) -> bool:
     if not pid.isdigit():
         return False
     result = _run(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"])
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip()
+        msg = f"tasklist failed while checking pid {pid} (rc={result.returncode}): {detail}"
+        _emit_error(msg)
+        alert_operator(
+            what="tasklist failed while checking roll PID liveness",
+            where="tools/speedrun_roll.py:is_live_python",
+            cause=msg,
+            consequence=f"raising instead of misreading pid {pid} as not live",
+        )
+        raise RuntimeError(msg)
     out = result.stdout or ""
     # tasklist reports "INFO: No tasks..." on stdout with exit 0 when nothing
     # matches, so the pid must be looked for rather than trusting the code.
@@ -1984,12 +2327,21 @@ def stop_detached(log_dir: Path, repo_root: Path | None = None) -> int:
     ended afterwards to return it to Ready.
     """
     if sys.platform != "win32":
-        print(f"ERROR: --detach-stop is Windows-only; this is {sys.platform}")
+        msg = f"ERROR: --detach-stop is Windows-only; this is {sys.platform}"
+        print(msg)
+        _emit_error(msg)
+        alert_operator(
+            what="--detach-stop requested on non-Windows platform",
+            where="tools/speedrun_roll.py:stop_detached",
+            cause=f"platform is {sys.platform}",
+            consequence="refusing detached stop with exit 91",
+        )
         return 91
 
     log = EventLog(log_dir / "detach-events.log")
     path = pid_file(log_dir)
     killed = False
+    failed = False
     if path.exists():
         pid = path.read_text(encoding="utf-8").strip()
         if not is_live_python(pid):
@@ -2006,19 +2358,29 @@ def stop_detached(log_dir: Path, repo_root: Path | None = None) -> int:
                 log.write(f"DETACH-STOP tree-killed pid {pid}")
                 print(f"Stopped the roll and its process tree (pid {pid}).")
             else:
+                failed = True
                 detail = (result.stdout + result.stderr).strip()
-                log.write(f"DETACH-STOP pid {pid} not killed: {detail}")
+                msg = f"DETACH-STOP pid {pid} not killed: {detail}"
+                log.write(msg)
                 print(f"No live tree for pid {pid} ({detail}).")
+                alert_operator(
+                    what="taskkill failed during --detach-stop",
+                    where="tools/speedrun_roll.py:stop_detached",
+                    cause=msg,
+                    consequence="returning non-zero because detached roll may still be running",
+                )
             path.unlink(missing_ok=True)
     else:
         print(f"No recorded pid at {path}.")
 
     # #2831: by name would end whatever roll is live on this machine.
     ended, outcome = _end_task_for(repo_root or Path(log_dir).resolve().parents[2])
+    if outcome.startswith("ERROR:"):
+        failed = True
     if not ended and not killed:
         log.write("DETACH-STOP nothing was running")
     print(outcome)
-    return 0
+    return 1 if failed else 0
 
 
 def _active_run_event_logs(log_dir: Path, issue: int | None) -> list[Path]:
@@ -2029,11 +2391,16 @@ def _active_run_event_logs(log_dir: Path, issue: int | None) -> list[Path]:
     ordered stop that never appears there is indistinguishable from a crash --
     which is exactly what the 2026-08-15 kill looked like afterwards (#2422).
     """
+    log_path = Path(log_dir)
+    if not log_path.exists():
+        return []
     pattern = f"run-issue{issue}-*-events.log" if issue is not None else "run-*-events.log"
     try:
-        return sorted(Path(log_dir).glob(pattern), key=lambda p: p.stat().st_mtime)
-    except OSError:
-        return []
+        return sorted(log_path.glob(pattern), key=lambda p: p.stat().st_mtime)
+    except OSError as exc:
+        msg = f"failed to list active run event logs in {log_path}: {exc}"
+        _emit_error(msg)
+        raise
 
 
 def kill_roll(repo_root: Path, log_dir: Path, issue: int | None) -> int:
@@ -2047,15 +2414,25 @@ def kill_roll(repo_root: Path, log_dir: Path, issue: int | None) -> int:
     """
     log_dir = Path(log_dir)
     stamped: list[Path] = []
+    failed = False
 
     def _stamp_run_logs(message: str) -> None:
+        nonlocal failed
         for path in _active_run_event_logs(log_dir, issue):
             try:
                 with path.open("a", encoding="utf-8") as fh:
                     fh.write(f"{_stamp()} {message}\n")
                 stamped.append(path)
-            except OSError:
-                continue
+            except OSError as exc:
+                failed = True
+                msg = f"failed to stamp KILLED marker into {path}: {exc}"
+                _emit_error(msg)
+                alert_operator(
+                    what="failed to stamp KILLED marker into run event log",
+                    where="tools/speedrun_roll.py:kill_roll",
+                    cause=msg,
+                    consequence="returning non-zero because run event log was not stamped",
+                )
 
     who = f"#{issue}" if issue is not None else "all issues"
     path = pid_file(log_dir)
@@ -2075,7 +2452,16 @@ def kill_roll(repo_root: Path, log_dir: Path, issue: int | None) -> int:
             if ok:
                 print(f"Stopped the roll and its process tree (pid {pid}).")
             else:
+                failed = True
+                msg = f"tree_kill failed for pid {pid}: {detail or 'no detail'}"
                 print(f"No live tree for pid {pid} ({detail or 'no detail'}).")
+                _emit_error(msg)
+                alert_operator(
+                    what="tree_kill failed during --kill",
+                    where="tools/speedrun_roll.py:kill_roll",
+                    cause=msg,
+                    consequence="returning non-zero because process tree may still be running",
+                )
             path.unlink(missing_ok=True)
     else:
         print(f"No roll is recorded as running here ({path}).")
@@ -2095,6 +2481,8 @@ def kill_roll(repo_root: Path, log_dir: Path, issue: int | None) -> int:
         # normal -- a foreground roll never registered one. #2831: only when
         # the task is THIS repo's roll; the name is machine-global.
         _ended, outcome = _end_task_for(repo_root)
+        if outcome.startswith("ERROR:"):
+            failed = True
         print(f"  {outcome}")
 
     # #2859: a tree-kill skips RESTORE's `finally`, so the attempt branch
@@ -2109,6 +2497,8 @@ def kill_roll(repo_root: Path, log_dir: Path, issue: int | None) -> int:
     # work, safe-deleted when it holds nothing -- so the resume finds it.
     disposed = _dispose_after_kill(repo_root, issue) if killed else []
     for line in disposed:
+        if line.startswith(("ERROR:", "branch not disposed:")):
+            failed = True
         print(f"  {line}")
 
     if stamped:
@@ -2117,14 +2507,15 @@ def kill_roll(repo_root: Path, log_dir: Path, issue: int | None) -> int:
         "\n  This was an ordered stop, not a failure. The stages that passed "
         "are preserved;\n  the next launch resumes from where this one stopped."
     )
-    return 0
+    return 1 if failed else 0
 
 
 def _dispose_after_kill(repo_root: Path, issue: int | None) -> list[str]:
     """RESTORE's worktree-and-branch tail, for a stop that skipped RESTORE.
 
-    Returns the lines to print. Never raises: the kill has already happened,
-    and a cleanup that cannot run is reported, not turned into a failed stop.
+    Returns the lines to print. Errors are logged to stderr, alerted to the
+    operator, and returned with an ``ERROR:`` / ``branch not disposed:`` prefix
+    so ``kill_roll`` exits non-zero.
     """
     if issue is None:
         return ["no issue named; attempt branches left as they are"]
@@ -2135,23 +2526,35 @@ def _dispose_after_kill(repo_root: Path, issue: int | None) -> list[str]:
         base = attempt.default_branch(repo_root)
         failures = reset.dispose_pipeline_branches(repo_root, issue, base)
         for failure in failures:
-            lines.append(f"branch not disposed: {failure}")
-        if not failures:
+            msg = f"branch not disposed: {failure}"
+            _emit_error(msg)
+            lines.append(msg)
+        if failures:
+            alert_operator(
+                what="post-kill branch disposal left unresolved branches",
+                where="tools/speedrun_roll.py:_dispose_after_kill",
+                cause="; ".join(failures),
+                consequence=f"kill_roll will exit non-zero for #{issue}",
+            )
+        else:
             lines.append(
                 f"Attempt branch for #{issue} disposed (preserved under "
                 f"graveyard/ if it held work); the next launch recovers it."
             )
-    except Exception as exc:  # noqa: BLE001 - the stop has happened; report
-        # fail-open: the operator's order -- stop the roll -- is already
-        # carried out above. A failure in the tidy-up that follows is named
-        # here so the operator knows the branch may still be standing; turning
-        # it into a non-zero exit would report a stop that succeeded as one
-        # that failed, which is the confusion #2422's stamp exists to prevent.
-        lines.append(
-            f"could not dispose #{issue}'s worktree/branch ({exc}); if "
+    except Exception as exc:  # noqa: BLE001 - report, alert, and signal non-zero exit
+        msg = (
+            f"ERROR: could not dispose #{issue}'s worktree/branch ({exc}); if "
             f"`issue-{issue}` is still standing, rename it under graveyard/ "
             f"before relaunching"
         )
+        _emit_error(msg)
+        alert_operator(
+            what="post-kill worktree/branch disposal failed",
+            where="tools/speedrun_roll.py:_dispose_after_kill",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence=f"kill_roll will exit non-zero for #{issue}",
+        )
+        lines.append(msg)
     return lines
 
 
@@ -2235,7 +2638,21 @@ def _end_task_for(repo_root: Path) -> tuple[bool, str]:
         )
     ended = _run(["schtasks", "/End", "/TN", TASK_NAME])
     if ended.returncode != 0:
-        return False, f"Task '{TASK_NAME}' was not running."
+        detail = (ended.stderr or ended.stdout or "").strip()
+        if "not currently running" in detail.lower() or "not running" in detail.lower():
+            return False, f"Task '{TASK_NAME}' was not running."
+        msg = (
+            f"Task '{TASK_NAME}' could not be ended "
+            f"(rc={ended.returncode}): {detail or 'no stderr'}"
+        )
+        _emit_error(msg)
+        alert_operator(
+            what="schtasks /End failed",
+            where="tools/speedrun_roll.py:_end_task_for",
+            cause=msg,
+            consequence="detached scheduled task may still be running",
+        )
+        return False, f"ERROR: {msg}"
     return True, f"Task '{TASK_NAME}' ended."
 
 
@@ -2324,11 +2741,10 @@ def run_still_writing(
                 continue
             try:
                 age = moment - path.stat().st_mtime
-            except OSError:
-                # fail-open: an unstattable log is no evidence of life. The
-                # caller then prints the verdict it would have printed anyway,
-                # so this can only lose the new protection, never invent it.
-                continue
+            except OSError as exc:
+                msg = f"cannot stat run log {path} while checking liveness: {exc}"
+                _emit_error(msg)
+                raise
             if newest_age is None or age < newest_age:
                 newest_age, newest_name, newest_path = age, path.name, path
     if newest_age is None or newest_age >= fresh_seconds:
@@ -2341,11 +2757,10 @@ def run_still_writing(
                 newest_path.read_text(encoding="utf-8", errors="replace")
             ):
                 return False, ""
-        except OSError:
-            # fail-open, same direction as the stat above: an unreadable log
-            # cannot be shown to have ended, so freshness decides and the
-            # follower keeps watching. Erring toward watching is the safe half.
-            pass
+        except OSError as exc:
+            msg = f"cannot read run log {newest_path} while checking closing banner: {exc}"
+            _emit_error(msg)
+            raise
     return True, f"{newest_name} was written {int(newest_age)}s ago"
 
 
@@ -2407,17 +2822,30 @@ def _teach_map() -> dict:
     table: dict = {}
     try:
         from assemblyzero.workflows.implementation_spec.atlas import (
-            ATLAS as SPEC_ATLAS, TOTAL_STEPS as SPEC_TOTAL,
+            ATLAS as SPEC_ATLAS,
+        )
+        from assemblyzero.workflows.implementation_spec.atlas import (
+            TOTAL_STEPS as SPEC_TOTAL,
         )
         from assemblyzero.workflows.requirements.atlas import (
-            ATLAS as REQ_ATLAS, TOTAL_STEPS as REQ_TOTAL,
+            ATLAS as REQ_ATLAS,
+        )
+        from assemblyzero.workflows.requirements.atlas import (
+            TOTAL_STEPS as REQ_TOTAL,
         )
         for total, atlas in ((REQ_TOTAL, REQ_ATLAS), (SPEC_TOTAL, SPEC_ATLAS)):
             for entry in atlas.values():
                 table[(total, entry["title"])] = entry["teach"]
                 table[(None, entry["title"])] = entry["teach"]
-    except Exception:  # noqa: BLE001 - teaching never costs the view
-        pass
+    except Exception as exc:  # noqa: BLE001 - report, alert, degrade tutorial annotations
+        msg = f"failed to load tutorial teach map from workflow atlases: {exc}"
+        _emit_error(msg)
+        alert_operator(
+            what="tutorial teach map atlas import failed",
+            where="tools/speedrun_roll.py:_teach_map",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence="tutorial narration annotations unavailable for this view",
+        )
     return table
 
 
@@ -2495,8 +2923,15 @@ def _poll_view_keys(view: _NarrationView) -> None:
             if ch in ("v", "V"):
                 level = view.toggle()
                 print(f"\n[view] narration level: {level}", flush=True)
-    except Exception:  # noqa: BLE001 - a key poll must never cost the view
-        pass
+    except Exception as exc:  # noqa: BLE001 - report and alert without killing viewer
+        msg = f"console key poll failed in follower view: {exc}"
+        _emit_error(msg)
+        alert_operator(
+            what="follower view key poll failed",
+            where="tools/speedrun_roll.py:_poll_view_keys",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence="live view-level keypress toggling failed on this poll",
+        )
 
 
 # =============================================================================
@@ -2510,13 +2945,27 @@ def _quiz_bank() -> dict:
     """{total_steps: atlas} for every workflow, or {} when unimportable."""
     try:
         from assemblyzero.workflows.implementation_spec.atlas import (
-            ATLAS as SPEC_ATLAS, TOTAL_STEPS as SPEC_TOTAL,
+            ATLAS as SPEC_ATLAS,
+        )
+        from assemblyzero.workflows.implementation_spec.atlas import (
+            TOTAL_STEPS as SPEC_TOTAL,
         )
         from assemblyzero.workflows.requirements.atlas import (
-            ATLAS as REQ_ATLAS, TOTAL_STEPS as REQ_TOTAL,
+            ATLAS as REQ_ATLAS,
+        )
+        from assemblyzero.workflows.requirements.atlas import (
+            TOTAL_STEPS as REQ_TOTAL,
         )
         return {REQ_TOTAL: REQ_ATLAS, SPEC_TOTAL: SPEC_ATLAS}
-    except Exception:  # noqa: BLE001 - the quiz never costs the view
+    except Exception as exc:  # noqa: BLE001 - report, alert, degrade quiz bank
+        msg = f"failed to load quiz bank from workflow atlases: {exc}"
+        _emit_error(msg)
+        alert_operator(
+            what="quiz bank atlas import failed",
+            where="tools/speedrun_roll.py:_quiz_bank",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence="quiz questions unavailable for this view",
+        )
         return {}
 
 
@@ -2680,8 +3129,9 @@ def follow_roll(
         )
         try:
             print(orientation.read_text(encoding="utf-8"), flush=True)
-        except OSError:
+        except OSError as exc:
             print(f"(orientation file missing: {orientation})\n", flush=True)
+            _emit_error(f"orientation file missing or unreadable ({orientation}): {exc}")
 
     pos = 0
     if narration.exists():
@@ -2764,11 +3214,18 @@ def follow_roll(
             if not status:
                 unknown_streak += 1
                 if unknown_streak >= _MAX_UNKNOWN_STATUS:
-                    print(
-                        f"\nCannot query the scheduler after {unknown_streak} "
+                    msg = (
+                        f"Cannot query the scheduler after {unknown_streak} "
                         "attempts; detaching the view. The roll, if any, is "
-                        "unaffected -- re-attach with --follow.",
-                        flush=True,
+                        "unaffected -- re-attach with --follow."
+                    )
+                    print(f"\n{msg}", flush=True)
+                    _emit_error(msg)
+                    alert_operator(
+                        what="scheduler unqueryable while following detached roll",
+                        where="tools/speedrun_roll.py:follow_roll",
+                        cause=f"schtasks status returned unknown {unknown_streak} consecutive times",
+                        consequence="detaching follower view with exit 1",
                     )
                     return 1
             elif status == "Running":
@@ -2788,7 +3245,23 @@ def follow_roll(
                 # drain and the status flip, same race as the narration's.
                 _drain_roll_log()
                 if seen_running or wait_for_start:
-                    code = _task_last_result() or 0
+                    raw_code = _task_last_result()
+                    if raw_code is None:
+                        msg = (
+                            f"Task '{TASK_NAME}' Last Result unreadable from "
+                            f"schtasks (task status: {status}); reporting roll "
+                            "as failed (exit 1)"
+                        )
+                        _emit_error(msg)
+                        alert_operator(
+                            what="detached roll Last Result unreadable",
+                            where="tools/speedrun_roll.py:follow_roll",
+                            cause=msg,
+                            consequence="reporting FAILED (exit 1) instead of coercing None to 0",
+                        )
+                        code = 1
+                    else:
+                        code = raw_code
                     # #2510: the task's state is a fact about the WRAPPER. Three
                     # times in ten days the wrapper was killed and the
                     # orchestrator carried on, and this line said FAILED while
@@ -2892,7 +3365,8 @@ def install_signal_handlers(log: EventLog) -> None:
             continue
         try:
             signal.signal(sig, _handler)
-        except (OSError, ValueError):  # pragma: no cover - not settable here
+        except (OSError, ValueError) as exc:  # pragma: no cover - not settable here
+            _emit_error(f"cannot install signal handler for {attr}: {exc}")
             continue
 
 
@@ -2915,7 +3389,18 @@ def check_assemblyzero_tree(az_root: Path) -> list[str]:
     if not (az_root / ".git").exists():
         return [f"{az_root} is not an AssemblyZero checkout"]
 
-    _run(["git", "fetch", "origin"], cwd=az_root)
+    fetch = _run(["git", "fetch", "origin"], cwd=az_root)
+    if fetch.returncode != 0:
+        detail = (fetch.stderr or fetch.stdout or "").strip()
+        msg = f"cannot fetch origin for {az_root} (rc={fetch.returncode}): {detail}"
+        _emit_error(msg)
+        alert_operator(
+            what="AssemblyZero tree fetch failed",
+            where="tools/speedrun_roll.py:check_assemblyzero_tree",
+            cause=msg,
+            consequence="refusing launch rather than comparing against stale origin/main",
+        )
+        return [msg]
 
     behind = _run(
         ["git", "rev-list", "--count", "HEAD..origin/main"], cwd=az_root
@@ -2932,14 +3417,26 @@ def check_assemblyzero_tree(az_root: Path) -> list[str]:
     dirty = _run(
         ["git", "status", "--porcelain", "--", *_CODE_DIRS], cwd=az_root
     )
-    modified = [
-        line for line in dirty.stdout.splitlines() if not line.startswith("??")
-    ]
-    if modified:
-        problems.append(
-            f"{len(modified)} tracked modification(s) under "
-            f"{'/, '.join(_CODE_DIRS)}/ -- the pipeline is not what main says"
+    if dirty.returncode != 0:
+        detail = (dirty.stderr or dirty.stdout or "").strip()
+        msg = f"git status failed in {az_root} (rc={dirty.returncode}): {detail}"
+        _emit_error(msg)
+        alert_operator(
+            what="AssemblyZero tree git status failed",
+            where="tools/speedrun_roll.py:check_assemblyzero_tree",
+            cause=msg,
+            consequence="refusing launch because tracked modifications cannot be verified",
         )
+        problems.append(msg)
+    else:
+        modified = [
+            line for line in dirty.stdout.splitlines() if not line.startswith("??")
+        ]
+        if modified:
+            problems.append(
+                f"{len(modified)} tracked modification(s) under "
+                f"{'/, '.join(_CODE_DIRS)}/ -- the pipeline is not what main says"
+            )
     return problems
 
 
@@ -3021,13 +3518,18 @@ def restore_repo(
             + ", ".join(leftover)
         )
 
-    tracked = [
-        line for line in _run(
-            ["git", "status", "--porcelain"], cwd=repo_root
-        ).stdout.splitlines() if not line.startswith("??")
-    ]
-    if tracked:
-        failures.append(f"{len(tracked)} tracked modification(s) left behind")
+    status_res = _run(["git", "status", "--porcelain"], cwd=repo_root)
+    if status_res.returncode != 0:
+        detail = (status_res.stderr or status_res.stdout or "").strip()
+        msg = f"git status failed during RESTORE (rc={status_res.returncode}): {detail}"
+        _emit_error(msg)
+        failures.append(msg)
+    else:
+        tracked = [
+            line for line in status_res.stdout.splitlines() if not line.startswith("??")
+        ]
+        if tracked:
+            failures.append(f"{len(tracked)} tracked modification(s) left behind")
 
     inputs_kept: list[str] = []
     if baseline_untracked is not None:
@@ -3112,10 +3614,18 @@ def write_prereqs(repo_root: Path, blocking: list[dict], note: str) -> bool:
     the cached certainty, which in this case was certainty of nothing.
     """
     if not blocking:
-        print(
-            "  (Not recording a launch gate: this run blocked but produced no "
+        msg = (
+            "Not recording a launch gate: this run blocked but produced no "
             "question numbers to record. The live must-resolve query still "
-            "guards the next launch.)"
+            "guards the next launch."
+        )
+        print(f"  ({msg})")
+        _emit_error(msg)
+        alert_operator(
+            what="blocked speedrun roll produced no question numbers for launch gate",
+            where="tools/speedrun_roll.py:write_prereqs",
+            cause=note or "empty blocking list",
+            consequence="prereqs.json was not written; next launch relies on live must-resolve query",
         )
         return False
 
@@ -3140,10 +3650,15 @@ def _latest_run_tag(log_dir: Path, issue: int) -> str:
     reported as absence, never guessed: a wrong tag sends a human to read the
     wrong log.
     """
-    try:
-        logs = sorted(Path(log_dir).glob(f"run-issue{issue}-*.log"))
-    except OSError:
+    log_path = Path(log_dir)
+    if not log_path.exists():
         return ""
+    try:
+        logs = sorted(log_path.glob(f"run-issue{issue}-*.log"))
+    except OSError as exc:
+        msg = f"failed to list run logs in {log_path} for #{issue}: {exc}"
+        _emit_error(msg)
+        raise
     return logs[-1].stem if logs else ""
 
 
@@ -3164,10 +3679,24 @@ def check_already_completed(
     on the next one. A gate that fires on a new arc is a false alarm, and this
     one has to be believed the day it fires for real.
     """
-    arc = resolve_attempt_branch(repo_root)
+    try:
+        arc = resolve_attempt_branch(repo_root)
+    except RuntimeError as exc:
+        msg = (
+            f"BLOCKED: cannot resolve attempt branch to check completed issues ({exc}). "
+            "Refusing launch rather than skipping the completed-redraw gate."
+        )
+        print(msg)
+        _emit_error(msg)
+        alert_operator(
+            what="completed-redraw gate failed to resolve attempt branch",
+            where="tools/speedrun_roll.py:check_already_completed",
+            cause=str(exc),
+            consequence="refusing launch with exit 91",
+        )
+        return 91
     if not arc:
-        # No arc resolved means no scope to check against. The ledger is a
-        # cache; its absence of opinion must never refuse a launch.
+        # No arc exists on origin yet, so there is no arc scope to check against.
         return None
 
     hits = [
@@ -3208,12 +3737,20 @@ def check_already_completed(
 
     try:
         got = (stream.readline() if stream is not None else input("> ")).strip()
-    except (EOFError, OSError):
+    except (EOFError, OSError) as exc:
         # Non-TTY without the flag: refuse rather than hang forever waiting
         # for input that is never coming.
-        print(
-            "\nBLOCKED: no console to confirm on. Pass --redraw-completed to "
+        msg = (
+            "BLOCKED: no console to confirm on. Pass --redraw-completed to "
             "redraw deliberately."
+        )
+        print(f"\n{msg}")
+        _emit_error(f"{msg} ({exc})")
+        alert_operator(
+            what="completed-redraw confirmation blocked without console",
+            where="tools/speedrun_roll.py:check_already_completed",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence="refusing launch with exit 91",
         )
         return 91
 
@@ -3256,7 +3793,15 @@ def check_prereqs(repo_root: Path, override: bool) -> int | None:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         blocking = data.get("blocking") or []
-    except (OSError, ValueError):
+    except (OSError, ValueError) as exc:
+        msg = f"prereqs launch gate file {path} is corrupt or unreadable: {exc}"
+        _emit_error(msg)
+        alert_operator(
+            what="prereqs launch gate file unreadable",
+            where="tools/speedrun_roll.py:check_prereqs",
+            cause=msg,
+            consequence="falling back to live must-resolve query",
+        )
         blocking = []
 
     if not blocking:
@@ -3275,12 +3820,20 @@ def check_prereqs(repo_root: Path, override: bool) -> int | None:
         questions, gh_error = open_must_resolve_issues(repo_root)
 
         if gh_error:
-            print(
+            msg = (
                 "BLOCKED: that file records unresolved questions whose numbers "
                 f"could not be read, and gh was unreachable to check for open "
                 f"questions directly ({gh_error}). This launch refuses rather "
                 "than roll into a wall it cannot see. Resolve the questions and "
                 "delete the file, or pass --override-prereqs to run anyway."
+            )
+            print(msg)
+            _emit_error(msg)
+            alert_operator(
+                what="prereqs gate could not query GitHub",
+                where="tools/speedrun_roll.py:check_prereqs",
+                cause=str(gh_error),
+                consequence="refusing launch with exit 91",
             )
             return 91
 
@@ -3311,10 +3864,19 @@ def check_prereqs(repo_root: Path, override: bool) -> int | None:
             cwd=repo_root,
         )
         if state.returncode != 0:
-            print(
+            detail = (state.stderr or state.stdout or "").strip()
+            msg = (
                 f"BLOCKED: cannot verify that question #{number} was resolved "
                 "(gh unreachable). This launch refuses rather than re-roll "
                 "into a known wall. Pass --override-prereqs to run anyway."
+            )
+            print(msg)
+            _emit_error(f"{msg} ({detail or f'rc={state.returncode}'})")
+            alert_operator(
+                what=f"prereqs gate failed to query issue #{number}",
+                where="tools/speedrun_roll.py:check_prereqs",
+                cause=detail or f"gh issue view exited {state.returncode}",
+                consequence="refusing launch with exit 91",
             )
             return 91
         if state.stdout.strip().upper() != "CLOSED":
@@ -3347,20 +3909,30 @@ def print_verdict(
     stopped_at: int | None,
     code: int,
     since: str = "",
-) -> None:
+) -> bool:
     """State the outcome in words, last, with the next step (#2165).
 
-    Never raises: a verdict must not cost a run, and it must render even
-    when gh is unreachable.
+    Returns True when verdict rendering (and any post-success archive)
+    completed cleanly, False when rendering or archiving failed so the
+    caller exits non-zero.
 
     `since` bounds the filed-questions ledger to this batch (#2179).
     """
     try:
-        _render_verdict(
+        return _render_verdict(
             repo_root, requested, rolled, blocked, stopped_at, code, since,
         )
-    except Exception as exc:  # noqa: BLE001 - the verdict is best-effort display
-        print(f"(verdict rendering failed: {exc})")
+    except Exception as exc:  # noqa: BLE001 - report, alert, signal non-zero exit
+        msg = f"verdict rendering failed: {exc}"
+        print(f"({msg})")
+        _emit_error(msg)
+        alert_operator(
+            what="speedrun_roll verdict rendering failed",
+            where="tools/speedrun_roll.py:print_verdict",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence="prereqs gate or archive may not have completed; forcing non-zero exit",
+        )
+        return False
 
 
 def _blocking_questions(repo_root, since: str) -> tuple[list[dict], str | None]:
@@ -3392,19 +3964,27 @@ def _archive_successful_run(repo_root) -> list[str]:
     runbook itself calls unrecoverable if skipped should not depend on a
     human remembering it.
 
-    Never raises. The roll succeeded, and a failed archive is its own
-    problem: named here, loudly, and never allowed to alter the verdict
-    above it.
+    Returns the lines to print. Archive skips, manifest mismatches, and
+    exceptions are logged to stderr, alerted to the operator, and signalled in
+    the returned text so ``_render_verdict`` causes ``main()`` to exit non-zero.
     """
     lines: list[str] = []
     try:
         run = resolve_attempt_branch(repo_root)
         if not run:
-            return [
-                "  ARCHIVE SKIPPED: no attempt branch could be resolved, so "
+            msg = (
+                "ARCHIVE SKIPPED: no attempt branch could be resolved, so "
                 "there is no run name to archive under. Archive by hand per "
-                "runbook 0952 section Inspect, step 6.",
-            ]
+                "runbook 0952 section Inspect, step 6."
+            )
+            _emit_error(msg)
+            alert_operator(
+                what="successful roll archive skipped: no attempt branch",
+                where="tools/speedrun_roll.py:_archive_successful_run",
+                cause="resolve_attempt_branch returned empty string",
+                consequence="run was not archived automatically; forcing non-zero exit",
+            )
+            return [f"  {msg}"]
 
         result = archive_run(Path(repo_root), run)
         graves = len(result.index["branches"]["graveyard"])
@@ -3429,10 +4009,18 @@ def _archive_successful_run(repo_root) -> list[str]:
 
         mismatched = verify_manifest(result.path)
         if mismatched:
-            lines.append(
-                f"    manifest MISMATCH on {len(mismatched)} file(s): "
+            msg = (
+                f"manifest MISMATCH on {len(mismatched)} file(s): "
                 f"{', '.join(mismatched[:3])}"
             )
+            _emit_error(msg)
+            alert_operator(
+                what="speedrun archive manifest mismatch",
+                where="tools/speedrun_roll.py:_archive_successful_run",
+                cause=msg,
+                consequence="archive verification failed; forcing non-zero exit",
+            )
+            lines.append(f"    {msg}")
         else:
             lines.append("    manifest OK")
 
@@ -3447,15 +4035,25 @@ def _archive_successful_run(repo_root) -> list[str]:
                 f"re-flags them, so this is expected to recur"
             )
 
-    except Exception as exc:  # noqa: BLE001 - an archive failure is not a verdict
-        lines.append(
-            f"  ARCHIVE FAILED: {exc}. The roll still succeeded. Archive by "
+    except Exception as exc:  # noqa: BLE001 - report, alert, signal non-zero exit
+        msg = (
+            f"ARCHIVE FAILED: {exc}. The roll still succeeded. Archive by "
             f"hand per runbook 0952 section Inspect, step 6."
         )
+        _emit_error(msg)
+        alert_operator(
+            what="successful roll archive failed",
+            where="tools/speedrun_roll.py:_archive_successful_run",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence="run was not archived automatically; forcing non-zero exit",
+        )
+        lines.append(f"  {msg}")
     return lines
 
 
-def _render_verdict(repo_root, requested, rolled, blocked, stopped_at, code, since=""):
+def _render_verdict(
+    repo_root, requested, rolled, blocked, stopped_at, code, since=""
+) -> bool:
     names = ", ".join(f"#{i}" for i in rolled) or "none"
     # #4264: the #2290 "proceeded unverified" banner is gone. Since #3585 the
     # requirements gate halts as REQUIREMENTS UNVERIFIED on every path without
@@ -3542,9 +4140,16 @@ def _render_verdict(repo_root, requested, rolled, blocked, stopped_at, code, sin
         )
     elif rolled == requested and code == 0:
         print(f"ROLL SUCCEEDED: all {len(rolled)} issue(s) rolled ({names}).")
-        for line in _archive_successful_run(repo_root):
+        archive_lines = _archive_successful_run(repo_root)
+        for line in archive_lines:
             print(line)
         print("  Next step: roll the next batch.")
+        archive_failed = any(
+            marker in line
+            for line in archive_lines
+            for marker in ("ARCHIVE SKIPPED", "ARCHIVE FAILED", "manifest MISMATCH")
+        )
+        return not archive_failed
     else:
         print(
             f"ROLL DID NOT COMPLETE (exit {code}) -- interrupted or errored "
@@ -3554,6 +4159,7 @@ def _render_verdict(repo_root, requested, rolled, blocked, stopped_at, code, sin
             "  Next step: hand an agent runbook 0952 section Inspect; the "
             "events logs say where it died."
         )
+    return True
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -3815,7 +4421,15 @@ def main(argv: list[str] | None = None) -> int:
 
     repo_root = Path(args.repo).resolve()
     if not (repo_root / ".git").exists():
-        print(f"ERROR: {repo_root} is not a git repository root")
+        msg = f"ERROR: {repo_root} is not a git repository root"
+        print(msg)
+        _emit_error(msg)
+        alert_operator(
+            what="speedrun_roll target is not a git repository root",
+            where="tools/speedrun_roll.py:main",
+            cause=msg,
+            consequence="refusing launch with exit 91",
+        )
         return 91
 
     # #3566: a profile that will not load is refused here, before any issue
@@ -3829,7 +4443,15 @@ def main(argv: list[str] | None = None) -> int:
         try:
             requested_profile_name(args.models, repo_root, extra)
         except ValueError as exc:
-            print(f"ERROR: model profile refused: {exc}")
+            msg = f"ERROR: model profile refused: {exc}"
+            print(msg)
+            _emit_error(msg)
+            alert_operator(
+                what="speedrun_roll model profile refused",
+                where="tools/speedrun_roll.py:main",
+                cause=str(exc),
+                consequence="refusing launch with exit 91",
+            )
             return 91
 
     az_root = (
@@ -3866,13 +4488,29 @@ def main(argv: list[str] | None = None) -> int:
     # runs no gates, so it must work even when a gate would refuse a launch.
     if args.follow:
         if args.issue:
-            print(
+            msg = (
                 "ERROR: --follow attaches to a roll already running; it takes "
                 "no --issue"
             )
+            print(msg)
+            _emit_error(msg)
+            alert_operator(
+                what="invalid --follow invocation with --issue",
+                where="tools/speedrun_roll.py:main",
+                cause=msg,
+                consequence="refusing --follow with exit 91",
+            )
             return 91
         if sys.platform != "win32":
-            print(f"ERROR: --follow is Windows-only; this is {sys.platform}")
+            msg = f"ERROR: --follow is Windows-only; this is {sys.platform}"
+            print(msg)
+            _emit_error(msg)
+            alert_operator(
+                what="--follow requested on non-Windows platform",
+                where="tools/speedrun_roll.py:main",
+                cause=f"platform is {sys.platform}",
+                consequence="refusing --follow with exit 91",
+            )
             return 91
         return follow_roll(
             log_dir, context_bytes=2048, wait_for_start=False,
@@ -3880,7 +4518,9 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     if not args.issue:
-        print("ERROR: --issue is required (repeatable) unless stopping a roll")
+        msg = "ERROR: --issue is required (repeatable) unless stopping a roll"
+        print(msg)
+        _emit_error(msg)
         return 91
 
     # #4221: --fresh without --execute is the dry run. It prints what the reset
@@ -4079,28 +4719,48 @@ def main(argv: list[str] | None = None) -> int:
     # #2077: sweep EVERY pipeline worktree, not just the issue about to roll.
     # Healing only the current issue is how ten stranded directories piled up
     # in one day. Nothing here deletes content -- dirty work is committed to a
-    # graveyard branch first and unregistered directories are relocated -- so a
-    # sweep problem is reported and never costs the roll.
+    # graveyard branch first and unregistered directories are relocated. Under
+    # Standard 0034 (ADR 0236), unresolved sweep problems or sweep exceptions
+    # log ERROR, alert the operator, and stop the launch before rolling.
     session.write("SWEEP pipeline worktrees")
     try:
         sweep = sweep_pipeline_worktrees(repo_root, log=lambda m: session.write(m.strip()))
-        for problem in sweep.problems:
-            session.write(f"SWEEP UNRESOLVED {problem.describe()}")
         # #2164: every sweep action is a heal record.
-        for entry in sweep.entries:
+        for entry in getattr(sweep, "entries", []):
             record_heal(
                 repo_root, "sweep", entry.path.name,
                 "healed" if entry.ok else "partial",
                 detail=entry.describe(),
             )
-    except Exception as exc:  # noqa: BLE001 - a sweep must never abort a roll
-        session.write(f"SWEEP FAILED (continuing): {exc}")
+        if sweep.problems:
+            descriptions = [problem.describe() for problem in sweep.problems]
+            for desc in descriptions:
+                session.write(f"SWEEP UNRESOLVED {desc}")
+            alert_operator(
+                what="worktree sweep left unresolved problems",
+                where="tools/speedrun_roll.py:main",
+                cause="; ".join(descriptions),
+                consequence="stopping launch before rolling with exit 91",
+            )
+            pid_file(log_dir).unlink(missing_ok=True)
+            return 91
+    except Exception as exc:  # noqa: BLE001 - report, alert, stop launch
+        msg = f"SWEEP FAILED: {exc}"
+        session.write(msg)
+        alert_operator(
+            what="worktree sweep failed",
+            where="tools/speedrun_roll.py:main",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence="stopping launch before rolling with exit 91",
+        )
+        pid_file(log_dir).unlink(missing_ok=True)
+        return 91
 
     # #2144 / standard 0027: the entry janitor for FILES. A predecessor that
     # died uncontrolled may have left pipeline-authored untracked files in the
     # target repo (run-16's LLD droppings blocked two launches). Preserve them
-    # to a pushed graveyard ref, then clear them -- and like the sweep, a
-    # janitor problem is reported and never costs the roll.
+    # to a pushed graveyard ref, then clear them. Under Standard 0034,
+    # unresolved janitor problems or exceptions alert and stop the launch.
     session.write("JANITOR pipeline file leavings")
     try:
         # #2551: the rolling issues' canonical inputs (the LLD the loader
@@ -4119,8 +4779,6 @@ def main(argv: list[str] | None = None) -> int:
             janitor = preserve_and_clear(
                 repo_root, machinery, log=lambda m: session.write(m.strip())
             )
-            for problem in janitor.problems:
-                session.write(f"JANITOR UNRESOLVED {problem.describe()}")
             # #2164: every janitor action is a heal record.
             for entry in janitor.entries:
                 record_heal(
@@ -4128,10 +4786,31 @@ def main(argv: list[str] | None = None) -> int:
                     "healed" if entry.ok else "partial",
                     detail=entry.describe(),
                 )
+            if janitor.problems:
+                descriptions = [problem.describe() for problem in janitor.problems]
+                for desc in descriptions:
+                    session.write(f"JANITOR UNRESOLVED {desc}")
+                alert_operator(
+                    what="entry file janitor left unresolved problems",
+                    where="tools/speedrun_roll.py:main",
+                    cause="; ".join(descriptions),
+                    consequence="stopping launch before rolling with exit 91",
+                )
+                pid_file(log_dir).unlink(missing_ok=True)
+                return 91
         else:
             session.write("  file janitor: nothing to do")
-    except Exception as exc:  # noqa: BLE001 - a janitor must never abort a roll
-        session.write(f"JANITOR FAILED (continuing): {exc}")
+    except Exception as exc:  # noqa: BLE001 - report, alert, stop launch
+        msg = f"JANITOR FAILED: {exc}"
+        session.write(msg)
+        alert_operator(
+            what="entry file janitor failed",
+            where="tools/speedrun_roll.py:main",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence="stopping launch before rolling with exit 91",
+        )
+        pid_file(log_dir).unlink(missing_ok=True)
+        return 91
 
     # #2205: the arc is what the drafter and reviewer read as law. Carry the
     # default branch's binding-doc rulings onto it BEFORE anything is drawn,
@@ -4140,20 +4819,38 @@ def main(argv: list[str] | None = None) -> int:
     # docs nobody reconciled.
     arc_base = resolve_attempt_branch(repo_root)
     if arc_base:
+        sync_alerted = False
         try:
             doc_problems = sync_binding_docs_to_arc(repo_root, arc_base, session)
-        except Exception as exc:  # noqa: BLE001
-            doc_problems = [f"binding-doc sync failed: {exc}"]
+        except Exception as exc:  # noqa: BLE001 - report, alert, refuse launch
+            msg = f"binding-doc sync failed: {exc}"
+            _emit_error(msg)
+            alert_operator(
+                what="binding-doc sync raised an exception",
+                where="tools/speedrun_roll.py:main",
+                cause=f"{type(exc).__name__}: {exc}",
+                consequence="refusing launch with exit 91",
+            )
+            sync_alerted = True
+            doc_problems = [msg]
         if doc_problems:
             print("BLOCKED: the arc's binding docs could not be brought current:")
             for p in doc_problems:
                 print(f"  - {p}")
                 session.write(f"SYNC BLOCKED: {p}")
+            if not sync_alerted:
+                alert_operator(
+                    what="binding-doc sync blocked launch",
+                    where="tools/speedrun_roll.py:main",
+                    cause="; ".join(doc_problems),
+                    consequence="refusing launch with exit 91",
+                )
             print(
                 "\n  The roll reads design docs and ADRs from the attempt "
                 "branch, so rolling now\n  would build against rulings the "
                 "operator has already made. Nothing was spent."
             )
+            pid_file(log_dir).unlink(missing_ok=True)
             return 91
 
     # #2145: the untracked set the roll borrows. Everything beyond this at
@@ -4161,33 +4858,42 @@ def main(argv: list[str] | None = None) -> int:
     baseline_untracked = set(untracked_files(repo_root))
 
     code = 0
+    exit_code: int | None = None
     rolled: list[int] = []
     blocked: list[int] = []
     stopped_at: int | None = None
     # #2179: bounds the filed-questions ledger to this batch, so a question
     # closed last week cannot reappear in tonight's summary.
     batch_started = _stamp()
+    failures: list[str] = []
+    verdict_ok = True
     try:
         for issue in args.issue:
-            # #2068: generation quality varies wildly between draws -- the same
-            # issue produced 39/41-passing and 4/75-passing initial iterations
-            # on consecutive rolls. A failed draw is self-healing (ensure_base
-            # clears its debris), so retrying inside the detached task removes
-            # the human relaunch from the loop entirely. A base or gate problem
-            # (91) is NOT a draw and is never retried.
             # #2193: a relaunch that finds a non-conflict failure with the lld
             # already passed resumes from the failed stage instead of paying
-            # for the passed stages again. Planning failures never block a
-            # roll -- resume is an optimization, fresh is always correct.
+            # for the passed stages again. Under Standard 0034, planning
+            # exceptions alert and stop rather than silently starting a fresh
+            # paid redraw.
             resume_from: str | None = None
             if not getattr(args, "fresh", False):
                 try:
                     resume_from = resume_plan(az_root, repo_root, issue, session)
-                except Exception as exc:  # noqa: BLE001
-                    session.write(
-                        f"RESUME planning failed for #{issue} "
-                        f"(continuing fresh): {exc}"
+                except Exception as exc:  # noqa: BLE001 - report, alert, stop
+                    msg = f"RESUME planning failed for #{issue}: {exc}"
+                    session.write(msg)
+                    alert_operator(
+                        what="resume planning failed",
+                        where="tools/speedrun_roll.py:main",
+                        cause=f"{type(exc).__name__}: {exc}",
+                        consequence=(
+                            f"stopping roll for #{issue} with exit 91 instead of "
+                            "starting a fresh paid redraw"
+                        ),
                     )
+                    stopped_at = issue
+                    code = 91
+                    exit_code = 91
+                    break
             if resume_from:
                 # #3566: a resume keeps its recorded model profile; a launch
                 # asking for another refuses rather than mixing the two.
@@ -4198,12 +4904,20 @@ def main(argv: list[str] | None = None) -> int:
                 if refusal:
                     print(f"\nREFUSED {refusal}")
                     session.write(f"REFUSED {refusal}")
+                    alert_operator(
+                        what="resume refused due to model profile mismatch",
+                        where="tools/speedrun_roll.py:main",
+                        cause=refusal,
+                        consequence=f"stopping at #{issue} with exit {PROFILE_MISMATCH_EXIT}",
+                    )
                     stopped_at = issue
+                    code = PROFILE_MISMATCH_EXIT
                     print(
                         f"\nSTOPPED at #{issue} (exit {PROFILE_MISMATCH_EXIT}); "
                         "nothing was spent; later issues not rolled."
                     )
-                    return PROFILE_MISMATCH_EXIT
+                    exit_code = PROFILE_MISMATCH_EXIT
+                    break
                 print(
                     f"\n#{issue}: resuming from '{resume_from}' -- the passed "
                     "stages are reused, not redrawn (--fresh --execute for a full redraw)."
@@ -4264,7 +4978,8 @@ def main(argv: list[str] | None = None) -> int:
                 for line in killed_verdict_lines(issue, None):
                     print(line)
                 stopped_at = issue
-                return code
+                exit_code = code
+                break
             elif code not in (0, 91):
                 session.write(
                     f"HALT #{issue} exited {code} -- no redraw (#2206). "
@@ -4276,10 +4991,17 @@ def main(argv: list[str] | None = None) -> int:
                 continue
             if code != 0:
                 stopped_at = issue
-                print(
-                    f"\nSTOPPED at #{issue} (exit {code}); later issues not rolled."
+                msg = f"STOPPED at #{issue} (exit {code}); later issues not rolled."
+                print(f"\n{msg}")
+                _emit_error(msg)
+                alert_operator(
+                    what=f"speedrun roll failed on issue #{issue}",
+                    where="tools/speedrun_roll.py:main",
+                    cause=f"child roll exited with code {code}",
+                    consequence="stopping batch; later issues not rolled",
                 )
-                return code
+                exit_code = code
+                break
             rolled.append(issue)
             # #2191: rc=0 is the authoritative local outcome, so record it
             # where the next launch's gate can read it before anything is
@@ -4290,10 +5012,8 @@ def main(argv: list[str] | None = None) -> int:
                 run_tag=_latest_run_tag(log_dir, issue),
             )
             time.sleep(1)
-
-        if blocked:
-            return CONFLICT_EXIT_CODE
-        return 0
+        else:
+            exit_code = CONFLICT_EXIT_CODE if blocked else 0
     finally:
         # #2005: hand the repo back the way it was borrowed -- on success, on
         # failure, and on the SignalExit raised by the handlers.
@@ -4310,10 +5030,16 @@ def main(argv: list[str] | None = None) -> int:
                 # Also to the events file: a detached run has no one reading
                 # stdout, and this is exactly the state the next roll inherits.
                 session.write(f"RESTORE INCOMPLETE: {f}")
+            alert_operator(
+                what="speedrun_roll RESTORE incomplete",
+                where="tools/speedrun_roll.py:main",
+                cause="; ".join(failures),
+                consequence="forcing non-zero exit because repository restore did not complete cleanly",
+            )
         # #2165/#2167: the verdict is the LAST thing in the narration, after
         # the restore -- the operator's eye lands at the bottom. It also
         # persists the blocking questions as the next launch's prerequisite.
-        print_verdict(
+        verdict_ok = print_verdict(
             repo_root,
             requested=list(args.issue),
             rolled=rolled,
@@ -4323,6 +5049,26 @@ def main(argv: list[str] | None = None) -> int:
             since=batch_started,
         )
 
+    if (failures or not verdict_ok) and (exit_code is None or exit_code == 0):
+        return 1
+    return exit_code if exit_code is not None else 0
+
+
+def _cli_entry(argv: list[str] | None = None) -> int:
+    """CLI entry point: alert on any unhandled exception from main()."""
+    try:
+        return main(argv)
+    except Exception as exc:
+        msg = f"unhandled exception in speedrun_roll: {type(exc).__name__}: {exc}"
+        _emit_error(msg)
+        alert_operator(
+            what="speedrun_roll crashed with unhandled exception",
+            where="tools/speedrun_roll.py:_cli_entry",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence="exiting non-zero with traceback",
+        )
+        raise
+
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(_cli_entry())

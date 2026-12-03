@@ -17,7 +17,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 
-import speedrun_roll  # noqa: E402
+import speedrun_roll
 
 ARC = "hardening-run-17"
 CONFLICT = "REQUIREMENTS CONFLICT: the issue's requirements are inconsistent"
@@ -40,15 +40,15 @@ def repo(tmp_path) -> Path:
         ["config", "user.email", "t@example.com"],
         ["config", "user.name", "Test"],
     ):
-        subprocess.run(["git", "-C", str(root), *args], capture_output=True)
+        subprocess.run(["git", "-C", str(root), *args], check=False, capture_output=True)
     (root / "README.md").write_text("base\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(root), "add", "."], capture_output=True)
-    subprocess.run(["git", "-C", str(root), "commit", "-qm", "base"], capture_output=True)
+    subprocess.run(["git", "-C", str(root), "add", "."], check=False, capture_output=True)
+    subprocess.run(["git", "-C", str(root), "commit", "-qm", "base"], check=False, capture_output=True)
     return root
 
 
 @pytest.fixture
-def log(tmp_path) -> "speedrun_roll.EventLog":
+def log(tmp_path) -> speedrun_roll.EventLog:
     return speedrun_roll.EventLog(tmp_path / "session-events.log")
 
 
@@ -156,6 +156,7 @@ def test_pr_stage_failure_is_not_resumable(az_root, repo, log, monkeypatch):
 
 def test_closed_lld_pr_means_fresh(az_root, repo, log, monkeypatch, resumable):
     monkeypatch.setattr(speedrun_roll, "_open_lld_pr_exists", lambda *_a: False)
+    monkeypatch.setattr(speedrun_roll, "_lld_landed_on_base", lambda *_a: False)
     assert speedrun_roll.resume_plan(az_root, repo, 1, log) is None
 
 
@@ -202,13 +203,13 @@ def test_impl_failure_resumes_from_impl(az_root, repo, log, monkeypatch):
 
 def test_restore_artifact_from_lld_branch(repo):
     rel = Path("docs") / "lld" / "active" / "LLD-005.md"
-    subprocess.run(["git", "-C", str(repo), "checkout", "-q", "-b", "5-lld"], capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "checkout", "-q", "-b", "5-lld"], check=False, capture_output=True)
     target = repo / rel
     target.parent.mkdir(parents=True)
     target.write_text("# LLD five\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(repo), "add", "."], capture_output=True)
-    subprocess.run(["git", "-C", str(repo), "commit", "-qm", "lld"], capture_output=True)
-    subprocess.run(["git", "-C", str(repo), "checkout", "-q", "main"], capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=False, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-qm", "lld"], check=False, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "checkout", "-q", "main"], check=False, capture_output=True)
     assert not target.exists()
 
     assert speedrun_roll._restore_artifact(repo, 5, str(target)) is True

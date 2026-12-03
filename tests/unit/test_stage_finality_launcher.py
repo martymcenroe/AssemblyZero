@@ -151,16 +151,18 @@ class TestSettledWorkIsNotContamination:
 
         assert settled == []
 
-    def test_a_failed_issue_read_is_contamination(
-        self, repo, lld, body_is
+    def test_a_failed_issue_read_raises_and_alerts(
+        self, repo, lld, body_is, capsys, operator_alerts
     ) -> None:
-        """`gh` down must not settle anything."""
+        """Standard 0034 (#4109): `gh` down raises loudly and alerts instead of
+        silently treating the read as an empty body."""
         _settle(repo, lld)
         body_is(None)
 
-        settled, _unsettled = sr.partition_by_settledness(repo, ISSUE, [FINDING])
-
-        assert settled == []
+        with pytest.raises(RuntimeError, match="gh down"):
+            sr.partition_by_settledness(repo, ISSUE, [FINDING])
+        assert "ERROR:" in capsys.readouterr().err
+        assert operator_alerts
 
     def test_mixed_findings_split(self, repo, lld, body_is) -> None:
         _settle(repo, lld)

@@ -30,11 +30,10 @@ TOOLS = Path(__file__).resolve().parents[2] / "tools"
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
-import speedrun_reset  # noqa: E402
-import speedrun_roll  # noqa: E402
+import speedrun_reset
+import speedrun_roll
 
-from assemblyzero.workflows.orchestrator import resume  # noqa: E402
-
+from assemblyzero.workflows.orchestrator import resume
 
 # ---------------------------------------------------------------------------
 # Guard 1: the follower stops calling a live run done
@@ -124,17 +123,18 @@ class TestRunStillWriting:
         os.utime(path, (NOW - 2, NOW - 2))
         assert speedrun_roll.run_still_writing(tmp_path, now=NOW)[0] is True
 
-    def test_an_unstattable_log_is_not_treated_as_life(self, tmp_path, monkeypatch):
-        """Fail-open toward the old behaviour: without evidence of life the
-        caller prints the verdict it printed before this existed. The guard can
-        only be lost, never invented."""
+    def test_an_unstattable_log_raises_loudly(self, tmp_path, monkeypatch, capsys):
+        """Standard 0034 (#4109): stat failures on a run log raise loudly
+        instead of silently falling back to 'not alive'."""
         _log(tmp_path, "run-issue4-183941.log", 1)
 
         def _boom(self, *a, **k):
             raise OSError("gone")
 
         monkeypatch.setattr(Path, "stat", _boom)
-        assert speedrun_roll.run_still_writing(tmp_path, now=NOW)[0] is False
+        with pytest.raises(OSError, match="gone"):
+            speedrun_roll.run_still_writing(tmp_path, now=NOW)
+        assert "ERROR:" in capsys.readouterr().err
 
 
 class TestTheFollowerDoesNotCallAnOrphanDone:

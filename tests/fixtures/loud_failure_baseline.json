@@ -1,5 +1,5 @@
 {
-  "count": 80,
+  "count": 63,
   "entries": {
     "assemblyzero/metrics/collector.py::count_gemini_verdicts::swallowed_handler::1": {
       "detail": "except Exception neither raises nor calls alert_operator",
@@ -372,108 +372,6 @@
       "issue": 3581,
       "kind": "swallowed_handler",
       "line": 534
-    },
-    "tools/speedrun_roll.py::_archive_successful_run::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 3450
-    },
-    "tools/speedrun_roll.py::_dispose_after_kill::fail_open_tag::1": {
-      "detail": "# fail-open: the operator's order -- stop the roll -- is already",
-      "issue": 3581,
-      "kind": "fail_open_tag",
-      "line": 2145
-    },
-    "tools/speedrun_roll.py::_dispose_after_kill::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 2144
-    },
-    "tools/speedrun_roll.py::_poll_view_keys::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 2498
-    },
-    "tools/speedrun_roll.py::_profile_label::fail_open_tag::1": {
-      "detail": "# fail-open: the child loads the same profile and refuses a bad one",
-      "issue": 3581,
-      "kind": "fail_open_tag",
-      "line": 1263
-    },
-    "tools/speedrun_roll.py::_profile_label::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 1262
-    },
-    "tools/speedrun_roll.py::_quiz_bank::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 2519
-    },
-    "tools/speedrun_roll.py::_teach_map::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 2419
-    },
-    "tools/speedrun_roll.py::main::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 4096
-    },
-    "tools/speedrun_roll.py::main::swallowed_handler::2": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 4133
-    },
-    "tools/speedrun_roll.py::main::swallowed_handler::3": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 4145
-    },
-    "tools/speedrun_roll.py::main::swallowed_handler::4": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 4186
-    },
-    "tools/speedrun_roll.py::persisted_profile_name::fail_open_tag::1": {
-      "detail": "# fail-open: no readable state means nothing to resume, so nothing",
-      "issue": 3581,
-      "kind": "fail_open_tag",
-      "line": 1274
-    },
-    "tools/speedrun_roll.py::print_verdict::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 3362
-    },
-    "tools/speedrun_roll.py::run_still_writing::fail_open_tag::1": {
-      "detail": "# fail-open: an unstattable log is no evidence of life. The",
-      "issue": 3581,
-      "kind": "fail_open_tag",
-      "line": 2328
-    },
-    "tools/speedrun_roll.py::settlement_inputs::fail_open_tag::1": {
-      "detail": "# fail-open: only in shape -- a None body unsettles, which restores",
-      "issue": 3581,
-      "kind": "fail_open_tag",
-      "line": 423
-    },
-    "tools/speedrun_roll.py::settlement_inputs::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 422
     },
     "tools/view_audit.py::watch_live.LogHandler._read_new_entries::swallowed_handler::1": {
       "detail": "except Exception neither raises nor calls alert_operator",

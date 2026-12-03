@@ -33,7 +33,7 @@ TOOLS = Path(__file__).resolve().parents[2] / "tools"
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
-import speedrun_roll as sr  # noqa: E402
+import speedrun_roll as sr
 
 
 class _Log:
@@ -205,6 +205,7 @@ class TestTheExistingGuardsStillApply:
         with patch.object(sr, "_orchestrator_state_path", return_value=state_path), \
              patch.object(sr, "resolve_attempt_branch", return_value="hardening-run-17"), \
              patch.object(sr, "_open_lld_pr_exists", return_value=False), \
+             patch.object(sr, "_lld_landed_on_base", return_value=False), \
              patch.object(sr, "draft_is_stale", return_value=False), \
              patch.object(sr, "_restore_artifact", return_value=True):
             assert sr.resume_plan(Path("."), repo, 7, log) is None
