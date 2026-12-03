@@ -118,15 +118,10 @@ def orchestration_lock_path(issue_number: int, root: Path | None = None) -> Path
 
 
 def _is_pid_alive_windows(pid: int) -> bool:
-    """Query the process table without ``os.kill`` (which sends CTRL_C_EVENT on Windows, #4740)."""
+    """Query the process table without ``os.kill`` (which sends CTRL_C_EVENT on Windows, #4740, #4838)."""
     if pid <= 0:
         return False
-    try:
-        return psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
-    except psutil.NoSuchProcess:  # fail-open: NoSuchProcess is psutil's signal that the PID is gone
-        return False
-    except psutil.AccessDenied:  # fail-open: AccessDenied means the process exists under another privilege
-        return True
+    return pid in psutil.pids()
 
 
 def _is_pid_alive(pid: int) -> bool:
