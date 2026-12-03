@@ -1,5 +1,5 @@
 {
-  "count": 107,
+  "count": 103,
   "entries": {
     "assemblyzero/metrics/collector.py::count_gemini_verdicts::swallowed_handler::1": {
       "detail": "except Exception neither raises nor calls alert_operator",
@@ -372,30 +372,6 @@
       "issue": 3581,
       "kind": "swallowed_handler",
       "line": 534
-    },
-    "tools/backfill_telemetry.py::main::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 219
-    },
-    "tools/backfill_telemetry.py::parse_friction_logs::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 108
-    },
-    "tools/backfill_telemetry.py::parse_usage_log::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 61
-    },
-    "tools/backfill_telemetry.py::parse_workflow_logs::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 167
     },
     "tools/batch_cleanup_quality_hooks.py::main::swallowed_handler::1": {
       "detail": "except Exception neither raises nor calls alert_operator",

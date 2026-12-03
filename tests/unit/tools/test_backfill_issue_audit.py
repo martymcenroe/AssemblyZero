@@ -4,13 +4,13 @@ Issue #72: Backfill Audit Directory Structure
 """
 
 import json
+import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 # Import from tools
-import sys
 sys.path.insert(0, str(Path(__file__).parent.parent.parent.parent / "tools"))
 
 from backfill_issue_audit import (
@@ -28,7 +28,6 @@ from backfill_issue_audit import (
     parse_args,
     write_audit_files,
 )
-
 
 # =============================================================================
 # Fixtures
@@ -473,8 +472,8 @@ class TestFetchComments:
             assert len(comments) == 2
             assert comments[0].author == "reviewer1"
 
-    def test_fetch_comments_failure_returns_empty(self):
-        """Should return empty list on failure (fail open)."""
+    def test_fetch_comments_failure_raises(self):
+        """Should raise RuntimeError on failure instead of failing open (#4664)."""
         from backfill_issue_audit import fetch_comments
 
         with patch("backfill_issue_audit.run_gh_command") as mock_run:
@@ -483,9 +482,8 @@ class TestFetchComments:
                 stderr="API error",
             )
 
-            comments = fetch_comments("owner/repo", 42)
-
-            assert comments == []
+            with pytest.raises(RuntimeError, match="API error"):
+                fetch_comments("owner/repo", 42)
 
 
 class TestCheckGhAuth:

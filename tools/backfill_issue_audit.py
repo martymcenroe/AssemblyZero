@@ -30,12 +30,18 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 # Add parent directory to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent))
+
+from assemblyzero.core import alert
+
+
+class _AlertedBackfillError(RuntimeError):
+    """Error already logged to stderr and alerted to the operator (#4664)."""
 
 
 
@@ -124,6 +130,7 @@ def run_gh_command(args: list[str], timeout: int = 30) -> subprocess.CompletedPr
     cmd = ["gh"] + args
     return subprocess.run(
         cmd,
+        check=False,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -136,13 +143,18 @@ def check_gh_auth() -> bool:
     """Check if gh CLI is authenticated.
 
     Returns:
-        True if authenticated, False otherwise.
+        True if authenticated, False if gh reports unauthenticated.
+
+    Raises:
+        RuntimeError: If gh auth status timed out or gh executable is missing (#4664).
     """
     try:
         result = run_gh_command(["auth", "status"])
         return result.returncode == 0
-    except (subprocess.TimeoutExpired, FileNotFoundError):
-        return False
+    except (subprocess.TimeoutExpired, FileNotFoundError, OSError) as exc:
+        raise RuntimeError(
+            f"gh auth status could not run: {type(exc).__name__}: {exc}"
+        ) from exc
 
 
 def fetch_issues(
@@ -221,12 +233,17 @@ def fetch_comments(repo: str, issue_number: int) -> list[Comment]:
     result = run_gh_command(args, timeout=30)
 
     if result.returncode != 0:
-        return []  # Fail open - return empty list
+        raise RuntimeError(
+            f"failed to fetch comments for {repo}#{issue_number} "
+            f"(exit {result.returncode}): {(result.stderr or '').strip()}"
+        )
 
     try:
         data = json.loads(result.stdout)
-    except json.JSONDecodeError:
-        return []
+    except json.JSONDecodeError as exc:
+        raise ValueError(
+            f"invalid JSON in comments payload for {repo}#{issue_number}: {exc}"
+        ) from exc
 
     comments = []
     for item in data:
@@ -267,12 +284,11 @@ def fetch_with_backoff(
         try:
             return fetch_func(*args, **kwargs)
         except RuntimeError as e:
-            if "rate limit" in str(e).lower() or "429" in str(e):
-                if attempt < max_retries:
-                    print(f"  Rate limited, waiting {backoff:.1f}s...")
-                    time.sleep(backoff)
-                    backoff *= BACKOFF_MULTIPLIER
-                    continue
+            if ("rate limit" in str(e).lower() or "429" in str(e)) and attempt < max_retries:
+                print(f"  Rate limited, waiting {backoff:.1f}s...")
+                time.sleep(backoff)
+                backoff *= BACKOFF_MULTIPLIER
+                continue
             raise
 
     raise RuntimeError("Max retries exhausted")
@@ -398,7 +414,7 @@ def generate_metadata_json(issue: Issue, comments: list[Comment]) -> str:
     """
     metadata = {
         "schema_version": "1.0",
-        "generated_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "generated_at": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
         "generator": "backfill_issue_audit.py",
         "issue": {
             "number": issue.number,
@@ -414,7 +430,7 @@ def generate_metadata_json(issue: Issue, comments: list[Comment]) -> str:
         },
         "comments": {
             "count": len(comments),
-            "authors": list(set(c.author for c in comments)),
+            "authors": list({c.author for c in comments}),
         },
     }
 
@@ -557,7 +573,15 @@ def backfill_issue(
 
     try:
         comments = fetch_with_backoff(fetch_comments, repo, issue.number)
-    except RuntimeError as e:
+    except (RuntimeError, ValueError) as e:
+        cause = f"{repo}#{issue.number}: Failed to fetch comments: {e}"
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="backfill_issue_audit failed fetching comments",
+            where="tools/backfill_issue_audit.py:backfill_issue",
+            cause=cause,
+            consequence="issue marked error",
+        )
         return BackfillResult(
             issue_number=issue.number,
             slug=slug,
@@ -579,12 +603,15 @@ def backfill_issue(
             audit_dir, issue, comments, force=force, dry_run=dry_run
         )
     except OSError as e:
-        return BackfillResult(
-            issue_number=issue.number,
-            slug=slug,
-            status="error",
-            message=f"Failed to write files: {e}",
+        cause = f"{repo}#{issue.number}: Failed to write audit files in {audit_dir}: {e}"
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="backfill_issue_audit failed writing audit files",
+            where="tools/backfill_issue_audit.py:backfill_issue",
+            cause=cause,
+            consequence="backfill stopped to avoid partial output",
         )
+        raise _AlertedBackfillError(cause) from e
 
     if not files_written:
         return BackfillResult(
@@ -639,8 +666,15 @@ def backfill_repo(
     try:
         issues = fetch_with_backoff(fetch_issues, repo, state="all", limit=limit)
     except RuntimeError as e:
-        print(f"ERROR: {e}", file=sys.stderr)
-        return results
+        cause = f"{repo}: {e}"
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="backfill_issue_audit failed fetching issue list",
+            where="tools/backfill_issue_audit.py:backfill_repo",
+            cause=cause,
+            consequence="backfill aborted with exit 1",
+        )
+        raise _AlertedBackfillError(cause) from e
 
     if not quiet:
         print(f"Found {len(issues)} issues")
@@ -798,46 +832,71 @@ def main() -> int:
     """
     args = parse_args()
 
-    # Validate repo format
-    if "/" not in args.repo:
-        print(f"ERROR: Invalid repo format: {args.repo}", file=sys.stderr)
-        print("Expected format: owner/name", file=sys.stderr)
+    try:
+        # Validate repo format
+        if "/" not in args.repo:
+            cause = f"Invalid repo format: {args.repo} (expected owner/name)"
+            print(f"ERROR: {cause}", file=sys.stderr)
+            alert.alert_operator(
+                what="backfill_issue_audit invalid repo argument",
+                where="tools/backfill_issue_audit.py:main",
+                cause=cause,
+                consequence="backfill aborted with exit 1",
+            )
+            return 1
+
+        # Check gh auth
+        if not check_gh_auth():
+            cause = "gh CLI not authenticated (run: gh auth login)"
+            print(f"ERROR: {cause}", file=sys.stderr)
+            alert.alert_operator(
+                what="backfill_issue_audit gh CLI not authenticated",
+                where="tools/backfill_issue_audit.py:main",
+                cause=cause,
+                consequence="backfill aborted with exit 1",
+            )
+            return 1
+
+        # Resolve repo root
+        if args.root:
+            repo_root = Path(args.root).resolve()
+        else:
+            repo_root = Path.cwd().resolve()
+
+        # Run backfill
+        results = backfill_repo(
+            repo=args.repo,
+            repo_root=repo_root,
+            skip_existing=args.skip_existing,
+            force=args.force,
+            dry_run=args.dry_run,
+            verbose=args.verbose,
+            quiet=args.quiet,
+            delay=args.delay,
+            limit=args.limit,
+        )
+
+        # Print summary
+        print_summary(results, quiet=args.quiet)
+
+        # Return error if any failures
+        errors = sum(1 for r in results if r.status == "error")
+        if errors > 0:
+            return 1
+
+        return 0
+    except _AlertedBackfillError:
         return 1
-
-    # Check gh auth
-    if not check_gh_auth():
-        print("ERROR: gh CLI not authenticated", file=sys.stderr)
-        print("Run: gh auth login", file=sys.stderr)
+    except Exception as exc:  # noqa: BLE001
+        cause = f"{type(exc).__name__}: {exc}"
+        print(f"ERROR: backfill_issue_audit failed: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="backfill_issue_audit failed",
+            where="tools/backfill_issue_audit.py:main",
+            cause=cause,
+            consequence="backfill aborted with exit 1",
+        )
         return 1
-
-    # Resolve repo root
-    if args.root:
-        repo_root = Path(args.root).resolve()
-    else:
-        repo_root = Path.cwd().resolve()
-
-    # Run backfill
-    results = backfill_repo(
-        repo=args.repo,
-        repo_root=repo_root,
-        skip_existing=args.skip_existing,
-        force=args.force,
-        dry_run=args.dry_run,
-        verbose=args.verbose,
-        quiet=args.quiet,
-        delay=args.delay,
-        limit=args.limit,
-    )
-
-    # Print summary
-    print_summary(results, quiet=args.quiet)
-
-    # Return error if any failures
-    errors = sum(1 for r in results if r.status == "error")
-    if errors > 0:
-        return 1
-
-    return 0
 
 
 if __name__ == "__main__":

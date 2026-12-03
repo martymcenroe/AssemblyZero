@@ -34,8 +34,14 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).parent))
-from new_repo import _CANONICAL_LABELS  # noqa: E402
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+for _p in (str(_REPO_ROOT), str(Path(__file__).resolve().parent)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+from new_repo import _CANONICAL_LABELS
+
+from assemblyzero.core import alert
 
 GITHUB_USER = "martymcenroe"
 ISSUE_NUMBER = 1213
@@ -61,8 +67,7 @@ def run(cmd: list[str], check: bool = False) -> subprocess.CompletedProcess:
 def list_fleet_repos() -> list[str]:
     """Enumerate non-archived, non-fork repos owned by GITHUB_USER.
 
-    Returns names without owner prefix (e.g., "Aletheia" not
-    "martymcenroe/Aletheia").
+    Raises RuntimeError on gh error or limit truncation, ValueError on invalid JSON (#4663).
     """
     r = run([
         "gh", "repo", "list", GITHUB_USER,
@@ -72,18 +77,23 @@ def list_fleet_repos() -> list[str]:
         "--json", "name",
     ])
     if r.returncode != 0:
-        print(f"ERROR listing repos: {(r.stderr or '').strip()[:200]}", file=sys.stderr)
-        return []
+        raise RuntimeError(
+            f"gh repo list failed (exit {r.returncode}): {(r.stderr or '').strip()[:200]}"
+        )
     try:
         data = json.loads(r.stdout or "[]")
     except json.JSONDecodeError as e:
-        print(f"ERROR parsing repo list: {e}", file=sys.stderr)
-        return []
+        raise ValueError(f"gh repo list output is not valid JSON: {e}") from e
+    if len(data) >= FLEET_REPO_LIMIT:
+        raise RuntimeError(
+            f"gh repo list returned {len(data)} repos, hitting limit {FLEET_REPO_LIMIT}; "
+            "fleet list would be silently truncated"
+        )
     return sorted(item["name"] for item in data)
 
 
-def get_existing_labels(repo: str) -> dict[str, dict] | None:
-    """Return {label_name: {color, description}} for the repo, or None on error."""
+def get_existing_labels(repo: str) -> dict[str, dict]:
+    """Return {label_name: {color, description}} for the repo; raises on error (#4663)."""
     r = run([
         "gh", "label", "list",
         "--repo", f"{GITHUB_USER}/{repo}",
@@ -91,11 +101,13 @@ def get_existing_labels(repo: str) -> dict[str, dict] | None:
         "--json", "name,color,description",
     ])
     if r.returncode != 0:
-        return None
+        raise RuntimeError(
+            f"gh label list failed for {repo} (exit {r.returncode}): {(r.stderr or '').strip()[:200]}"
+        )
     try:
         labels = json.loads(r.stdout or "[]")
-    except json.JSONDecodeError:
-        return None
+    except json.JSONDecodeError as e:
+        raise ValueError(f"gh label list output for {repo} is not valid JSON: {e}") from e
     return {
         label["name"]: {
             "color": label.get("color", ""),
@@ -140,9 +152,12 @@ def apply_label(repo: str, name: str, color: str, description: str) -> tuple[boo
 
 def process_repo(repo: str, dry_run: bool) -> RepoResult:
     """Classify (and optionally apply) canonical labels on one repo."""
-    existing = get_existing_labels(repo)
-    if existing is None:
-        return RepoResult(repo, error="could not list existing labels")
+    try:
+        existing = get_existing_labels(repo)
+    except (RuntimeError, ValueError) as exc:
+        cause = f"could not list existing labels for {repo}: {exc}"
+        print(f"ERROR: {cause}", file=sys.stderr)
+        return RepoResult(repo, error=cause)
     result = RepoResult(repo)
     for name, color, description in _CANONICAL_LABELS:
         state = label_state(existing, name, color, description)
@@ -156,7 +171,9 @@ def process_repo(repo: str, dry_run: bool) -> RepoResult:
             continue
         ok, err = apply_label(repo, name, color, description)
         if not ok:
-            result.failed.append(f"{name}: {err}")
+            cause = f"{name}: {err}"
+            print(f"ERROR: {repo}: gh label create failed for {cause}", file=sys.stderr)
+            result.failed.append(cause)
         elif state == "create":
             result.created += 1
         else:
@@ -174,63 +191,92 @@ def main(argv: list[str] | None = None) -> int:
                              f"by {GITHUB_USER}.")
     args = parser.parse_args(argv)
 
-    if args.repos:
-        targets = [r.strip() for r in args.repos.split(",") if r.strip()]
-    else:
-        targets = list_fleet_repos()
-        if not targets:
-            print("No repos enumerated. Check gh auth.")
-            return 1
-
-    mode = "APPLY" if args.apply else "DRY-RUN"
-    print(f"Mode: {mode}")
-    print(f"Canonical labels: {[n for n, _, _ in _CANONICAL_LABELS]}")
-    print(f"Targets: {len(targets)} repo(s)")
-    print()
-
-    results: list[RepoResult] = []
-    for repo in targets:
-        print(f"--- {repo} ---")
-        result = process_repo(repo, dry_run=not args.apply)
-        results.append(result)
-        if result.error:
-            print(f"  ERROR: {result.error}")
-            continue
-        if result.failed:
-            for f in result.failed:
-                print(f"  FAILED: {f}")
-        total_changes = result.created + result.updated
-        if total_changes == 0 and not result.failed:
-            print("  noop (all canonical labels already present and matching)")
+    try:
+        if args.repos:
+            targets = [r.strip() for r in args.repos.split(",") if r.strip()]
         else:
-            parts = []
-            if result.created:
-                parts.append(f"create={result.created}")
-            if result.updated:
-                parts.append(f"update={result.updated}")
-            if result.failed:
-                parts.append(f"failed={len(result.failed)}")
-            verb = "would " if not args.apply else ""
-            print(f"  {verb}{', '.join(parts)}")
+            targets = list_fleet_repos()
+            if not targets:
+                cause = "No repos enumerated from gh repo list. Check gh auth."
+                print(f"ERROR: {cause}", file=sys.stderr)
+                alert.alert_operator(
+                    what="backfill_canonical_labels found zero repos",
+                    where="tools/backfill_canonical_labels.py:main",
+                    cause=cause,
+                    consequence="backfill aborted with exit 1",
+                )
+                return 1
 
-    print()
-    print("=" * 60)
-    print("SUMMARY")
-    print("=" * 60)
-    total_created = sum(r.created for r in results)
-    total_updated = sum(r.updated for r in results)
-    total_failed = sum(len(r.failed) for r in results)
-    total_errors = sum(1 for r in results if r.error)
-    print(f"  Repos processed: {len(results)}")
-    print(f"  Labels {'would be ' if not args.apply else ''}created: {total_created}")
-    print(f"  Labels {'would be ' if not args.apply else ''}updated: {total_updated}")
-    print(f"  Label apply failures: {total_failed}")
-    print(f"  Repo errors: {total_errors}")
-    if not args.apply and (total_created + total_updated) > 0:
-        print("\nRe-run with --apply to actually create/update labels.")
-    if total_failed or total_errors:
-        return 2
-    return 0
+        mode = "APPLY" if args.apply else "DRY-RUN"
+        print(f"Mode: {mode}")
+        print(f"Canonical labels: {[n for n, _, _ in _CANONICAL_LABELS]}")
+        print(f"Targets: {len(targets)} repo(s)")
+        print()
+
+        results: list[RepoResult] = []
+        for repo in targets:
+            print(f"--- {repo} ---")
+            result = process_repo(repo, dry_run=not args.apply)
+            results.append(result)
+            if result.error:
+                print(f"ERROR: {repo}: {result.error}", file=sys.stderr)
+                continue
+            if result.failed:
+                for f in result.failed:
+                    print(f"ERROR: {repo}: FAILED: {f}", file=sys.stderr)
+            total_changes = result.created + result.updated
+            if total_changes == 0 and not result.failed:
+                print("  noop (all canonical labels already present and matching)")
+            else:
+                parts = []
+                if result.created:
+                    parts.append(f"create={result.created}")
+                if result.updated:
+                    parts.append(f"update={result.updated}")
+                if result.failed:
+                    parts.append(f"failed={len(result.failed)}")
+                verb = "would " if not args.apply else ""
+                print(f"  {verb}{', '.join(parts)}")
+
+        print()
+        print("=" * 60)
+        print("SUMMARY")
+        print("=" * 60)
+        total_created = sum(r.created for r in results)
+        total_updated = sum(r.updated for r in results)
+        total_failed = sum(len(r.failed) for r in results)
+        total_errors = sum(1 for r in results if r.error)
+        print(f"  Repos processed: {len(results)}")
+        print(f"  Labels {'would be ' if not args.apply else ''}created: {total_created}")
+        print(f"  Labels {'would be ' if not args.apply else ''}updated: {total_updated}")
+        print(f"  Label apply failures: {total_failed}")
+        print(f"  Repo errors: {total_errors}")
+        if not args.apply and (total_created + total_updated) > 0:
+            print("\nRe-run with --apply to actually create/update labels.")
+        if total_failed or total_errors:
+            causes = [
+                f"{r.repo}: {r.error or '; '.join(r.failed)}"
+                for r in results
+                if r.error or r.failed
+            ]
+            alert.alert_operator(
+                what="backfill_canonical_labels encountered errors",
+                where="tools/backfill_canonical_labels.py:main",
+                cause="; ".join(causes[:10]),
+                consequence="backfill exited 2",
+            )
+            return 2
+        return 0
+    except Exception as exc:  # noqa: BLE001
+        cause = f"{type(exc).__name__}: {exc}"
+        print(f"ERROR: backfill_canonical_labels failed: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="backfill_canonical_labels failed",
+            where="tools/backfill_canonical_labels.py:main",
+            cause=cause,
+            consequence="backfill aborted with exit 1",
+        )
+        return 1
 
 
 if __name__ == "__main__":
