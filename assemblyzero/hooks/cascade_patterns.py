@@ -16,8 +16,18 @@ from typing import Literal, TypedDict
 
 logger = logging.getLogger(__name__)
 
-# Default config file location relative to project root
+# Default config file location resolved from the checkout root (#4277), never cwd.
 _DEFAULT_CONFIG_PATH = Path("data/unleashed/cascade_block_patterns.json")
+_DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[2] / _DEFAULT_CONFIG_PATH
+
+# Per-process cache keyed by resolved path -> ((mtime_ns, size), tuple_of_patterns) (#4276).
+# Errors are never cached: a broken config raises on every call (ADR 0236).
+_USER_PATTERN_CACHE: dict[Path, tuple[tuple[int, int], list[CascadePattern]]] = {}
+
+
+def clear_user_pattern_cache() -> None:
+    """Clear the cached user cascade pattern configs (used by tests)."""
+    _USER_PATTERN_CACHE.clear()
 
 
 class CascadePatternError(ValueError):
@@ -162,7 +172,7 @@ def load_default_patterns() -> list[CascadePattern]:
         {
             "id": "CP-024",
             "category": "task_completion_pivot",
-            "regex": r"(?i)\b(done|finished|complete|all set)[!\.].*?(what'?s next|what now|now what)",
+            "regex": r"(?i)\b(done|finished|complete|all set)[!\.].{0,80}(what'?s next|what now|now what)",
             "description": "Detects 'Done! What's next?' completion signal",
             "risk_weight": 0.7,
             "examples": ["Done! What's next?", "Finished. What now?"],
@@ -233,9 +243,27 @@ def load_user_patterns(
     else:
         config_path = Path(config_path)
 
+    cache_key = config_path.resolve()
     if not config_path.exists():
+        _USER_PATTERN_CACHE.pop(cache_key, None)
         logger.debug("User pattern config not found at %s", config_path)
         return []
+
+    try:
+        st = config_path.stat()
+    except OSError as exc:
+        _USER_PATTERN_CACHE.pop(cache_key, None)
+        raise _bad_config(
+            config_path, f"cannot be loaded: {type(exc).__name__}: {exc}"
+        ) from exc
+
+    signature = (st.st_mtime_ns, st.st_size)
+    cached = _USER_PATTERN_CACHE.get(cache_key)
+    if cached is not None and cached[0] == signature:
+        return [dict(p) for p in cached[1]]  # type: ignore[misc]
+
+    # Evict any prior entry before reading so a broken edit never falls back to stale data.
+    _USER_PATTERN_CACHE.pop(cache_key, None)
 
     try:
         raw = config_path.read_text(encoding="utf-8")
@@ -250,6 +278,7 @@ def load_user_patterns(
 
     if not config.get("enabled", True):
         logger.debug("User cascade patterns disabled in config")
+        _USER_PATTERN_CACHE[cache_key] = (signature, [])
         return []
 
     patterns = config.get("patterns", [])
@@ -283,6 +312,7 @@ def load_user_patterns(
             pattern["examples"] = []
         valid_patterns.append(pattern)  # type: ignore[arg-type]
 
+    _USER_PATTERN_CACHE[cache_key] = (signature, [dict(p) for p in valid_patterns])  # type: ignore[misc]
     return valid_patterns
 
 

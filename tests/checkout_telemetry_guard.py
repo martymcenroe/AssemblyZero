@@ -72,9 +72,14 @@ CASCADE_CONFIG = Path("data") / "unleashed" / "cascade_block_patterns.json"
 #: may change. One entry when the two roots coincide.
 GUARDED_FILES: tuple[Path, ...] = tuple(
     dict.fromkeys(
-        root / relative
-        for root in (CHECKOUT, START_DIR)
-        for relative in (*TELEMETRY_FILES, CASCADE_CONFIG)
+        [
+            *(
+                root / relative
+                for root in (CHECKOUT, START_DIR)
+                for relative in TELEMETRY_FILES
+            ),
+            CHECKOUT / CASCADE_CONFIG,
+        ]
     )
 )
 

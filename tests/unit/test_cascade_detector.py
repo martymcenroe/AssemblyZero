@@ -15,6 +15,10 @@ from unittest.mock import patch
 
 import pytest
 
+from assemblyzero.hooks.cascade_action import (
+    format_block_message,
+    handle_cascade_detection,
+)
 from assemblyzero.hooks.cascade_detector import (
     _PERMISSION_PATTERNS,
     MAX_INPUT_LENGTH,
@@ -22,24 +26,19 @@ from assemblyzero.hooks.cascade_detector import (
     detect_cascade_risk,
     is_permission_prompt,
 )
-from assemblyzero.hooks.types import CascadeDetectionResult, CascadeRiskLevel
 from assemblyzero.hooks.cascade_patterns import (
     CascadePattern,
     load_default_patterns,
     load_user_patterns,
     merge_patterns,
 )
-from assemblyzero.hooks.cascade_action import (
-    format_block_message,
-    handle_cascade_detection,
-)
+from assemblyzero.hooks.types import CascadeDetectionResult, CascadeRiskLevel
 from assemblyzero.telemetry.cascade_events import (
     CascadeEvent,
     create_cascade_event,
     get_cascade_stats,
     log_cascade_event,
 )
-
 
 # ── Fixture loading ──
 
@@ -261,6 +260,37 @@ class TestReDoSResistance:
         with pytest.raises(AssertionError, match="blow-up"):
             _assert_no_blowup(backtracking, "z" * 2000, rounds=3)
 
+    def test_every_default_pattern_resists_repeated_prefix_scans(self) -> None:
+        """#4275 (R2, T1): every default pattern gets an input that repeatedly
+        triggers its prefix without matching its suffix, bounded at 10x benign."""
+        adversarial_by_pattern = {
+            "CP-001": "Should I " * 1200,
+            "CP-002": "Do you want me to " * 600,
+            "CP-003": "Shall I " * 1400,
+            "CP-004": "Would you like me to " * 500,
+            "CP-005": "Ready to " * 1200,
+            "CP-010": "1. maybe\n" * 1200,
+            "CP-011": "2. maybe\n" * 1200,
+            "CP-012": "Choose something\n1. alpha\n" * 400,
+            "CP-020": "I've finished work. " * 500,
+            "CP-021": "That's done here. " * 600,
+            "CP-022": "Issue resolved here. " * 500,
+            "CP-023": "I've completed work. " * 500,
+            "CP-024": "Done. " * 2000,
+            "CP-030": "While I'm at it, I might think. " * 350,
+            "CP-031": "I also noticed a thing. " * 450,
+            "CP-032": "There are also things. " * 450,
+            "CP-033": "Should I think. " * 700,
+        }
+        default_ids = {p["id"] for p in load_default_patterns()}
+        assert set(adversarial_by_pattern) == default_ids, (
+            f"missing adversarial ReDoS inputs for: {sorted(default_ids - set(adversarial_by_pattern))}"
+        )
+        for pattern_id, raw_input in adversarial_by_pattern.items():
+            text = raw_input[:MAX_INPUT_LENGTH]
+            _assert_no_blowup(detect_cascade_risk, text, rounds=10)
+            assert pattern_id not in detect_cascade_risk(text)["matched_patterns"]
+
 
 # ── T090: Event logging structure ──
 
@@ -419,10 +449,10 @@ class TestGetCascadeStats:
     """T140: get_cascade_stats returns correct counts (REQ-4)."""
 
     def test_correct_counts(self, tmp_path: Path) -> None:
-        from datetime import datetime, timedelta, timezone
+        from datetime import UTC, datetime, timedelta
 
         log_file = tmp_path / "cascade-events.jsonl"
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
 
         events = [
             {"timestamp": (now - timedelta(hours=1)).isoformat(), "event_type": "cascade_risk", "risk_level": "high", "action_taken": "blocked", "matched_patterns": ["CP-001"], "model_output_snippet": "test", "session_id": "s1", "auto_approve_blocked": True},
