@@ -432,6 +432,12 @@ class TestTheLauncherRunsIt:
                 patch.object(sr, "open_must_resolve_issues", lambda r: ([], None)), \
                 patch.object(sr, "restore_repo", lambda *a: []), \
                 patch.object(sr, "untracked_files", lambda *_a: []), \
+                patch.object(
+                    sr, "sweep_pipeline_worktrees",
+                    lambda *_a, **_k: type("S", (), {"entries": [], "problems": []})(),
+                ), \
+                patch.object(sr, "classify_dirt", lambda *_a, **_k: ([], [])), \
+                patch.object(sr, "resolve_attempt_branch", lambda _r: ""), \
                 patch.object(sr.attempt, "current_branch", lambda _r: "main"), \
                 patch.object(sr, "roll_issue",
                              lambda *a: rolled.append(a) or 0), \

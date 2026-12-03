@@ -207,6 +207,57 @@ def _preflight_issue_reads_are_offline():
     ):
         yield
 
+
+@pytest.fixture(autouse=True)
+def _completed_redraw_gate_answers_offline(request):
+    """The launcher's completed-redraw gate never calls git ls-remote in a unit test (#4109).
+
+    Since #4109 ``resolve_attempt_branch`` raises when ``git ls-remote origin``
+    fails and ``check_already_completed`` refuses launch with 91 rather than
+    silently skipping the gate. A unit test's synthetic target repo has no
+    ``origin`` remote, so tests driving ``speedrun_roll.main()`` for unrelated
+    behaviour would halt before reaching the code under test. The gate itself
+    is tested directly in ``test_redraw_completed_gate.py`` and
+    ``test_speedrun_roll_loud_failure_4109.py``.
+    """
+    module = sys.modules.get("speedrun_roll")
+    if module is None or request.path.name in (
+        "test_redraw_completed_gate.py",
+        "test_speedrun_roll_loud_failure_4109.py",
+    ):
+        yield
+        return
+
+    with patch.object(module, "check_already_completed", lambda *_a, **_k: None):
+        yield
+
+
+@pytest.fixture(autouse=True)
+def _archive_successful_run_answers_offline(request):
+    """The launcher's post-roll archive step never requires a remote in unrelated unit tests (#4109).
+
+    Since #4109 an archive skip/failure forces a non-zero exit from
+    ``speedrun_roll.main()`` rather than silently exiting 0. Unit tests driving
+    ``speedrun_roll.main()`` on remote-less synthetic repos cannot resolve an
+    attempt branch on ``origin``; the archive path itself is tested directly in
+    ``test_roll_archives_itself.py`` and ``test_speedrun_roll_loud_failure_4109.py``.
+    """
+    module = sys.modules.get("speedrun_roll")
+    if module is None or request.path.name in (
+        "test_archive_readonly.py",
+        "test_roll_archives_itself.py",
+        "test_speedrun_roll_loud_failure_4109.py",
+    ):
+        yield
+        return
+
+    with patch.object(
+        module,
+        "_archive_successful_run",
+        lambda *_a, **_k: ["  Archive: ok (unit-tier offline stub)"],
+    ):
+        yield
+
 @pytest.fixture(autouse=True)
 def _n5_measurement_note_is_not_written(monkeypatch):
     """N5 tests measure fake runs in directories that are not git repositories

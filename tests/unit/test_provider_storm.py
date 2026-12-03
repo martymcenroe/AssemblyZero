@@ -16,10 +16,10 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 
-import speedrun_roll  # noqa: E402
+import speedrun_roll
 
-from assemblyzero.core import provider_storm  # noqa: E402
-from assemblyzero.core.provider_storm import (  # noqa: E402
+from assemblyzero.core import provider_storm
+from assemblyzero.core.provider_storm import (
     BACKOFF_MINUTES,
     STORM_EXIT_CODE,
     STORM_THRESHOLD,
@@ -126,10 +126,10 @@ def test_backoff_of_a_non_storm_attempt_is_zero():
 def target_repo(tmp_path) -> Path:
     for args in (["init", "-q", "-b", "main"], ["config", "user.email", "t@e.com"],
                  ["config", "user.name", "T"]):
-        subprocess.run(["git", "-C", str(tmp_path), *args], capture_output=True)
+        subprocess.run(["git", "-C", str(tmp_path), *args], check=False, capture_output=True)
     (tmp_path / "README.md").write_text("x\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(tmp_path), "add", "."], capture_output=True)
-    subprocess.run(["git", "-C", str(tmp_path), "commit", "-qm", "b"], capture_output=True)
+    subprocess.run(["git", "-C", str(tmp_path), "add", "."], check=False, capture_output=True)
+    subprocess.run(["git", "-C", str(tmp_path), "commit", "-qm", "b"], check=False, capture_output=True)
     return tmp_path
 
 
@@ -147,6 +147,7 @@ def launcher(monkeypatch, target_repo):
     monkeypatch.setattr(speedrun_roll, "sweep_pipeline_worktrees",
                         lambda *_a, **_k: type("S", (), {"problems": []})())
     monkeypatch.setattr(speedrun_roll, "install_signal_handlers", lambda _s: None)
+    monkeypatch.setattr(speedrun_roll, "resolve_attempt_branch", lambda _r: "")
     monkeypatch.setattr(speedrun_roll, "restore_repo", lambda *_a, **_k: [])
     monkeypatch.setattr(speedrun_roll, "_interruptible_sleep",
                         lambda seconds, tick=5: state["slept"].append(seconds))

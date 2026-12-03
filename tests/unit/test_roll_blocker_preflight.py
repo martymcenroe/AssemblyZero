@@ -21,9 +21,9 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 
-import speedrun_roll  # noqa: E402
+import speedrun_roll
 
-from assemblyzero.speedrun.roll_blockers import (  # noqa: E402
+from assemblyzero.speedrun.roll_blockers import (
     OVERRIDE_FLAG,
     ROLL_BLOCKER_LABEL,
     Blocker,
@@ -91,11 +91,11 @@ def target_repo(tmp_path) -> Path:
         ["config", "user.email", "t@example.com"],
         ["config", "user.name", "Test"],
     ):
-        subprocess.run(["git", "-C", str(tmp_path), *args], capture_output=True, text=True)
+        subprocess.run(["git", "-C", str(tmp_path), *args], check=False, capture_output=True, text=True)
     (tmp_path / "README.md").write_text("base\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(tmp_path), "add", "."], capture_output=True)
+    subprocess.run(["git", "-C", str(tmp_path), "add", "."], check=False, capture_output=True)
     subprocess.run(
-        ["git", "-C", str(tmp_path), "commit", "-qm", "base"], capture_output=True
+        ["git", "-C", str(tmp_path), "commit", "-qm", "base"], check=False, capture_output=True
     )
     return tmp_path
 
@@ -111,6 +111,8 @@ def launcher(monkeypatch, target_repo):
         lambda *_a, **_k: type("Sweep", (), {"problems": []})(),
     )
     monkeypatch.setattr(speedrun_roll, "install_signal_handlers", lambda _s: None)
+    monkeypatch.setattr(speedrun_roll, "resolve_attempt_branch", lambda _r: "")
+    monkeypatch.setattr(speedrun_roll, "restore_repo", lambda *_a, **_k: [])
     # The sibling gate is not under test here; it must never be what refuses.
     monkeypatch.setattr(
         speedrun_roll, "open_must_resolve_issues", lambda _r: ([], None)

@@ -2088,93 +2088,93 @@ A file is marked read only after every line of it has been read. Each finding is
 | `tools/run_audit.py:840` | critical findings | fixed (#4096): writes ERROR to stderr, calls alert_operator, exits 2 | compliant | done (#4096) |
 | `tools/run_audit.py:843` | failed audits | fixed (#4096): writes ERROR to stderr, calls alert_operator, exits 1 | compliant | done (#4096) |
 | `tools/run_audit.py:852` | report write or other exception | fixed (#4096): main wrapped with stderr ERROR + alert_operator + exit 1 | compliant | done (#4096) |
-| `tools/speedrun_roll.py:72` | no_console import fails | `pass`; console suppression silently absent | loud, logged | raise |
-| `tools/speedrun_roll.py:86` | utf8_console import fails | `pass`; UTF-8 protection silently absent | loud, logged | raise |
-| `tools/speedrun_roll.py:206` | every failure EventLog records (ABORT, GATE, DETACH failed) | written to stdout and the file, never stderr at ERROR | loud | write failure records to stderr at ERROR |
-| `tools/speedrun_roll.py:231` | heartbeat write fails | thread dies, roll continues without heartbeat | loud, logged, stops, alerts | catch, ERROR, alert, stop the roll |
-| `tools/speedrun_roll.py:267` | git branch fails | return code ignored; next name may collide | loud, logged, stops | check returncode and raise |
-| `tools/speedrun_roll.py:268` | ls-remote fails | return code ignored | loud, logged, stops | check returncode and raise |
-| `tools/speedrun_roll.py:300` | ls-remote fails | returns "" (no attempt); callers establish a new attempt or skip the completed gate | loud, logged, stops, alerts | check returncode and raise |
-| `tools/speedrun_roll.py:322` | new attempt branch cannot be established | stdout line, None, leads to exit 91 | loud, alerts | ERROR to stderr and alert_operator |
-| `tools/speedrun_roll.py:382` | git log errors on an existing ref | treated as no checkpoint, changing reset/preserve decision | loud, logged, stops | distinguish missing ref from error and raise |
-| `tools/speedrun_roll.py:424` | issue fetch for settlement fails | body=None, launch continues | loud, logged, stops, alerts | raise |
-| `tools/speedrun_roll.py:425` | fail-open tag | withdrawn convention present | loud, logged, stops, alerts | remove tag and fail loudly |
-| `tools/speedrun_roll.py:453` | settlement record malformed | skipped silently | loud, logged, stops | raise |
-| `tools/speedrun_roll.py:540` | clean-check gate reports errors | stdout lines, None, exit 91 | loud, alerts | ERROR to stderr and alert_operator |
-| `tools/speedrun_roll.py:681` | owner/repo cannot be determined for reset | stdout log line, None, exit 91 | loud, alerts | ERROR to stderr and alert_operator |
-| `tools/speedrun_roll.py:841` | git fetch fails | returns False (LLD not landed); resume declined | loud, logged, stops | raise with stderr |
-| `tools/speedrun_roll.py:861` | gh pr list fails | returns False (no open PR) | loud, logged, stops | raise with stderr |
-| `tools/speedrun_roll.py:865` | gh output unparseable | returns False | loud, logged, stops | raise |
-| `tools/speedrun_roll.py:990` | fetch fails | ignored; binding-doc comparison runs on stale refs and can report nothing to sync | loud, logged, stops, alerts | check returncode and return a problem |
-| `tools/speedrun_roll.py:1037` | rev-parse fails | empty strings compare equal; absorb skipped | loud, logged, stops | check returncode and return a problem |
-| `tools/speedrun_roll.py:1057` | merge --abort fails | ignored | loud, logged | check returncode and report |
-| `tools/speedrun_roll.py:1074` | merge --abort fails | ignored | loud, logged | check returncode and report |
-| `tools/speedrun_roll.py:1098` | sync worktree removal fails | ignored; worktree left registered | loud, logged | check returncode and report a problem |
+| `tools/speedrun_roll.py:72` | no_console import fails | FIXED (#4109): removed silent ImportError suppression; import propagates directly | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:86` | utf8_console import fails | FIXED (#4109): removed silent ImportError suppression; import propagates directly | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:206` | every failure EventLog records (ABORT, GATE, DETACH failed) | FIXED (#4109): failure-prefixed EventLog.write records mirror to stderr at ERROR and logger.error | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:231` | heartbeat write fails | FIXED (#4109): Heartbeat._beat catches OSError, logs ERROR, alerts operator, invokes on_error to stop active child, and __exit__ raises RuntimeError | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:267` | git branch fails | FIXED (#4109): next_attempt_name checks git branch returncode, logs ERROR, and raises RuntimeError | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:268` | ls-remote fails | FIXED (#4109): next_attempt_name checks git ls-remote returncode, logs ERROR, and raises RuntimeError | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:300` | ls-remote fails | FIXED (#4109): resolve_attempt_branch checks git ls-remote returncode, logs ERROR, and raises RuntimeError | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:322` | new attempt branch cannot be established | FIXED (#4109): establish_new_attempt logs ERROR to stderr and alerts operator before returning None | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:382` | git log errors on an existing ref | FIXED (#4109): find_checkpoint checks git rev-parse --verify to distinguish missing ref from git log error and raises on git error | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:424` | issue fetch for settlement fails | FIXED (#4109): settlement_inputs logs ERROR and raises instead of returning None | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:425` | fail-open tag | FIXED (#4109): removed withdrawn fail-open tag and handler | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:453` | settlement record malformed | FIXED (#4109): settled_artifact_names logs ERROR and raises ValueError/TypeError naming the malformed record | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:540` | clean-check gate reports errors | FIXED (#4109): ensure_base logs ERROR to stderr and alerts operator before returning None | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:681` | owner/repo cannot be determined for reset | FIXED (#4109): ensure_base logs ERROR to stderr and alerts operator before returning None | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:841` | git fetch fails | FIXED (#4109): _lld_landed_on_base checks git fetch and git rev-list returncodes, logs ERROR, and raises RuntimeError with stderr | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:861` | gh pr list fails | FIXED (#4109): _open_lld_pr_exists checks gh pr list returncode, logs ERROR, and raises RuntimeError with stderr | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:865` | gh output unparseable | FIXED (#4109): _open_lld_pr_exists logs ERROR and raises ValueError on malformed JSON | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:990` | fetch fails | FIXED (#4109): sync_binding_docs_to_arc checks git fetch returncode, logs ERROR, alerts operator, and returns problem | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:1037` | rev-parse fails | FIXED (#4109): sync_binding_docs_to_arc checks git rev-parse returncodes, logs ERROR, and returns problem | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:1057` | merge --abort fails | FIXED (#4109): sync_binding_docs_to_arc checks merge --abort returncode, logs ERROR, and reports abort failure in problems | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:1074` | merge --abort fails | FIXED (#4109): sync_binding_docs_to_arc checks merge --abort returncode, logs ERROR, and reports abort failure in problems | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:1098` | sync worktree removal fails | FIXED (#4109): sync_binding_docs_to_arc checks git worktree remove returncode, logs ERROR, and appends a problem | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
 | `tools/speedrun_roll.py:1149` | no lld settlement record | logs and returns True (draw fresh); COMPLIANT: docstring 1142-1146 defines unknowable as stale and the caller redraws, which is safe | compliant | none |
-| `tools/speedrun_roll.py:1256` | profile cannot load for the START line | returns "unreadable(...)", continues | loud, logged, stops, alerts | raise |
-| `tools/speedrun_roll.py:1257` | fail-open tag | withdrawn convention present | loud, logged, stops, alerts | remove tag and fail loudly |
-| `tools/speedrun_roll.py:1267` | persisted state unreadable | returns "" (no mismatch) | loud, logged, stops, alerts | raise |
-| `tools/speedrun_roll.py:1268` | fail-open tag | withdrawn convention present | loud, logged, stops, alerts | remove tag and fail loudly |
-| `tools/speedrun_roll.py:1324` | orchestrator state corrupt/unreadable | resume declined on stdout, fresh paid redraw | loud, stops, alerts | ERROR, alert, stop |
-| `tools/speedrun_roll.py:1330` | target repo path cannot resolve | resume declined, fresh redraw | loud, stops, alerts | ERROR, alert, stop |
-| `tools/speedrun_roll.py:1436` | git for-each-ref fails | return code ignored; inventory reports nothing preserved | loud, logged | check returncode |
-| `tools/speedrun_roll.py:1540` | visual-gate sentinel unreadable | `continue` | loud, logged | ERROR when it persists beyond a write window |
-| `tools/speedrun_roll.py:1552` | visual-gate scan fails | `continue`; URL never announced | loud, logged, alerts | ERROR and alert |
-| `tools/speedrun_roll.py:1593` | no usable base | stdout, return 91 | loud, alerts | ERROR to stderr and alert_operator |
-| `tools/speedrun_roll.py:1792` | USERNAME unset | empty user written into the task XML | loud, logged, stops | raise |
-| `tools/speedrun_roll.py:1868` | --detach on a non-Windows platform | ERROR to stdout, return 91 | loud, alerts | stderr and alert_operator |
-| `tools/speedrun_roll.py:1899` | schtasks /Create fails | stdout, return 91 | loud, alerts | ERROR to stderr and alert_operator |
-| `tools/speedrun_roll.py:1905` | schtasks /Run fails | stdout, return 91 | loud, alerts | ERROR to stderr and alert_operator |
-| `tools/speedrun_roll.py:1951` | tasklist fails | return code ignored; reads as not live, kill refused, exit 0 | loud, logged, stops, alerts | check returncode and raise |
-| `tools/speedrun_roll.py:1994` | taskkill fails | stdout, exit 0 | loud, stops, alerts | ERROR, alert, exit non-zero |
-| `tools/speedrun_roll.py:2005` | stop or end-task failed | exit 0 regardless | stops, alerts | exit non-zero on failure |
-| `tools/speedrun_roll.py:2019` | events-log listing fails | returns []; KILLED stamp silently skipped | loud, logged | raise |
-| `tools/speedrun_roll.py:2041` | stamping a run log fails | `continue` | loud, logged, alerts | ERROR and alert |
-| `tools/speedrun_roll.py:2062` | tree_kill fails | stdout, exit 0 | loud, stops, alerts | ERROR, alert, exit non-zero |
-| `tools/speedrun_roll.py:2104` | kill or dispose failures | exit 0 always | stops, alerts | exit non-zero on failure |
-| `tools/speedrun_roll.py:2128` | worktree/branch disposal fails | stdout line, exit 0 | loud, stops, alerts | ERROR, alert, exit non-zero |
-| `tools/speedrun_roll.py:2129` | fail-open tag | withdrawn convention present | loud, logged, stops, alerts | remove tag and fail loudly |
+| `tools/speedrun_roll.py:1256` | profile cannot load for the START line | FIXED (#4109): _profile_label logs ERROR and raises instead of returning unreadable string | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:1257` | fail-open tag | FIXED (#4109): removed withdrawn fail-open tag and handler | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:1267` | persisted state unreadable | FIXED (#4109): persisted_profile_name returns "" only when absent; raises on unreadable or malformed state | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:1268` | fail-open tag | FIXED (#4109): removed withdrawn fail-open tag and handler | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:1324` | orchestrator state corrupt/unreadable | FIXED (#4109): resume_plan logs ERROR, alerts operator, and raises on unreadable/corrupt state | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:1330` | target repo path cannot resolve | FIXED (#4109): resume_plan logs ERROR, alerts operator, and raises when target_repo path cannot resolve | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:1436` | git for-each-ref fails | FIXED (#4109): _preserved_inventory checks git for-each-ref returncode, logs ERROR, and raises RuntimeError | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:1540` | visual-gate sentinel unreadable | FIXED (#4109): _watch_visual_gate_urls tracks repeated unreadable sentinel polls and logs ERROR after write window | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:1552` | visual-gate scan fails | FIXED (#4109): _watch_visual_gate_urls logs ERROR and alerts operator on scan failure | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:1593` | no usable base | FIXED (#4109): roll_issue logs ERROR to stderr and alerts operator before returning 91 | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:1792` | USERNAME unset | FIXED (#4109): current_user raises RuntimeError when USERNAME/USER is unset instead of returning empty or SYSTEM | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:1868` | --detach on a non-Windows platform | FIXED (#4109): launch_detached logs ERROR to stderr and alerts operator before returning 91 | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:1899` | schtasks /Create fails | FIXED (#4109): launch_detached logs ERROR to stderr and alerts operator before returning 91 | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:1905` | schtasks /Run fails | FIXED (#4109): launch_detached logs ERROR to stderr and alerts operator before returning 91 | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:1951` | tasklist fails | FIXED (#4109): is_live_python checks tasklist returncode, logs ERROR, and raises RuntimeError with stderr | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:1994` | taskkill fails | FIXED (#4109): stop_detached logs ERROR, alerts operator, and returns non-zero on taskkill failure | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:2005` | stop or end-task failed | FIXED (#4109): stop_detached returns exit code 1 whenever taskkill or schtasks /End fails | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:2019` | events-log listing fails | FIXED (#4109): _active_run_event_logs logs ERROR and raises OSError instead of returning [] | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:2041` | stamping a run log fails | FIXED (#4109): kill_roll logs ERROR, alerts operator, and records stamp failure for non-zero exit | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:2062` | tree_kill fails | FIXED (#4109): kill_roll logs ERROR, alerts operator, and records tree_kill failure for non-zero exit | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:2104` | kill or dispose failures | FIXED (#4109): kill_roll returns exit code 1 whenever any kill, end-task, stamp, or disposal step fails | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:2128` | worktree/branch disposal fails | FIXED (#4109): _dispose_after_kill logs ERROR, alerts operator, and returns failure flag so kill_roll exits non-zero | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:2129` | fail-open tag | FIXED (#4109): removed withdrawn fail-open tag in _dispose_after_kill | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
 | `tools/speedrun_roll.py:2173` | schtasks /Query fails | returns ""; COMPLIANT: docstring 2169-2170 keeps unknown distinct from done, caller 2748-2757 bounds it and returns 1 | compliant | none |
-| `tools/speedrun_roll.py:2221` | schtasks /End fails | reported as "was not running" | loud, logged, stops | report the real failure with stderr |
-| `tools/speedrun_roll.py:2311` | log stat fails | `continue` | loud, logged | raise |
-| `tools/speedrun_roll.py:2312` | fail-open tag | withdrawn convention present | loud, logged, stops, alerts | remove tag and fail loudly |
-| `tools/speedrun_roll.py:2328` | run log unreadable | `pass` | loud, logged | raise |
-| `tools/speedrun_roll.py:2329` | fail-open tag | withdrawn convention present | loud, logged, stops, alerts | remove tag and fail loudly |
-| `tools/speedrun_roll.py:2403` | atlas import fails | `pass`, empty map | loud, logged | ERROR line |
-| `tools/speedrun_roll.py:2482` | key poll fails | `pass` | loud, logged | ERROR line |
-| `tools/speedrun_roll.py:2503` | atlas import fails | returns {} | loud, logged | ERROR line |
-| `tools/speedrun_roll.py:2667` | orientation file missing | stdout note, continues | loud | ERROR line |
-| `tools/speedrun_roll.py:2757` | scheduler unqueryable 30 times | stdout, exit 1 | loud, alerts | ERROR to stderr and alert_operator |
-| `tools/speedrun_roll.py:2775` | Last Result unreadable (None) | coerced to 0, roll reported SUCCEEDED | loud, logged, stops, alerts | treat None as failure |
-| `tools/speedrun_roll.py:2879` | signal handler cannot be installed | `continue` silently | loud, logged | ERROR line |
-| `tools/speedrun_roll.py:2902` | fetch fails | ignored; staleness compared against stale origin/main, tree passes | loud, logged, stops, alerts | check returncode and refuse |
-| `tools/speedrun_roll.py:2916` | git status fails | return code ignored; reads as no modifications | loud, logged, stops, alerts | check returncode and refuse |
-| `tools/speedrun_roll.py:3004` | git status fails during RESTORE | return code ignored; tracked dirt unreported | loud, logged, stops | check returncode and add a failure |
-| `tools/speedrun_roll.py:3093` | run blocked with no question numbers | stdout note, gate not written | loud, alerts | ERROR to stderr and alert_operator |
-| `tools/speedrun_roll.py:3123` | log listing fails | returns "" run tag | loud, logged | raise |
-| `tools/speedrun_roll.py:3146` | arc unresolved, including ls-remote failure | completed-redraw gate skipped | loud, logged, stops | distinguish no arc from failure and refuse on failure |
-| `tools/speedrun_roll.py:3189` | no console to confirm | BLOCKED on stdout, 91 | loud, alerts | stderr and alert_operator |
-| `tools/speedrun_roll.py:3237` | prereqs file corrupt/unreadable | blocking=[]; falls back to live query with stdout note | loud, logged, alerts | ERROR naming the file and alert |
-| `tools/speedrun_roll.py:3256` | gh unreachable for prereq check | BLOCKED on stdout, 91 | loud, alerts | stderr and alert_operator |
-| `tools/speedrun_roll.py:3291` | gh issue view fails | BLOCKED on stdout, 91 | loud, alerts | stderr and alert_operator |
-| `tools/speedrun_roll.py:3340` | verdict rendering fails | stdout line; prereqs gate may not be written | loud, stops, alerts | ERROR, alert, exit non-zero |
-| `tools/speedrun_roll.py:3376` | unverified-requirements ledger unreadable | returns []; success prints without the UNVERIFIED banner | loud, logged, stops, alerts | raise or print an ERROR banner |
-| `tools/speedrun_roll.py:3398` | archive cannot resolve run | ARCHIVE SKIPPED on stdout, exit unchanged (0) | loud, stops, alerts | ERROR, alert, exit non-zero |
-| `tools/speedrun_roll.py:3427` | archive manifest mismatch | stdout line only, exit 0 | loud, stops, alerts | ERROR, alert, exit non-zero |
-| `tools/speedrun_roll.py:3446` | archive fails | ARCHIVE FAILED on stdout, exit 0 | loud, stops, alerts | ERROR, alert, exit non-zero |
-| `tools/speedrun_roll.py:3726` | repo is not a git root | stdout, 91 | loud, alerts | stderr and alert_operator |
-| `tools/speedrun_roll.py:3739` | model profile refused | stdout, 91 | loud, alerts | stderr and alert_operator |
-| `tools/speedrun_roll.py:3849` | must-resolve gate cannot run | WARNING, launch proceeds | loud, stops, alerts | refuse when the gate cannot run |
-| `tools/speedrun_roll.py:3896` | contract-fidelity check refuses or fails | second (refusal) value discarded; roll proceeds | loud, stops, alerts | honour the refusal flag and return 91 |
-| `tools/speedrun_roll.py:3962` | worktree sweep leaves problems | stdout line, roll continues | loud, stops, alerts | ERROR and stop |
-| `tools/speedrun_roll.py:3970` | sweep raises | stdout "continuing" | loud, stops, alerts | ERROR, alert, stop |
-| `tools/speedrun_roll.py:3997` | janitor leaves problems | stdout line, continues | loud, stops, alerts | ERROR and stop |
-| `tools/speedrun_roll.py:4007` | janitor raises | stdout "continuing" | loud, stops, alerts | ERROR, alert, stop |
-| `tools/speedrun_roll.py:4019` | binding-doc sync raises | becomes a problem; BLOCKED stdout, 91 | loud, alerts | stderr and alert_operator |
-| `tools/speedrun_roll.py:4060` | resume planning raises | stdout log, continues with a fresh paid redraw | loud, stops, alerts | ERROR, alert, stop |
-| `tools/speedrun_roll.py:4151` | an issue's child roll fails | STOPPED on stdout, exits with child code | loud, alerts | stderr ERROR and alert_operator |
-| `tools/speedrun_roll.py:4180` | RESTORE fails | RESTORE INCOMPLETE on stdout, exit code unchanged (can be 0) | loud, stops, alerts | ERROR, alert, force non-zero exit |
-| `tools/speedrun_roll.py:4202` | any unhandled exception | traceback, no alert; no alert_operator call anywhere in the file | alerts | wrap main with an alert_operator handler |
+| `tools/speedrun_roll.py:2221` | schtasks /End fails | FIXED (#4109): _end_task_for distinguishes not-running/not-found from real schtasks /End errors and reports failure with stderr | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:2311` | log stat fails | FIXED (#4109): run_still_writing logs ERROR and raises OSError instead of silently continuing | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:2312` | fail-open tag | FIXED (#4109): removed withdrawn fail-open tag in run_still_writing | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:2328` | run log unreadable | FIXED (#4109): run_still_writing logs ERROR and raises OSError on unreadable log | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:2329` | fail-open tag | FIXED (#4109): removed withdrawn fail-open tag in run_still_writing | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:2403` | atlas import fails | FIXED (#4109): _teach_map logs ERROR and alerts operator on import failure | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:2482` | key poll fails | FIXED (#4109): _poll_view_keys logs ERROR and alerts operator on poll error | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:2503` | atlas import fails | FIXED (#4109): _quiz_bank logs ERROR and alerts operator on import failure | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:2667` | orientation file missing | FIXED (#4109): follow_roll logs ERROR to stderr when orientation file is missing | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:2757` | scheduler unqueryable 30 times | FIXED (#4109): follow_roll logs ERROR to stderr and alerts operator before returning 1 | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:2775` | Last Result unreadable (None) | FIXED (#4109): follow_roll treats None Last Result as failure, logs ERROR, alerts operator, and returns 1 | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:2879` | signal handler cannot be installed | FIXED (#4109): install_signal_handlers logs ERROR to stderr naming the signal and cause | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:2902` | fetch fails | FIXED (#4109): check_assemblyzero_tree checks git fetch returncode, logs ERROR, and returns refusal problem | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:2916` | git status fails | FIXED (#4109): check_assemblyzero_tree checks git status returncode, logs ERROR, and returns refusal problem | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:3004` | git status fails during RESTORE | FIXED (#4109): restore_repo checks git status returncode, logs ERROR, and records failure | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:3093` | run blocked with no question numbers | FIXED (#4109): write_prereqs logs ERROR to stderr and alerts operator before returning False | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:3123` | log listing fails | FIXED (#4109): _latest_run_tag logs ERROR and raises OSError instead of returning "" | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:3146` | arc unresolved, including ls-remote failure | FIXED (#4109): check_already_completed distinguishes empty arc from resolve failure, logging ERROR, alerting, and refusing with 91 | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:3189` | no console to confirm | FIXED (#4109): check_already_completed logs ERROR to stderr and alerts operator before returning 91 | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:3237` | prereqs file corrupt/unreadable | FIXED (#4109): check_prereqs logs ERROR naming the corrupt file and alerts operator before consulting live query | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:3256` | gh unreachable for prereq check | FIXED (#4109): check_prereqs logs ERROR to stderr and alerts operator before returning 91 | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:3291` | gh issue view fails | FIXED (#4109): check_prereqs logs ERROR to stderr and alerts operator before returning 91 | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:3340` | verdict rendering fails | FIXED (#4109): print_verdict logs ERROR, alerts operator, and returns False so main exits non-zero | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:3376` | unverified-requirements ledger unreadable | FIXED (#4264): unverified_issues raises on unreadable ledger, verified in #4109 | compliant | done (#4264, #4109) |
+| `tools/speedrun_roll.py:3398` | archive cannot resolve run | FIXED (#4109): _archive_successful_run logs ERROR and alerts operator; main forces non-zero exit | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:3427` | archive manifest mismatch | FIXED (#4109): _archive_successful_run logs ERROR and alerts operator; main forces non-zero exit | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:3446` | archive fails | FIXED (#4109): _archive_successful_run logs ERROR and alerts operator; main forces non-zero exit | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:3726` | repo is not a git root | FIXED (#4109): main logs ERROR to stderr and alerts operator before returning 91 | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:3739` | model profile refused | FIXED (#4109): main logs ERROR to stderr and alerts operator before returning 91 | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:3849` | must-resolve gate cannot run | FIXED (#3585): main refuses launch with 91 when must-resolve gate cannot run, verified in #4109 | compliant | done (#3585, #4109) |
+| `tools/speedrun_roll.py:3896` | contract-fidelity check refuses or fails | FIXED (#4257): main honours refusal flag and returns 91, verified in #4109 | compliant | done (#4257, #4109) |
+| `tools/speedrun_roll.py:3962` | worktree sweep leaves problems | FIXED (#4109): main logs ERROR, alerts operator, and returns 91 | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:3970` | sweep raises | FIXED (#4109): main logs ERROR, alerts operator, and returns 91 | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:3997` | janitor leaves problems | FIXED (#4109): main logs ERROR, alerts operator, and returns 91 | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:4007` | janitor raises | FIXED (#4109): main logs ERROR, alerts operator, and returns 91 | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:4019` | binding-doc sync raises | FIXED (#4109): main logs ERROR to stderr, alerts operator, and returns 91 | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:4060` | resume planning raises | FIXED (#4109): main logs ERROR, alerts operator, and stops with 91 instead of falling through to fresh redraw | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:4151` | an issue's child roll fails | FIXED (#4109): main logs ERROR to stderr and alerts operator before exiting with child code | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:4180` | RESTORE fails | FIXED (#4109): main logs ERROR, alerts operator, and forces non-zero exit when RESTORE is incomplete | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
+| `tools/speedrun_roll.py:4202` | any unhandled exception | FIXED (#4109): _cli_entry wraps main with stderr ERROR, alert_operator, and re-raise | compliant | done (#4109, tests/unit/test_speedrun_roll_loud_failure_4109.py) |
 | `tools/test_gate/auditor.py:38` | explicitly passed audit file does not exist | silently falls through to defaults | loud, logged, stops | FIXED (#4113, `test_helpers_loud_failure_4113.py`) |
 | `tools/test_gate/auditor.py:71` | audit block has a start marker but no end | WARNING on stderr, returns None (tests then counted unaudited) | loud | FIXED (#4113, `test_helpers_loud_failure_4113.py`) |
 | `tools/test_gate/auditor.py:118` | table row does not match the row format | row dropped silently | loud, logged, stops | FIXED (#4113, `test_helpers_loud_failure_4113.py`) |

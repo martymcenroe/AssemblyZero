@@ -11,6 +11,7 @@ instead of redrawing everything it had already paid for.
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 from pathlib import Path
 from unittest.mock import patch
@@ -23,13 +24,46 @@ TOOLS = Path(__file__).resolve().parents[2] / "tools"
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
-import speedrun_roll as sr  # noqa: E402
+import speedrun_roll as sr
 
 
 @pytest.fixture
 def repo(tmp_path):
+    origin = tmp_path / "origin.git"
+    origin.mkdir()
+    subprocess.run(
+        ["git", "-C", str(origin), "init", "--bare", "-q", "-b", "main"],
+        check=True, capture_output=True, text=True,
+    )
     r = tmp_path / "boostgauge"
-    (r / ".git").mkdir(parents=True)
+    r.mkdir()
+    for args in (
+        ["init", "-q", "-b", "main"],
+        ["config", "user.email", "t@example.com"],
+        ["config", "user.name", "T"],
+    ):
+        subprocess.run(
+            ["git", "-C", str(r), *args], check=True, capture_output=True, text=True,
+        )
+    (r / "README.md").write_text("base\n", encoding="utf-8")
+    subprocess.run(
+        ["git", "-C", str(r), "add", "README.md"], check=True, capture_output=True, text=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(r), "commit", "-qm", "base"], check=True, capture_output=True, text=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(r), "remote", "add", "origin", str(origin)],
+        check=True, capture_output=True, text=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(r), "push", "-qu", "origin", "main"],
+        check=True, capture_output=True, text=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(r), "remote", "set-head", "origin", "main"],
+        check=True, capture_output=True, text=True,
+    )
     (r / "data" / "speedrun").mkdir(parents=True)
     return r
 

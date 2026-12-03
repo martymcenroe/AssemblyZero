@@ -38,6 +38,12 @@ def _main(repo, codes, attempts=1):
             patch.object(sr, "roll_issue", _roll), \
             patch.object(sr, "restore_repo", lambda *a: []), \
             patch.object(sr, "untracked_files", lambda *_a: []), \
+            patch.object(
+                sr, "sweep_pipeline_worktrees",
+                lambda *_a, **_k: type("S", (), {"entries": [], "problems": []})(),
+            ), \
+            patch.object(sr, "classify_dirt", lambda *_a, **_k: ([], [])), \
+            patch.object(sr, "resolve_attempt_branch", lambda _r: ""), \
             patch.object(sr.attempt, "current_branch", lambda _r: "main"), \
             patch.object(sr.time, "sleep", lambda s: None):
         code = sr.main(
@@ -89,6 +95,12 @@ class TestTheBudgetIsRetired:
                              lambda *a: calls.append(1) or 1), \
                 patch.object(sr, "restore_repo", lambda *a: []), \
                 patch.object(sr, "untracked_files", lambda *_a: []), \
+                patch.object(
+                    sr, "sweep_pipeline_worktrees",
+                    lambda *_a, **_k: type("S", (), {"entries": [], "problems": []})(),
+                ), \
+                patch.object(sr, "classify_dirt", lambda *_a, **_k: ([], [])), \
+                patch.object(sr, "resolve_attempt_branch", lambda _r: ""), \
                 patch.object(sr.attempt, "current_branch", lambda _r: "main"), \
                 patch.object(sr.time, "sleep", lambda s: None):
             code = sr.main(["--repo", str(repo), "--issue", "2"])

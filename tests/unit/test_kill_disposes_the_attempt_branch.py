@@ -142,11 +142,13 @@ class TestNothingIsDisposedUnlessATreeWasKilled:
         assert "no issue named" in capsys.readouterr().out
 
 
-class TestACleanupFailureDoesNotFailTheStop:
-    def test_a_repo_git_cannot_read_still_reports_a_successful_stop(self, tmp_path, capsys):
-        """The sibling kill tests use a bare `.git` directory and patch
-        `sr._run`; disposal runs real git through `speedrun_reset`, which
-        must report rather than raise on such a tree."""
+class TestCleanupFailureAlertsAndExitsNonZero:
+    def test_a_repo_git_cannot_read_alerts_and_exits_nonzero(
+        self, tmp_path, capsys, operator_alerts
+    ):
+        """Standard 0034 (#4109): when post-kill disposal fails on an unreadable
+        repo, kill_roll logs ERROR to stderr, alerts the operator, and exits
+        non-zero instead of silently reporting exit 0."""
         fake = tmp_path / "boostgauge"
         (fake / ".git").mkdir(parents=True)
         log_dir = fake / "data" / "speedrun" / "runs"
@@ -154,6 +156,8 @@ class TestACleanupFailureDoesNotFailTheStop:
 
         code = _kill(fake, log_dir)
 
-        assert code == 0
-        out = capsys.readouterr().out
-        assert "This was an ordered stop" in out
+        assert code == 1
+        captured = capsys.readouterr()
+        assert "This was an ordered stop" in captured.out
+        assert "ERROR:" in captured.err
+        assert operator_alerts
