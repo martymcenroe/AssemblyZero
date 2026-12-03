@@ -24,9 +24,9 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 
-import speedrun_reset as reset  # noqa: E402
+import speedrun_reset as reset
 
-from assemblyzero.workflows.orchestrator.stages import (  # noqa: E402
+from assemblyzero.workflows.orchestrator.stages import (
     _classify_leftover_branch,
 )
 
@@ -34,13 +34,16 @@ from assemblyzero.workflows.orchestrator.stages import (  # noqa: E402
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(
         ["git", "-C", str(repo), *args],
-        capture_output=True, text=True,
+        capture_output=True, text=True, check=False,
     )
 
 
 @pytest.fixture()
 def repo(tmp_path: Path) -> Path:
     """A git repo with one commit on `main`, origin/HEAD resolvable."""
+    upstream = tmp_path / "origin.git"
+    upstream.mkdir()
+    _git(upstream, "init", "--bare", "-b", "main")
     root = tmp_path / "repo"
     root.mkdir()
     _git(root, "init", "-b", "main")
@@ -49,6 +52,9 @@ def repo(tmp_path: Path) -> Path:
     (root / "seed.txt").write_text("seed\n", encoding="utf-8")
     _git(root, "add", "seed.txt")
     _git(root, "commit", "-m", "seed")
+    _git(root, "remote", "add", "origin", str(upstream))
+    _git(root, "push", "-u", "origin", "main")
+    _git(root, "remote", "set-head", "origin", "main")
     return root
 
 
@@ -126,7 +132,7 @@ def test_branch_with_upstream_and_unique_work_is_preserved(
     origin = tmp_path / "origin.git"
     subprocess.run(
         ["git", "init", "--bare", "-b", "main", str(origin)],
-        capture_output=True, text=True,
+        capture_output=True, text=True, check=False,
     )
     root = tmp_path / "clone"
     root.mkdir()

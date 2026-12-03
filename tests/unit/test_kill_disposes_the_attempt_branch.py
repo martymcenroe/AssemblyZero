@@ -28,7 +28,7 @@ TOOLS = Path(__file__).resolve().parents[2] / "tools"
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
-import speedrun_roll as sr  # noqa: E402
+import speedrun_roll as sr
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -39,7 +39,10 @@ def _git(repo: Path, *args: str) -> str:
 
 @pytest.fixture
 def repo(tmp_path):
-    """main with one commit; issue-1 with one checkpoint; a worktree on issue-1."""
+    """main with one commit + origin/HEAD; issue-1 with one checkpoint; a worktree on issue-1."""
+    origin = tmp_path / "origin.git"
+    origin.mkdir()
+    _git(origin, "init", "--bare", "-b", "main")
     r = tmp_path / "campaign"
     r.mkdir()
     _git(r, "init", "-b", "main")
@@ -48,6 +51,9 @@ def repo(tmp_path):
     (r / "base.txt").write_text("base\n", encoding="utf-8")
     _git(r, "add", "base.txt")
     _git(r, "commit", "-m", "base")
+    _git(r, "remote", "add", "origin", str(origin))
+    _git(r, "push", "-u", "origin", "main")
+    _git(r, "remote", "set-head", "origin", "main")
     (r / "data" / "speedrun" / "runs").mkdir(parents=True)
     _git(r, "worktree", "add", str(r / "data" / "worktrees" / "1"), "-b", "issue-1", "main")
     wt = r / "data" / "worktrees" / "1"
