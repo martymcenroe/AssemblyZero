@@ -9,12 +9,14 @@ from __future__ import annotations
 import json
 import logging
 import os
+import sys
 import tempfile
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from github import Github
 
+from assemblyzero.core.alert import alert_operator
 from assemblyzero.workflows.death.constants import (
     AGE_METER_STATE_PATH,
     DEFAULT_THRESHOLD,
@@ -88,7 +90,7 @@ def fetch_closed_issues_since(
 
         kwargs: dict[str, Any] = {"state": "closed", "sort": "updated", "direction": "desc"}
         if since:
-            kwargs["since"] = datetime.fromisoformat(since.replace("Z", "+00:00"))
+            kwargs["since"] = datetime.fromisoformat(since)
 
         issues = []
         for issue in gh_repo.get_issues(**kwargs):
@@ -118,7 +120,7 @@ def compute_age_meter(
     If current_state is provided, adds to existing score.
     If None, computes from scratch.
     """
-    now = datetime.now(timezone.utc).isoformat()
+    now = datetime.now(UTC).isoformat()
 
     if current_state is None:
         state: AgeMeterState = {
@@ -157,15 +159,28 @@ def compute_age_meter(
 def load_age_meter_state(
     state_path: str = AGE_METER_STATE_PATH,
 ) -> AgeMeterState | None:
-    """Load persistent age meter state from disk. Returns None if no state exists."""
+    """Load persistent age meter state from disk.
+
+    Returns None only when the state file does not exist. Raises and alerts
+    on unreadable or corrupt state files so callers never silently reset
+    the meter to 0.
+    """
     if not os.path.exists(state_path):
         return None
     try:
-        with open(state_path, "r", encoding="utf-8") as f:
+        with open(state_path, encoding="utf-8") as f:
             return json.load(f)
     except (json.JSONDecodeError, OSError) as exc:
-        logger.error("Failed to load age meter state from %s: %s", state_path, exc)
-        return None
+        msg = f"Failed to load age meter state from {state_path}: {type(exc).__name__}: {exc}"
+        logger.exception("Failed to load age meter state from %s", state_path)
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert_operator(
+            what=f"load age meter state from {state_path}",
+            where="assemblyzero.workflows.death.age_meter:load_age_meter_state",
+            cause=msg,
+            consequence="refused to reset corrupt/unreadable age meter to 0",
+        )
+        raise
 
 
 def save_age_meter_state(

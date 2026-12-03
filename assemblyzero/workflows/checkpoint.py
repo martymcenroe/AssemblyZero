@@ -6,18 +6,25 @@ supporting per-repo isolation for safe concurrent workflow execution.
 
 from __future__ import annotations
 
-from assemblyzero.utils.shell import run_command
+import logging
 import os
 import sys
 from pathlib import Path
+
+from assemblyzero.core.alert import alert_operator
+from assemblyzero.utils.shell import run_command
+
+logger = logging.getLogger(__name__)
 
 
 def get_repo_root() -> Path | None:
     """Get the root directory of the current git repository.
 
     Returns:
-        Path to the git repository root, or None if not in a git repo
-        or if git is not installed.
+        Path to the git repository root, or None if not in a git repo.
+
+    Raises:
+        FileNotFoundError: If the ``git`` executable is not installed.
     """
     try:
         result = run_command(
@@ -29,9 +36,14 @@ def get_repo_root() -> Path | None:
         if result.returncode == 0:
             return Path(result.stdout.strip())
         return None
-    except FileNotFoundError:
-        # git is not installed
-        return None
+    except FileNotFoundError as exc:
+        logger.exception("git executable not found while resolving repository root")
+        print(
+            f"ERROR: git executable not found while resolving repository root: "
+            f"{type(exc).__name__}: {exc}",
+            file=sys.stderr,
+        )
+        raise
 
 
 def get_checkpoint_db_path() -> Path:
@@ -66,12 +78,23 @@ def get_checkpoint_db_path() -> Path:
         return assemblyzero_dir / "issue_workflow.db"
 
     # Priority 3: Fail closed
+    msg = (
+        "Not in a git repository and ASSEMBLYZERO_WORKFLOW_DB environment "
+        "variable is not set."
+    )
+    logger.error("%s", msg)
     print(
-        "ERROR: Not in a git repository and ASSEMBLYZERO_WORKFLOW_DB environment "
-        "variable is not set.\n"
+        f"ERROR: {msg}\n"
         "Please either:\n"
         "  1. Run from within a git repository, or\n"
         "  2. Set ASSEMBLYZERO_WORKFLOW_DB to a custom database path",
         file=sys.stderr,
     )
+    alert_operator(
+        what="resolve checkpoint database path",
+        where="assemblyzero.workflows.checkpoint:get_checkpoint_db_path",
+        cause=msg,
+        consequence="workflow aborted with exit code 1",
+    )
     sys.exit(1)
+

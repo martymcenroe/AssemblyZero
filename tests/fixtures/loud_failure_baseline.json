@@ -1,5 +1,5 @@
 {
-  "count": 40,
+  "count": 32,
   "entries": {
     "assemblyzero/speedrun/box_health.py::snapshot_resources::swallowed_handler::1": {
       "detail": "except Exception neither raises nor calls alert_operator",
@@ -18,54 +18,6 @@
       "issue": 3581,
       "kind": "swallowed_handler",
       "line": 151
-    },
-    "assemblyzero/workflows/death/hourglass.py::_node_archive::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 147
-    },
-    "assemblyzero/workflows/death/hourglass.py::_node_chronicle::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 165
-    },
-    "assemblyzero/workflows/death/hourglass.py::_node_harvest::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 119
-    },
-    "assemblyzero/workflows/death/hourglass.py::_node_rest::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 186
-    },
-    "assemblyzero/workflows/death/hourglass.py::_node_rest::swallowed_handler::2": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 212
-    },
-    "assemblyzero/workflows/death/hourglass.py::_node_walk_field::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 77
-    },
-    "assemblyzero/workflows/death/hourglass.py::should_death_arrive::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 266
-    },
-    "assemblyzero/workflows/death/hourglass.py::should_death_arrive::swallowed_handler::2": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 302
     },
     "assemblyzero/workflows/janitor/fixers.py::create_fix_pr::swallowed_handler::1": {
       "detail": "except Exception neither raises nor calls alert_operator",

@@ -5,7 +5,7 @@ Issue #535: TypedDict definitions for age meter, drift, and reconciliation.
 
 from __future__ import annotations
 
-from typing import Literal, TypedDict
+from typing import Literal, NotRequired, TypedDict
 
 
 class IssueWeight(TypedDict):
@@ -110,6 +110,8 @@ class HourglassState(TypedDict):
         "chronicle",
         "rest",
         "complete",
+        "halt",
     ]
     errors: list[str]
+    halt_reason: NotRequired[str | None]
     confirmed: bool
