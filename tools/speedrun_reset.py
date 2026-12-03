@@ -51,6 +51,7 @@ import shutil
 import stat
 import subprocess
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 
 # Branch namespace for preserved work. Matches speedrun_new_attempt and the
@@ -61,6 +62,10 @@ GRAVEYARD_PREFIX = "graveyard/"
 # The AssemblyZero checkout this tool sits in. The orchestrator runs with it as
 # its working directory (`speedrun_roll.py` Popen cwd), so it holds the locks (#4217).
 AZ_ROOT = Path(__file__).resolve().parents[1]
+if str(AZ_ROOT) not in sys.path:
+    sys.path.insert(0, str(AZ_ROOT))
+
+from assemblyzero.core import alert
 
 
 def _rmtree_clearing_readonly(path: Path) -> None:
@@ -106,9 +111,7 @@ def _gh_repo(repo_root: Path) -> str:
         path = url[len("git@github.com:"):]
     else:
         raise RuntimeError(f"Unrecognized remote URL: {url}")
-    if path.endswith(".git"):
-        path = path[:-4]
-    return path
+    return path.removesuffix(".git")
 
 
 def is_pipeline_branch(branch: str, issue: int) -> bool:
@@ -138,12 +141,31 @@ def close_open_prs(repo: str, issue: int) -> int:
         "--json", "number,title,headRefName",
     ])
     if result.returncode != 0:
-        print(f"  WARNING: gh pr list failed: {result.stderr.strip()}")
-        return 0
+        msg = f"gh pr list failed for {repo} #{issue} (rc={result.returncode}): {result.stderr.strip()}"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"list open PRs for #{issue} in {repo}",
+            where="tools/speedrun_reset.py close_open_prs",
+            cause=msg,
+            consequence="aborting reset step rather than skipping open PR cleanup",
+            repo=repo,
+            issue=issue,
+        )
+        raise RuntimeError(msg)
     try:
         prs = json.loads(result.stdout or "[]")
-    except json.JSONDecodeError:
-        return 0
+    except json.JSONDecodeError as exc:
+        msg = f"gh pr list returned invalid JSON for {repo} #{issue}: {exc}"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"parse open PR list for #{issue} in {repo}",
+            where="tools/speedrun_reset.py close_open_prs",
+            cause=msg,
+            consequence="aborting reset step rather than silently skipping PR cleanup",
+            repo=repo,
+            issue=issue,
+        )
+        raise RuntimeError(msg) from exc
     closed = 0
     for pr in prs:
         n = pr["number"]
@@ -160,7 +182,17 @@ def close_open_prs(repo: str, issue: int) -> int:
             print(f"  Closed PR #{n}: {pr['title']}")
             closed += 1
         else:
-            print(f"  WARNING: could not close PR #{n}: {r.stderr.strip()}")
+            msg = f"could not close PR #{n} in {repo} (rc={r.returncode}): {r.stderr.strip()}"
+            print(f"ERROR: {msg}", file=sys.stderr)
+            alert.alert_operator(
+                what=f"close pipeline PR #{n} for #{issue} in {repo}",
+                where="tools/speedrun_reset.py close_open_prs",
+                cause=msg,
+                consequence="aborting reset rather than leaving PR open",
+                repo=repo,
+                issue=issue,
+            )
+            raise RuntimeError(msg)
     return closed
 
 
@@ -169,10 +201,23 @@ def worktree_is_dirty(worktree_path: Path) -> bool:
     True if the worktree holds uncommitted work (tracked or untracked).
 
     Returns True when the state cannot be read, so an unreadable worktree
-    is treated as "might hold work" rather than "safe to delete".
+    is treated as "might hold work" rather than "safe to delete", while
+    logging the git failure loudly to stderr and alerting the operator.
     """
     result = _run(["git", "status", "--porcelain"], cwd=worktree_path)
     if result.returncode != 0:
+        msg = (
+            f"git status failed in worktree {worktree_path} "
+            f"(rc={result.returncode}): {result.stderr.strip()}"
+        )
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"check uncommitted changes in worktree {worktree_path}",
+            where="tools/speedrun_reset.py worktree_is_dirty",
+            cause=msg,
+            consequence="treating unreadable worktree as dirty so it is left in place",
+            repo=str(worktree_path),
+        )
         return True
     return bool(result.stdout.strip())
 
@@ -350,8 +395,17 @@ def _remove_worktree_at(repo_root: Path, worktree_path: Path, issue: int) -> boo
         _forget_worktree(repo_root, worktree_path)
         return True
     except OSError as e:
-        print(f"  WARNING: could not remove worktree {worktree_path}: {e}")
-        return False
+        msg = f"could not move unregistered worktree {worktree_path} aside: {e}"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"move unregistered worktree {worktree_path} aside",
+            where="tools/speedrun_reset.py _remove_worktree_at",
+            cause=msg,
+            consequence="raising RuntimeError rather than silently skipping worktree cleanup",
+            repo=str(repo_root),
+            issue=issue,
+        )
+        raise RuntimeError(msg) from e
 
 
 def _forget_worktree(repo_root: Path, worktree_path: Path) -> None:
@@ -367,14 +421,41 @@ def _forget_worktree(repo_root: Path, worktree_path: Path) -> None:
     on both Windows and WSL, each side sees the other side's live worktrees
     that way (#4232).
     """
-    _run(["git", "worktree", "remove", str(worktree_path)], cwd=repo_root)
+    result = _run(["git", "worktree", "remove", str(worktree_path)], cwd=repo_root)
+    if result.returncode != 0:
+        stderr = (result.stderr or "").strip()
+        if "is not a working tree" not in stderr.lower():
+            msg = (
+                f"git worktree remove failed clearing registration for {worktree_path} "
+                f"(rc={result.returncode}): {stderr}"
+            )
+            print(f"ERROR: {msg}", file=sys.stderr)
+            alert.alert_operator(
+                what=f"clear git worktree registration for {worktree_path}",
+                where="tools/speedrun_reset.py _forget_worktree",
+                cause=msg,
+                consequence="stale worktree registration may block future runs",
+                repo=str(repo_root),
+            )
 
 
 def current_branch(repo_root: Path) -> str:
-    """Name of the branch the repo is checked out on, or '' if undetermined."""
+    """Name of the branch the repo is checked out on; raises on git failure."""
     result = _run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=repo_root)
     if result.returncode != 0:
-        return ""
+        msg = (
+            f"git rev-parse --abbrev-ref HEAD failed in {repo_root} "
+            f"(rc={result.returncode}): {result.stderr.strip()}"
+        )
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"read current branch in {repo_root}",
+            where="tools/speedrun_reset.py current_branch",
+            cause=msg,
+            consequence="raising RuntimeError rather than disabling checked-out branch guard",
+            repo=str(repo_root),
+        )
+        raise RuntimeError(msg)
     return result.stdout.strip()
 
 
@@ -429,14 +510,33 @@ def dispose_pipeline_branches(
         cwd=repo_root,
     )
     if result.returncode != 0:
-        return [f"could not list branches for #{issue}"]
+        msg = (
+            f"git branch --list failed for #{issue} in {repo_root} "
+            f"(rc={result.returncode}): {result.stderr.strip()}"
+        )
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"list local pipeline branches for #{issue}",
+            where="tools/speedrun_reset.py dispose_pipeline_branches",
+            cause=msg,
+            consequence="raising RuntimeError rather than skipping branch disposal",
+            repo=str(repo_root),
+            issue=issue,
+        )
+        raise RuntimeError(msg)
+
+    candidates = [
+        line.strip()
+        for line in result.stdout.splitlines()
+        if line.strip() and not line.strip().startswith(GRAVEYARD_PREFIX)
+    ]
+    if not candidates:
+        return []
 
     base_ref = base or _default_base_ref(repo_root)
     active = current_branch(repo_root)
     failures: list[str] = []
-    for branch in (line.strip() for line in result.stdout.splitlines()):
-        if not branch or branch.startswith(GRAVEYARD_PREFIX):
-            continue
+    for branch in candidates:
         if branch == active:
             # Never dispose of the branch the checkout is standing on (#1762).
             print(f"  Skipped branch {branch} (currently checked out).")
@@ -483,18 +583,28 @@ def dispose_pipeline_branches(
 
 def _disposal_stamp() -> str:
     """UTC stamp for a graveyard branch name. Sorts, and never collides."""
-    from datetime import datetime, timezone
-
-    return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    return datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
 
 
 def _default_base_ref(repo_root: Path) -> str:
-    """`origin/HEAD` as a name, or 'HEAD' when it cannot be resolved."""
+    """Resolve `origin/HEAD`, or raise loudly when no base ref can be determined."""
     result = _run(
         ["git", "rev-parse", "--abbrev-ref", "origin/HEAD"], cwd=repo_root
     )
     if result.returncode != 0 or not result.stdout.strip():
-        return "HEAD"
+        msg = (
+            f"could not resolve origin/HEAD in {repo_root} "
+            f"(rc={result.returncode}): {result.stderr.strip()}"
+        )
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"resolve default base ref origin/HEAD in {repo_root}",
+            where="tools/speedrun_reset.py _default_base_ref",
+            cause=msg,
+            consequence="raising RuntimeError rather than silently measuring against HEAD",
+            repo=str(repo_root),
+        )
+        raise RuntimeError(msg)
     return result.stdout.strip()
 
 
@@ -531,8 +641,6 @@ def _refuse(repo_root: Path, issue: int, where: str, what: str, cause: str,
     `alert_operator` writes the ERROR to standard error, emails, and records
     the failure; the raise stops every step that depends on this one.
     """
-    from assemblyzero.core import alert
-
     alert.alert_operator(
         what=what, where=f"tools/speedrun_reset.py {where}", cause=cause,
         consequence=consequence, repo=str(repo_root), issue=issue,
@@ -656,12 +764,18 @@ def delete_remote_branches(
         tip, ref = line.split(None, 1)
         remote_tips[ref.strip().split("refs/heads/", 1)[1]] = tip
 
+    candidates = {
+        branch: tip
+        for branch, tip in remote_tips.items()
+        if not branch.startswith(GRAVEYARD_PREFIX) and is_pipeline_branch(branch, issue)
+    }
+    if not candidates:
+        return 0
+
     base_ref = base or _default_base_ref(repo_root)
     active = current_branch(repo_root)
     deleted = 0
-    for branch, tip in remote_tips.items():
-        if branch.startswith(GRAVEYARD_PREFIX) or not is_pipeline_branch(branch, issue):
-            continue
+    for branch, tip in candidates.items():
         if branch == active:
             continue
         _secure_remote_tip(repo_root, issue, branch, tip, base_ref)
@@ -722,14 +836,25 @@ def archive_lineage_dirs(repo_root: Path, issue: int) -> int:
                 # filesystems, where a plain rmtree dies on them. Copy, then
                 # remove with the attribute-clearing variant.
                 shutil.copytree(str(d), str(target), dirs_exist_ok=True)
-                # #3518 gate: the source goes only once its copy is there.
-                assert target.is_dir()
+                # #3518 gate: explicit check (not assert, which -O removes) before deletion.
+                if not target.is_dir():
+                    raise OSError(f"copytree did not produce target directory {target}")
                 _rmtree_clearing_readonly(d)
             print(f"  Archived lineage dir: {d.relative_to(repo_root)} -> "
                   f"{target.relative_to(repo_root)}")
             archived += 1
         except OSError as e:
-            print(f"  WARNING: could not archive {d}: {e}")
+            msg = f"could not archive lineage dir {d}: {e}"
+            print(f"ERROR: {msg}", file=sys.stderr)
+            alert.alert_operator(
+                what=f"archive lineage directory {d}",
+                where="tools/speedrun_reset.py archive_lineage_dirs",
+                cause=msg,
+                consequence="raising RuntimeError rather than skipping lineage archival",
+                repo=str(repo_root),
+                issue=issue,
+            )
+            raise RuntimeError(msg) from e
     return archived
 
 
@@ -777,7 +902,25 @@ def pin_checkpoint(repo_root: Path, issue: int) -> str | None:
             ["git", "log", "-1", "--format=%H", "--grep=^\\[CP:", ref],
             cwd=repo_root,
         )
-        sha = found.stdout.strip() if found.returncode == 0 else ""
+        if found.returncode != 0:
+            stderr_low = (found.stderr or "").lower()
+            if "unknown revision" in stderr_low or "ambiguous argument" in stderr_low:
+                continue
+            msg = (
+                f"git log failed inspecting ref {ref} for #{issue} "
+                f"(rc={found.returncode}): {found.stderr.strip()}"
+            )
+            print(f"ERROR: {msg}", file=sys.stderr)
+            alert.alert_operator(
+                what=f"inspect checkpoint commits on {ref} for #{issue}",
+                where="tools/speedrun_reset.py pin_checkpoint",
+                cause=msg,
+                consequence="aborting reset before branch deletion rather than treating as no checkpoint",
+                repo=str(repo_root),
+                issue=issue,
+            )
+            raise RuntimeError(msg)
+        sha = found.stdout.strip()
         if not sha:
             continue
         rescue = f"refs/rescue/issue-{issue}-{_disposal_stamp()}"
@@ -785,8 +928,20 @@ def pin_checkpoint(repo_root: Path, issue: int) -> str | None:
         if made.returncode == 0:
             print(f"  Pinned checkpoint {sha[:7]} at {rescue}")
             return rescue
-        print(f"  WARNING: could not pin checkpoint {sha[:7]}: {made.stderr.strip()}")
-        return None
+        msg = (
+            f"git update-ref failed pinning checkpoint {sha[:7]} at {rescue} "
+            f"(rc={made.returncode}): {made.stderr.strip()}"
+        )
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"pin checkpoint {sha[:7]} at {rescue} for #{issue}",
+            where="tools/speedrun_reset.py pin_checkpoint",
+            cause=msg,
+            consequence="aborting reset before deleting branches that reach this checkpoint",
+            repo=str(repo_root),
+            issue=issue,
+        )
+        raise RuntimeError(msg)
     return None
 
 
@@ -799,7 +954,23 @@ def _is_git_tracked(repo_root: Path, file_path: Path) -> bool:
     result = _run(
         ["git", "ls-files", "--error-unmatch", str(rel)], cwd=repo_root
     )
-    return result.returncode == 0
+    if result.returncode == 0:
+        return True
+    if result.returncode == 1:
+        return False
+    msg = (
+        f"git ls-files failed checking tracked status of {rel} in {repo_root} "
+        f"(rc={result.returncode}): {result.stderr.strip()}"
+    )
+    print(f"ERROR: {msg}", file=sys.stderr)
+    alert.alert_operator(
+        what=f"check git tracked status of {rel}",
+        where="tools/speedrun_reset.py _is_git_tracked",
+        cause=msg,
+        consequence="raising RuntimeError rather than misclassifying tracked file as untracked",
+        repo=str(repo_root),
+    )
+    raise RuntimeError(msg)
 
 
 def relocate_lld_artifacts(
@@ -864,14 +1035,33 @@ def relocate_lld_artifacts(
             )
             moved += 1
         except OSError as e:
-            print(f"  WARNING: could not relocate {artifact}: {e}")
+            msg = f"could not relocate artifact {artifact} -> {dest}: {e}"
+            print(f"ERROR: {msg}", file=sys.stderr)
+            alert.alert_operator(
+                what=f"relocate untracked artifact {artifact.name} for #{issue}",
+                where="tools/speedrun_reset.py relocate_lld_artifacts",
+                cause=msg,
+                consequence="raising RuntimeError rather than leaving stale artifact in place",
+                repo=str(repo_root),
+                issue=issue,
+            )
+            raise RuntimeError(msg) from e
 
     # An emptied drafts/ dir is itself pipeline debris; active/ keeps .gitkeep
     try:
         if drafts.exists() and not any(drafts.iterdir()):
             drafts.rmdir()
-    except OSError:
-        pass
+    except OSError as exc:
+        msg = f"could not remove emptied drafts directory {drafts}: {exc}"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"remove emptied drafts directory {drafts}",
+            where="tools/speedrun_reset.py relocate_lld_artifacts",
+            cause=msg,
+            consequence="empty drafts directory left behind",
+            repo=str(repo_root),
+            issue=issue,
+        )
     return moved
 
 
@@ -883,11 +1073,31 @@ def reopen_issue(repo: str, issue: int) -> bool:
         "--json", "state",
     ])
     if result.returncode != 0:
-        return False
+        msg = f"gh issue view #{issue} failed in {repo} (rc={result.returncode}): {result.stderr.strip()}"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"read state of issue #{issue} in {repo}",
+            where="tools/speedrun_reset.py reopen_issue",
+            cause=msg,
+            consequence="raising RuntimeError rather than leaving closed issue unnoticed",
+            repo=repo,
+            issue=issue,
+        )
+        raise RuntimeError(msg)
     try:
         info = json.loads(result.stdout)
-    except json.JSONDecodeError:
-        return False
+    except json.JSONDecodeError as exc:
+        msg = f"gh issue view #{issue} returned invalid JSON in {repo}: {exc}"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"parse state JSON for issue #{issue} in {repo}",
+            where="tools/speedrun_reset.py reopen_issue",
+            cause=msg,
+            consequence="raising RuntimeError",
+            repo=repo,
+            issue=issue,
+        )
+        raise RuntimeError(msg) from exc
     if info.get("state") == "OPEN":
         return False
     r = _run([
@@ -897,8 +1107,17 @@ def reopen_issue(repo: str, issue: int) -> bool:
     if r.returncode == 0:
         print(f"  Reopened issue #{issue}")
         return True
-    print(f"  WARNING: could not reopen issue #{issue}: {r.stderr.strip()}")
-    return False
+    msg = f"could not reopen issue #{issue} in {repo} (rc={r.returncode}): {r.stderr.strip()}"
+    print(f"ERROR: {msg}", file=sys.stderr)
+    alert.alert_operator(
+        what=f"reopen issue #{issue} in {repo}",
+        where="tools/speedrun_reset.py reopen_issue",
+        cause=msg,
+        consequence="raising RuntimeError rather than leaving issue closed",
+        repo=repo,
+        issue=issue,
+    )
+    raise RuntimeError(msg)
 
 
 class LiveOrchestratorError(RuntimeError):
@@ -1167,19 +1386,37 @@ def all_logged_issues(repo_root: Path) -> list[int]:
     """Read run-log.jsonl and return unique issue numbers."""
     log_path = repo_root / "data" / "speedrun" / "run-log.jsonl"
     if not log_path.exists():
-        return []
+        msg = f"run-log.jsonl does not exist at {log_path}"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"read speed-run issue log at {log_path}",
+            where="tools/speedrun_reset.py all_logged_issues",
+            cause=msg,
+            consequence="raising FileNotFoundError rather than claiming nothing to reset",
+            repo=str(repo_root),
+        )
+        raise FileNotFoundError(msg)
     issues: set[int] = set()
     with log_path.open("r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
+        for lineno, raw_line in enumerate(f, 1):
+            line = raw_line.strip()
             if not line:
                 continue
             try:
                 entry = json.loads(line)
                 if "issue" in entry:
                     issues.add(int(entry["issue"]))
-            except (json.JSONDecodeError, ValueError, TypeError):
-                continue
+            except (json.JSONDecodeError, ValueError, TypeError) as exc:
+                msg = f"corrupt run-log entry at {log_path}:{lineno}: {exc}"
+                print(f"ERROR: {msg}", file=sys.stderr)
+                alert.alert_operator(
+                    what=f"parse {log_path} line {lineno}",
+                    where="tools/speedrun_reset.py all_logged_issues",
+                    cause=msg,
+                    consequence="raising ValueError rather than silently skipping an issue",
+                    repo=str(repo_root),
+                )
+                raise ValueError(msg) from exc
     return sorted(issues)
 
 
@@ -1210,18 +1447,34 @@ def main() -> int:
 
     repo_root = args.repo.resolve()
     if not repo_root.exists():
-        print(f"ERROR: repo path does not exist: {repo_root}")
+        msg = f"repo path does not exist: {repo_root}"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"locate target repository {repo_root}",
+            where="tools/speedrun_reset.py main",
+            cause=msg,
+            consequence="reset aborted with exit code 1",
+        )
         return 1
 
     try:
         repo = _gh_repo(repo_root)
     except RuntimeError as e:
-        print(f"ERROR: {e}")
+        msg = str(e)
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"read GitHub remote URL in {repo_root}",
+            where="tools/speedrun_reset.py main",
+            cause=msg,
+            consequence="reset aborted with exit code 1",
+            repo=str(repo_root),
+        )
         return 1
 
     # #4215: the branch the attempt stands on is the base a pipeline branch is
-    # proven against; '' (detached, unreadable) falls back to origin/HEAD.
-    base = current_branch(repo_root) or None
+    # proven against; detached HEAD returns 'HEAD', which falls back to origin/HEAD.
+    branch_name = current_branch(repo_root)
+    base = None if branch_name in ("", "HEAD") else branch_name
 
     if args.issue:
         issues = [args.issue]
@@ -1253,8 +1506,20 @@ def main() -> int:
             print(f"Resetting {len(issues)} issue(s) from run-log: {issues}")
         for issue in issues:
             reset_one_issue(repo_root, repo, issue, base=base)
-    except (LiveOrchestratorError, ResetPreservationError) as exc:
+    except LiveOrchestratorError as exc:
         print(f"\nREFUSED: {exc}")
+        print(f"ERROR: REFUSED: {exc}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"reset speed-run state in {repo_root.name}",
+            where="tools/speedrun_reset.py main",
+            cause=str(exc),
+            consequence="reset refused because a live orchestrator holds the lock (exit 1)",
+            repo=str(repo_root),
+        )
+        return 1
+    except ResetPreservationError as exc:
+        print(f"\nREFUSED: {exc}")
+        print(f"ERROR: REFUSED: {exc}", file=sys.stderr)
         return 1
 
     # #1918: a reset that cannot prove it finished did not finish. The
@@ -1270,7 +1535,18 @@ def main() -> int:
     # nothing exercised speedrun_reset.main() past the reset itself, so the
     # TypeError only appeared when a real reset ran. A reset verifies the tree
     # it is standing on, which is the branch the debris was cleared from.
-    base_ref = gate_current_branch(repo_root) or "HEAD"
+    base_ref = gate_current_branch(repo_root)
+    if not base_ref:
+        msg = f"could not determine current branch for post-reset verification in {repo_root}"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"determine verification branch in {repo_root}",
+            where="tools/speedrun_reset.py main",
+            cause=msg,
+            consequence="raising RuntimeError rather than silently verifying against HEAD",
+            repo=str(repo_root),
+        )
+        raise RuntimeError(msg)
     findings = check_repo(repo_root, reset_issues, base_ref)
     errors = [f for f in findings if f.startswith("ERROR:")]
     debris = [f for f in findings if not f.startswith("ERROR:")]
@@ -1278,16 +1554,52 @@ def main() -> int:
         print("\nVERIFY: clean-check could not fully answer:")
         for e in errors:
             print(f"  {e}")
+        msg = f"post-reset verification could not fully answer ({len(errors)} error(s)): {'; '.join(errors)}"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"verify post-reset cleanliness of {repo_root.name}",
+            where="tools/speedrun_reset.py main",
+            cause=msg,
+            consequence="exiting with code 2",
+            repo=str(repo_root),
+        )
         return 2
     if debris:
         print(f"\nVERIFY: reset INCOMPLETE — {len(debris)} finding(s) remain:")
         for d in debris:
             print(f"  {d}")
+        msg = f"post-reset verification found {len(debris)} remaining debris item(s): {'; '.join(debris)}"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"verify post-reset cleanliness of {repo_root.name}",
+            where="tools/speedrun_reset.py main",
+            cause=msg,
+            consequence="exiting with code 1",
+            repo=str(repo_root),
+        )
         return 1
 
     print("\nspawn state restored — verified clean (speedrun_clean_check)")
     return 0
 
 
+def _cli_entry() -> int:
+    """Entry-point wrapper that alerts the operator on unhandled exceptions."""
+    try:
+        return main()
+    except Exception as exc:  # noqa: BLE001
+        print(
+            f"ERROR: Unhandled exception in speedrun_reset: {type(exc).__name__}: {exc}",
+            file=sys.stderr,
+        )
+        alert.alert_operator(
+            what="reset speed-run state",
+            where="tools/speedrun_reset.py _cli_entry",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence="speedrun reset aborted with exit code 1",
+        )
+        return 1
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(_cli_entry())

@@ -24,16 +24,35 @@ import speedrun_roll
 @pytest.fixture
 def target_repo(tmp_path) -> Path:
     """The launcher validates --repo is a git repository root first."""
+    origin = tmp_path / "origin.git"
+    subprocess.run(
+        ["git", "init", "--bare", "-q", "-b", "main", str(origin)],
+        capture_output=True, text=True, check=False,
+    )
+    repo = tmp_path / "repo"
+    repo.mkdir()
     for args in (
         ["init", "-q", "-b", "main"],
         ["config", "user.email", "t@example.com"],
         ["config", "user.name", "Test"],
     ):
-        subprocess.run(["git", "-C", str(tmp_path), *args], capture_output=True, text=True, check=False)
-    (tmp_path / "README.md").write_text("base\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(tmp_path), "add", "."], capture_output=True, check=False)
-    subprocess.run(["git", "-C", str(tmp_path), "commit", "-qm", "base"], capture_output=True, check=False)
-    return tmp_path
+        subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=False)
+    (repo / "README.md").write_text("base\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "."], capture_output=True, check=False)
+    subprocess.run(["git", "-C", str(repo), "commit", "-qm", "base"], capture_output=True, check=False)
+    subprocess.run(
+        ["git", "-C", str(repo), "remote", "add", "origin", str(origin)],
+        capture_output=True, check=False,
+    )
+    subprocess.run(
+        ["git", "-C", str(repo), "push", "-q", "-u", "origin", "main"],
+        capture_output=True, check=False,
+    )
+    subprocess.run(
+        ["git", "-C", str(repo), "remote", "set-head", "origin", "main"],
+        capture_output=True, check=False,
+    )
+    return repo
 
 
 @pytest.fixture

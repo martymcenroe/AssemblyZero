@@ -17,6 +17,8 @@ import sys
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).parent.parent.parent / "tools"))
 
 from speedrun_reset import (
@@ -250,6 +252,10 @@ class TestCurrentBranch:
         with patch("speedrun_reset._run", return_value=_completed(stdout="attempt-test-1\n")):
             assert current_branch(tmp_path) == "attempt-test-1"
 
-    def test_returns_empty_string_when_undetermined(self, tmp_path):
-        with patch("speedrun_reset._run", return_value=_completed(returncode=128)):
-            assert current_branch(tmp_path) == ""
+    def test_raises_and_alerts_when_undetermined(self, tmp_path, operator_alerts):
+        with (
+            patch("speedrun_reset._run", return_value=_completed(returncode=128)),
+            pytest.raises(RuntimeError),
+        ):
+            current_branch(tmp_path)
+        assert operator_alerts

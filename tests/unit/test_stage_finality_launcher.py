@@ -18,6 +18,7 @@ stays that way; the control below pins it.
 
 from __future__ import annotations
 
+import subprocess
 import sys
 from pathlib import Path
 
@@ -27,11 +28,11 @@ TOOLS = Path(__file__).resolve().parents[2] / "tools"
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
-import speedrun_reset as reset  # noqa: E402
-import speedrun_roll as sr  # noqa: E402
+import speedrun_reset as reset
+import speedrun_roll as sr
 
-from assemblyzero.core import settlement as s  # noqa: E402
-from assemblyzero.workflows.requirements.audit import save_settlement  # noqa: E402
+from assemblyzero.core import settlement as s
+from assemblyzero.workflows.requirements.audit import save_settlement
 
 ISSUE = 331
 BODY = "# Dial\n\n| ID | value |\n|----|-------|\n| S1 | 250 ms |\n"
@@ -54,6 +55,7 @@ class _Log:
 
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
     (tmp_path / "docs" / "lld" / "active").mkdir(parents=True)
     (tmp_path / "docs" / "lld" / "drafts").mkdir(parents=True)
     (tmp_path / "docs" / "design").mkdir(parents=True)
@@ -145,7 +147,7 @@ class TestSettledWorkIsNotContamination:
         body_is(BODY)
         other = "committed artifact: docs/lld/active/LLD-007.md"
 
-        settled, unsettled = sr.partition_by_settledness(repo, ISSUE, [other])
+        settled, _unsettled = sr.partition_by_settledness(repo, ISSUE, [other])
 
         assert settled == []
 
