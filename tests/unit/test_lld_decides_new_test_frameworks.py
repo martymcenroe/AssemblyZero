@@ -55,6 +55,9 @@ def target(tmp_path: Path) -> Path:
     (web / "package.json").write_text(
         json.dumps({"devDependencies": {"vitest": "^2.1.0"}}), encoding="utf-8"
     )
+    web_tests = web / "tests"
+    web_tests.mkdir()
+    (web_tests / "existing.test.ts").write_text("test('it', () => {});\n", encoding="utf-8")
     return tmp_path
 
 

@@ -97,6 +97,7 @@ from assemblyzero.workflows.testing.state import (
     DEFAULT_MAX_ITERATIONS,
     TestingWorkflowState,
 )
+from assemblyzero.workflows.testing.test_locations import try_resolve_vitest_locations
 
 
 # Timeout for pytest execution
@@ -3831,6 +3832,33 @@ def _halt_full_suite_gate(label: str, why: str, node: str = "N5") -> dict[str, A
     }
 
 
+def _vitest_empty_project_note(
+    repo_root: Path,
+    framework_config: dict | None,
+    label: str,
+) -> str | None:
+    """Return the R2 skip note when a Vitest project's static include matches no files (#4696).
+
+    Returns None when the config cannot be statically resolved (R4: run Vitest as
+    today so #3087 decides) or when at least one file matches (R3: run Vitest).
+    """
+    working_dir = (framework_config or {}).get("working_directory")
+    project_dir = (
+        repo_root / working_dir
+        if working_dir and working_dir != "."
+        else repo_root
+    )
+    if not project_dir.is_dir():
+        return None
+    resolution = try_resolve_vitest_locations(project_dir, label=label)
+    if resolution.locations is None:
+        return None
+    if resolution.locations.matching_files():
+        return None
+    globs = ", ".join(resolution.locations.include)
+    return f"no test files: {label} includes {globs}, which match no file in this tree"
+
+
 def _full_suite_gate(
     state: TestingWorkflowState,
     repo_root: Path,
@@ -3839,6 +3867,7 @@ def _full_suite_gate(
     iteration_count: int,
     max_iterations: int,
     node: str = "N5",
+    skipped_projects: list[str] | None = None,
 ) -> dict[str, Any] | None:
     """Issue #842's full-suite regression gate, for every framework (#3087).
 
@@ -3851,12 +3880,25 @@ def _full_suite_gate(
     and Playwright the runner with no test paths, which runs every test its
     project configures.
 
-    Returns None when the whole suite ran and passed. Otherwise the gate's
-    own state updates, which the caller merges into its return: a regression
-    goes back to N4 with its names (#842, #2914, #2920); a suite that cannot
-    run, or that collects nothing, halts.
+    For Vitest (#4696): before running Vitest, count files matching its
+    statically resolved `include`/`exclude` globs. When zero files match, print
+    and record the `no test files:` note and pass for that project without
+    invoking Vitest. When files match or the config cannot be statically
+    resolved, Vitest runs as today so #3087 decides.
+
+    Returns None when the whole suite ran and passed (or was skipped as empty
+    under #4696). Otherwise the gate's own state updates, which the caller
+    merges into its return: a regression goes back to N4 with its names (#842,
+    #2914, #2920); a suite that cannot run, or that collects nothing, halts.
     """
     label = _framework_label(framework, framework_config)
+    if framework == TestFramework.VITEST:
+        empty_note = _vitest_empty_project_note(repo_root, framework_config, label)
+        if empty_note is not None:
+            print(f"    [{node}] {empty_note}")
+            if skipped_projects is not None and empty_note not in skipped_projects:
+                skipped_projects.append(empty_note)
+            return None
     is_pytest = framework == TestFramework.PYTEST
     print(
         f"    [{node}] Running full test suite regression check"
@@ -4097,10 +4139,12 @@ def verify_final_suite(state: TestingWorkflowState) -> dict[str, Any]:
     max_iterations = state.get("max_iterations", DEFAULT_MAX_ITERATIONS)
 
     failing: list[dict[str, Any]] = []
+    skipped_projects: list[str] = list(state.get("full_suite_skipped_projects") or [])
     for leg in legs:
         gate = _full_suite_gate(
             state, repo_root, leg.framework, leg.config, iteration_count, max_iterations,
             node="N8.5",
+            skipped_projects=skipped_projects,
         )
         if gate is None:
             continue
@@ -4110,7 +4154,10 @@ def verify_final_suite(state: TestingWorkflowState) -> dict[str, Any]:
 
     if not failing:
         print("    [N8.5] The full suite passes with the review's tests and the docs in place")
-        return {"next_node": "N9_cleanup", "error_message": "", "late_failures": []}
+        out: dict[str, Any] = {"next_node": "N9_cleanup", "error_message": "", "late_failures": []}
+        if skipped_projects:
+            out["full_suite_skipped_projects"] = skipped_projects
+        return out
 
     summary = "\n\n".join(g.get("test_failure_summary", "") for g in failing).strip()
     regressions = [name for g in failing for name in g.get("full_suite_regressions", [])]
@@ -4187,6 +4234,7 @@ def verify_green_phase(state: TestingWorkflowState) -> dict[str, Any]:
     already_validated = bool(state.get("full_suite_validated", False))
     validated: list[bool] = []
     whole_suite_only: list[_Leg] = []
+    skipped_projects: list[str] = list(state.get("full_suite_skipped_projects") or [])
     merged: dict[str, Any] = {}
     stopped: list[dict[str, Any]] = []
 
@@ -4243,6 +4291,9 @@ def verify_green_phase(state: TestingWorkflowState) -> dict[str, Any]:
         exit_code = res.get("pytest_exit_code", 0)
         highest_exit = max(highest_exit, exit_code)
         validated.append(bool(res.get("full_suite_validated", False)))
+        for note in res.get("full_suite_skipped_projects") or []:
+            if note not in skipped_projects:
+                skipped_projects.append(note)
         merged.update(res)
 
         next_node = res.get("next_node")
@@ -4306,6 +4357,7 @@ def verify_green_phase(state: TestingWorkflowState) -> dict[str, Any]:
             gate = _full_suite_gate(
                 state, repo_root, leg.framework, leg.config,
                 state.get("iteration_count", 0), max_iterations,
+                skipped_projects=skipped_projects,
             )
             if gate is not None:
                 merged.update(gate)
@@ -4314,6 +4366,8 @@ def verify_green_phase(state: TestingWorkflowState) -> dict[str, Any]:
                 merged["file_counter"] = file_counter
                 merged["pytest_exit_code"] = highest_exit
                 merged["iteration_count"] = state.get("iteration_count", 0) + 1
+                if skipped_projects:
+                    merged["full_suite_skipped_projects"] = skipped_projects
                 return merged
             validated.append(True)
 
@@ -4331,6 +4385,8 @@ def verify_green_phase(state: TestingWorkflowState) -> dict[str, Any]:
     }
     merged["full_suite_validated"] = all(validated)
     merged["full_suite_regressions"] = []
+    if skipped_projects:
+        merged["full_suite_skipped_projects"] = skipped_projects
     merged["next_node"] = final_next_node or "N6_e2e_validation"
     merged["error_message"] = ""
     return merged
@@ -4908,12 +4964,14 @@ def _verify_green_non_pytest(
     judged_keys = {"coverage_judged": coverage_judged, "uncovered_changed_lines": {}}
 
     # #3087: #842's full-suite regression gate, which this path never ran.
+    skipped_projects: list[str] = list(state.get("full_suite_skipped_projects") or [])
     if not state.get("full_suite_validated", False):
         gate = _full_suite_gate(
             state, repo_root, framework, framework_config, iteration_count, max_iterations,
+            skipped_projects=skipped_projects,
         )
         if gate is not None:
-            return {
+            out_gate: dict[str, Any] = {
                 **judged_keys,
                 "green_phase_output": output,
                 "coverage_achieved": coverage_achieved,
@@ -4924,6 +4982,9 @@ def _verify_green_non_pytest(
                 "iteration_count": iteration_count + 1,
                 **gate,
             }
+            if skipped_projects:
+                out_gate["full_suite_skipped_projects"] = skipped_projects
+            return out_gate
 
     log_workflow_execution(
         target_repo=repo_root,
@@ -4938,9 +4999,15 @@ def _verify_green_non_pytest(
         },
     )
 
+    skipped_update = (
+        {"full_suite_skipped_projects": skipped_projects}
+        if skipped_projects
+        else {}
+    )
     if state.get("skip_e2e"):
         return {
             **judged_keys,
+            **skipped_update,
             "green_phase_output": output,
             "coverage_achieved": coverage_achieved,
             "previous_coverage": coverage_achieved,
@@ -4955,6 +5022,7 @@ def _verify_green_non_pytest(
 
     return {
         **judged_keys,
+        **skipped_update,
         "green_phase_output": output,
         "coverage_achieved": coverage_achieved,
         "previous_coverage": coverage_achieved,
