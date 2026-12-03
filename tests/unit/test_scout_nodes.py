@@ -34,7 +34,6 @@ from assemblyzero.workflows.scout.nodes import (
     scribe_node,
 )
 
-
 # =============================================================================
 # Graph Module Tests
 # =============================================================================
@@ -133,8 +132,10 @@ class TestCreateInitialState:
 
 
 @pytest.fixture(autouse=True)
-def cleanup_scout_logger():
-    """Clean up scout logger handlers after each test."""
+def cleanup_scout_logger(monkeypatch):
+    """Clean up scout logger handlers and stub real SES alert transport."""
+    fake_ses = MagicMock()
+    monkeypatch.setattr("assemblyzero.core.alert._ses_client", lambda: fake_ses)
     yield
     # Remove any handlers added during tests
     logger = logging.getLogger("assemblyzero.workflows.scout")
@@ -312,36 +313,42 @@ class TestGetGithubClient:
         mock_result.returncode = 0
         mock_result.stdout = "ghp_test_token_here\n"
 
-        with patch("subprocess.run", return_value=mock_result):
-            with patch("assemblyzero.workflows.scout.nodes.Github") as MockGithub:
-                client = _get_github_client()
-                MockGithub.assert_called_with("ghp_test_token_here")
+        with (
+            patch("subprocess.run", return_value=mock_result),
+            patch("assemblyzero.workflows.scout.nodes.Github") as MockGithub,
+        ):
+            _get_github_client()
+            MockGithub.assert_called_with("ghp_test_token_here")
 
     def test_returns_anonymous_client_when_gh_fails(self):
-        """Test returns anonymous client when gh CLI fails."""
+        """Non-zero gh auth token raises RuntimeError with stderr (#4608)."""
         mock_result = MagicMock()
         mock_result.returncode = 1
+        mock_result.stderr = "not logged in"
 
-        with patch("subprocess.run", return_value=mock_result):
-            with patch("assemblyzero.workflows.scout.nodes.Github") as MockGithub:
-                client = _get_github_client()
-                MockGithub.assert_called_with()  # No token
+        with (
+            patch("subprocess.run", return_value=mock_result),
+            pytest.raises(RuntimeError, match="not logged in"),
+        ):
+            _get_github_client()
 
     def test_returns_anonymous_on_timeout(self):
-        """Test returns anonymous client on timeout."""
+        """Timeout on gh auth token logs ERROR and raises (#4608)."""
         import subprocess
 
-        with patch("subprocess.run", side_effect=subprocess.TimeoutExpired("gh", 10)):
-            with patch("assemblyzero.workflows.scout.nodes.Github") as MockGithub:
-                client = _get_github_client()
-                MockGithub.assert_called_with()
+        with (
+            patch("subprocess.run", side_effect=subprocess.TimeoutExpired("gh", 10)),
+            pytest.raises(subprocess.TimeoutExpired),
+        ):
+            _get_github_client()
 
     def test_returns_anonymous_when_gh_not_found(self):
-        """Test returns anonymous client when gh not found."""
-        with patch("subprocess.run", side_effect=FileNotFoundError()):
-            with patch("assemblyzero.workflows.scout.nodes.Github") as MockGithub:
-                client = _get_github_client()
-                MockGithub.assert_called_with()
+        """Missing gh binary logs ERROR and raises FileNotFoundError (#4608)."""
+        with (
+            patch("subprocess.run", side_effect=FileNotFoundError("gh missing")),
+            pytest.raises(FileNotFoundError),
+        ):
+            _get_github_client()
 
 
 class TestLoadFixture:
@@ -355,14 +362,15 @@ class TestLoadFixture:
         fixture_file = fixture_dir / "test.json"
         fixture_file.write_text('{"key": "value"}')
 
-        with patch.object(Path, "parent", new_callable=lambda: property(lambda self: tmp_path)):
-            # Mock the path resolution
-            with patch("assemblyzero.workflows.scout.nodes.Path") as MockPath:
-                mock_path = MagicMock()
-                mock_path.exists.return_value = True
-                mock_path.__truediv__ = MagicMock(return_value=mock_path)
-                MockPath.return_value = mock_path
-                MockPath.return_value.parent = mock_path
+        with (
+            patch.object(Path, "parent", new_callable=lambda: property(lambda self: tmp_path)),
+            patch("assemblyzero.workflows.scout.nodes.Path") as MockPath,
+        ):
+            mock_path = MagicMock()
+            mock_path.exists.return_value = True
+            mock_path.__truediv__ = MagicMock(return_value=mock_path)
+            MockPath.return_value = mock_path
+            MockPath.return_value.parent = mock_path
 
                 # For this test, just verify the function structure
                 # Actual fixture loading tested via integration
@@ -471,7 +479,7 @@ class TestExplorerNode:
         assert repos[2]["stars"] == 100
 
     def test_handles_api_errors_gracefully(self):
-        """Test that API errors return empty list."""
+        """GitHub API search failure returns error_message routed to HALT (#4608)."""
         from github import GithubException
 
         state = create_initial_state("topic", offline_mode=False)
@@ -482,7 +490,8 @@ class TestExplorerNode:
             )
             result = explorer_node(state)
 
-        assert result["found_repos"] == []
+        assert result.get("halt_reason")
+        assert "found_repos" not in result
 
 
 class TestExtractorNode:
@@ -518,7 +527,7 @@ class TestExtractorNode:
         assert result["found_repos"][0]["license_type"] == "Apache-2.0"
 
     def test_online_mode_handles_readme_error(self):
-        """Test online mode handles README fetch errors."""
+        """README fetch error returns error_message instead of empty substitute (#4608)."""
         state = create_initial_state("topic", offline_mode=False, max_tokens=100000)
         state["found_repos"] = [
             ExternalRepo(name="owner/repo", url="#", stars=100, description="",
@@ -535,12 +544,12 @@ class TestExtractorNode:
         with patch("assemblyzero.workflows.scout.nodes._get_github_client", return_value=mock_client):
             result = extractor_node(state)
 
-        # Should still process repo but with empty readme
-        assert len(result["found_repos"]) == 1
-        assert result["found_repos"][0]["readme_summary"] == ""
+        assert result.get("halt_reason")
+        assert "README" in result["halt_reason"]
+        assert len(result["found_repos"]) == 0
 
     def test_online_mode_handles_repo_fetch_error(self):
-        """Test online mode handles repo fetch errors."""
+        """Repo fetch error returns error_message instead of empty substitute (#4608)."""
         state = create_initial_state("topic", offline_mode=False, max_tokens=100000)
         state["found_repos"] = [
             ExternalRepo(name="owner/repo", url="#", stars=100, description="",
@@ -553,13 +562,12 @@ class TestExtractorNode:
         with patch("assemblyzero.workflows.scout.nodes._get_github_client", return_value=mock_client):
             result = extractor_node(state)
 
-        # Should handle error gracefully
-        assert len(result["found_repos"]) == 1
-        # Original license preserved on error
-        assert result["found_repos"][0]["license_type"] == "MIT"
+        assert result.get("halt_reason")
+        assert "API Error" in result["halt_reason"]
+        assert len(result["found_repos"]) == 0
 
     def test_budget_precheck_stops_processing(self):
-        """Test that pre-fetch budget check stops processing."""
+        """Pre-fetch budget exhaustion halts with error_message (#4608)."""
         state = create_initial_state("topic", offline_mode=True, max_tokens=100)
         state["current_token_usage"] = 100  # Already at limit
         state["found_repos"] = [
@@ -572,8 +580,9 @@ class TestExtractorNode:
         with patch("assemblyzero.workflows.scout.nodes.load_fixture", return_value=fixture_content):
             result = extractor_node(state)
 
-        # Should not process any repos
         assert len(result["found_repos"]) == 0
+        assert result.get("halt_reason")
+        assert "budget" in result["halt_reason"].lower()
 
     def test_offline_mode_loads_content(self):
         """Test offline mode loads content fixture."""
@@ -659,7 +668,7 @@ class TestGapAnalystNode:
         assert MockClient.call_args.args[0] == "gemini:3.1-pro"
 
     def test_online_mode_handles_client_failure(self):
-        """Test handling when GeminiClient returns failure."""
+        """LLM failure returns error_message routed to HALT (#4608)."""
         state = create_initial_state("topic", offline_mode=False)
         state["found_repos"] = [
             ExternalRepo(name="repo", url="#", stars=100, description="Test",
@@ -668,7 +677,7 @@ class TestGapAnalystNode:
 
         mock_result = MagicMock()
         mock_result.success = False
-        mock_result.error = "API quota exceeded"
+        mock_result.error_message = "API quota exceeded"
 
         with patch("assemblyzero.core.llm_provider.get_provider") as MockClient:
             mock_instance = MagicMock()
@@ -677,7 +686,9 @@ class TestGapAnalystNode:
 
             result = gap_analyst_node(state)
 
-        assert "Error" in result["gap_analysis"]
+        assert result.get("halt_reason")
+        assert "API quota exceeded" in result["halt_reason"]
+        assert "gap_analysis" not in result
 
     def test_offline_mode_returns_mock_analysis(self):
         """Test offline mode returns mock analysis."""
@@ -694,25 +705,26 @@ class TestGapAnalystNode:
         assert "1 repositories" in result["gap_analysis"]
 
     def test_handles_gemini_errors_gracefully(self):
-        """Test that Gemini errors don't crash the node."""
+        """LLM exception returns error_message routed to HALT (#4608)."""
         state = create_initial_state("topic", offline_mode=False)
         state["found_repos"] = [
             ExternalRepo(name="repo", url="#", stars=100, description="Test",
                         license_type="MIT", readme_summary="README", code_snippets="")
         ]
 
-        # Mock the import inside the function
-        with patch.dict("sys.modules", {"assemblyzero.core.gemini_client": MagicMock()}):
-            with patch("assemblyzero.core.llm_provider.get_provider") as MockClient:
-                mock_instance = MagicMock()
-                mock_instance.invoke.side_effect = Exception("API Error")
-                MockClient.return_value = mock_instance
+        with (
+            patch.dict("sys.modules", {"assemblyzero.core.gemini_client": MagicMock()}),
+            patch("assemblyzero.core.llm_provider.get_provider") as MockClient,
+        ):
+            mock_instance = MagicMock()
+            mock_instance.invoke.side_effect = Exception("API Error")
+            MockClient.return_value = mock_instance
 
-                result = gap_analyst_node(state)
+            result = gap_analyst_node(state)
 
-        # Should return error info but not crash
-        assert "gap_analysis" in result
-        assert "Error" in result["gap_analysis"] or "repo" in result["gap_analysis"]
+        assert result.get("halt_reason")
+        assert "API Error" in result["halt_reason"]
+        assert "gap_analysis" not in result
 
     def test_includes_internal_code_when_present(self):
         """Test that internal code is included in analysis."""
@@ -749,7 +761,7 @@ class TestScribeNode:
     def test_generates_brief_without_repos(self):
         """Test brief generation without repositories."""
         state = create_initial_state("Empty Topic")
-        state["gap_analysis"] = ""
+        state["gap_analysis"] = "No external matches found for this query."
         state["found_repos"] = []
 
         result = scribe_node(state)
@@ -759,14 +771,15 @@ class TestScribeNode:
         assert "Analyzed 0" in result["final_brief"]
 
     def test_handles_missing_gap_analysis(self):
-        """Test handling of missing gap analysis."""
+        """Missing gap analysis returns error_message routed to HALT (#4608)."""
         state = create_initial_state("Topic")
         state["gap_analysis"] = None
         state["found_repos"] = []
 
         result = scribe_node(state)
 
-        assert "No analysis available" in result["final_brief"]
+        assert result.get("halt_reason")
+        assert "final_brief" not in result
 
 
 class TestConfirmationNode:

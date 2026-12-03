@@ -16,6 +16,7 @@ import pytest
 
 from assemblyzero.workflows.parallel.coordinator import (
     ParallelCoordinator,
+    ParallelInterruptedError,
     ProgressStats,
     WorkflowResult,
 )
@@ -23,6 +24,12 @@ from assemblyzero.workflows.parallel.credential_coordinator import CredentialCoo
 from assemblyzero.workflows.parallel.input_sanitizer import sanitize_identifier
 from assemblyzero.workflows.parallel.output_prefixer import OutputPrefixer
 
+
+@pytest.fixture(autouse=True)
+def _stub_alert_transport(monkeypatch):
+    """Prevent alert_operator calls in unit tests from reaching real SES."""
+    fake_ses = MagicMock()
+    monkeypatch.setattr("assemblyzero.core.alert._ses_client", lambda: fake_ses)
 
 # =============================================================================
 # WorkflowResult Tests
@@ -153,7 +160,7 @@ class TestParallelCoordinatorShutdownDuringExecution:
     """Tests for shutdown during execution."""
 
     def test_shutdown_before_submitting_items(self):
-        """Test shutdown event set before submitting items."""
+        """Test shutdown event set before submitting items checkpoints and raises (#4603)."""
         with patch("signal.signal"):
             coordinator = ParallelCoordinator()
 
@@ -164,14 +171,17 @@ class TestParallelCoordinatorShutdownDuringExecution:
         worker_func = MagicMock()
         item_id_func = lambda x: x
 
-        stats, results = coordinator.execute_parallel(items, worker_func, item_id_func)
+        with pytest.raises(ParallelInterruptedError) as exc_info:
+            coordinator.execute_parallel(items, worker_func, item_id_func)
 
         # Worker should not be called since shutdown was already set
         worker_func.assert_not_called()
-        assert stats.completed == 0
+        assert exc_info.value.stats.completed == 0
+        assert exc_info.value.checkpoints == ["item-1", "item-2", "item-3"]
+        assert coordinator.get_checkpoints() == ["item-1", "item-2", "item-3"]
 
     def test_shutdown_during_result_collection_checkpoints_remaining(self):
-        """Test shutdown during result collection checkpoints remaining items."""
+        """Test shutdown during result collection checkpoints remaining items and raises (#4603)."""
         with patch("signal.signal"):
             coordinator = ParallelCoordinator(max_workers=1)
 
@@ -193,12 +203,13 @@ class TestParallelCoordinatorShutdownDuringExecution:
         shutdown_thread = threading.Thread(target=trigger_shutdown)
         shutdown_thread.start()
 
-        stats, results = coordinator.execute_parallel(items, slow_worker, item_id_func)
+        with pytest.raises(ParallelInterruptedError) as exc_info:
+            coordinator.execute_parallel(items, slow_worker, item_id_func)
 
         shutdown_thread.join()
 
-        # Some items may be checkpointed
-        # The exact behavior depends on timing, but shutdown was handled
+        assert exc_info.value.checkpoints
+        assert coordinator.get_checkpoints() == exc_info.value.checkpoints
 
 
 class TestParallelCoordinatorExecution:
@@ -213,7 +224,7 @@ class TestParallelCoordinatorExecution:
         worker_func = MagicMock()
         item_id_func = lambda x: x
 
-        stats, results = coordinator.execute_parallel(
+        stats, _results = coordinator.execute_parallel(
             items, worker_func, item_id_func, dry_run=True
         )
 
@@ -240,7 +251,7 @@ class TestParallelCoordinatorExecution:
         worker_func = MagicMock()
         item_id_func = lambda x: x
 
-        stats, results = coordinator.execute_parallel(items, worker_func, item_id_func)
+        stats, _results = coordinator.execute_parallel(items, worker_func, item_id_func)
 
         # All items should be processed
         assert stats.total == 3
@@ -290,7 +301,7 @@ class TestParallelCoordinatorExecution:
         worker_func = MagicMock()
         item_id_func = lambda x: x
 
-        stats, results = coordinator.execute_parallel(items, worker_func, item_id_func)
+        stats, _results = coordinator.execute_parallel(items, worker_func, item_id_func)
 
         # Credential should be acquired and released
         mock_cred_coord.acquire.assert_called_once()
@@ -330,7 +341,7 @@ class TestParallelCoordinatorExecution:
 
         # Simulate rate limit
         with patch.dict("os.environ", {"ASSEMBLYZERO_SIMULATE_429": "true"}):
-            stats, results = coordinator.execute_parallel(
+            _stats, _results = coordinator.execute_parallel(
                 items, worker_func, item_id_func
             )
 
@@ -497,7 +508,7 @@ class TestCredentialCoordinatorConcurrency:
                         results.append((worker_id, cred))
                         time.sleep(0.01)  # Simulate work
                         coordinator.release(cred)
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 - worker thread collects any failure
                 errors.append(str(e))
 
         threads = [threading.Thread(target=worker, args=(i,)) for i in range(5)]
@@ -813,7 +824,6 @@ class TestOutputPrefixerConcurrency:
         """Test concurrent writes don't corrupt output."""
         stream = io.StringIO()
         prefixer = OutputPrefixer("[TEST]", stream=stream)
-        lock = threading.Lock()
 
         def writer(writer_id):
             for i in range(10):

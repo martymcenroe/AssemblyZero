@@ -54,6 +54,7 @@ GRAPH_BUILDERS: tuple[tuple[str, str], ...] = (
     ("assemblyzero.workflows.testing.graph", "build_testing_workflow"),
     ("assemblyzero.workflows.janitor.graph", "build_janitor_graph"),
     ("assemblyzero.workflows.death.hourglass", "create_hourglass_graph"),
+    ("assemblyzero.workflows.scout.graph", "build_scout_graph"),
 )
 
 
@@ -200,10 +201,22 @@ def routes_error_to_halt(tree: ast.AST, halt_names: set[str]) -> bool:
     return reads and halts
 
 
-def _is_halt_node(runnable: Any) -> bool:
-    """The node is ``create_halt_node``'s, whatever name the graph gave it."""
+def _is_halt_node(runnable: Any, node_name: str = "") -> bool:
+    """The node is ``create_halt_node``'s, or a ``HALT`` node calling ``alert_operator``."""
     fn = inspect.unwrap(getattr(runnable, "func", runnable))
-    return getattr(fn, "__qualname__", "").startswith("create_halt_node.")
+    if getattr(fn, "__qualname__", "").startswith("create_halt_node."):
+        return True
+    if node_name != HALT_NODE:
+        return False
+    tree, _, _ = _function_tree(runnable)
+    return any(
+        isinstance(node, ast.Call)
+        and (
+            (isinstance(node.func, ast.Name) and node.func.id == ALERT_FUNCTION)
+            or (isinstance(node.func, ast.Attribute) and node.func.attr == ALERT_FUNCTION)
+        )
+        for node in ast.walk(tree)
+    )
 
 
 def scan_graphs(repo_root: Path, builders=GRAPH_BUILDERS) -> list[Finding]:
@@ -211,7 +224,7 @@ def scan_graphs(repo_root: Path, builders=GRAPH_BUILDERS) -> list[Finding]:
     for module_name, fn_name in builders:
         graph = getattr(importlib.import_module(module_name), fn_name)()
         builder = getattr(graph, "builder", graph)
-        halt_names = {n for n, s in builder.nodes.items() if _is_halt_node(s.runnable)}
+        halt_names = {n for n, s in builder.nodes.items() if _is_halt_node(s.runnable, n)}
         for node_name, spec in builder.nodes.items():
             if node_name in halt_names:
                 continue

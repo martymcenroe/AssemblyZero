@@ -45,15 +45,11 @@ class TestEstimateTokens:
         assert result > 0
 
     def test_fallback_on_encoding_error(self):
-        """Test fallback estimation when tiktoken fails."""
-        # Mock tiktoken to raise an exception
+        """Test tiktoken failure logs ERROR and re-raises (#4605)."""
         with patch("assemblyzero.workflows.scout.budget.tiktoken.get_encoding") as mock_enc:
-            mock_enc.side_effect = Exception("Encoding error")
-            text = "x" * 100
-            result = estimate_tokens(text)
-
-        # Fallback: len(text) // 4 = 100 // 4 = 25
-        assert result == 25
+            mock_enc.side_effect = RuntimeError("Encoding error")
+            with pytest.raises(RuntimeError, match="Encoding error"):
+                estimate_tokens("x" * 100)
 
 
 class TestCheckAndUpdateBudget:

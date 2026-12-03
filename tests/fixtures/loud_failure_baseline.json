@@ -1,5 +1,5 @@
 {
-  "count": 46,
+  "count": 40,
   "entries": {
     "assemblyzero/speedrun/box_health.py::snapshot_resources::swallowed_handler::1": {
       "detail": "except Exception neither raises nor calls alert_operator",
@@ -222,42 +222,6 @@
       "issue": 3581,
       "kind": "swallowed_handler",
       "line": 232
-    },
-    "assemblyzero/workflows/parallel/coordinator.py::ParallelCoordinator._execute_item::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 169
-    },
-    "assemblyzero/workflows/scout/budget.py::estimate_tokens::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 25
-    },
-    "assemblyzero/workflows/scout/instrumentation.py::setup_tracing::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 48
-    },
-    "assemblyzero/workflows/scout/nodes.py::extractor_node::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 174
-    },
-    "assemblyzero/workflows/scout/nodes.py::extractor_node::swallowed_handler::2": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 179
-    },
-    "assemblyzero/workflows/scout/nodes.py::gap_analyst_node::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 277
     },
     "assemblyzero/workflows/testing/nodes/implementation/claude_client.py::call_claude_for_file::swallowed_handler::1": {
       "detail": "except Exception neither raises nor calls alert_operator",

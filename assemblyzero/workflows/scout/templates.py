@@ -3,7 +3,13 @@
 Provides structured templates for generating consistent output documents.
 """
 
+from __future__ import annotations
+
+import logging
+import sys
 from datetime import datetime
+
+logger = logging.getLogger(__name__)
 
 
 def generate_innovation_brief(
@@ -22,7 +28,16 @@ def generate_innovation_brief(
 
     Returns:
         Formatted markdown document.
+
+    Raises:
+        ValueError: If ``gap_analysis`` is empty or whitespace-only.
     """
+    if not (gap_analysis or "").strip():
+        msg = f"Cannot generate Innovation Brief for topic {topic!r}: gap_analysis is empty"
+        logger.error("%s", msg)
+        print(f"ERROR: {msg}", file=sys.stderr)
+        raise ValueError(msg)
+
     date = datetime.now().strftime("%Y-%m-%d")
 
     brief = f"""# Innovation Brief: {topic}
@@ -57,7 +72,7 @@ def generate_innovation_brief(
 
 ## Gap Analysis
 
-{gap_analysis or "No analysis available."}
+{gap_analysis}
 
 ## Recommendations
 
@@ -89,14 +104,14 @@ def _generate_default_summary(repos: list[dict], gap_analysis: str) -> str:
         return "No external repositories were analyzed. Consider adjusting search parameters."
 
     top_repo = max(repos, key=lambda r: r.get("stars", 0))
-    licenses = set(r.get("license_type", "Unknown") for r in repos)
+    licenses = {r.get("license_type", "Unknown") for r in repos}
 
     summary = f"Analyzed {len(repos)} top repositories in this space. "
     summary += f"The most popular is [{top_repo.get('name')}]({top_repo.get('url')}) "
     summary += f"with {top_repo.get('stars', 0):,} stars. "
 
     if len(licenses) == 1:
-        summary += f"All repositories use {list(licenses)[0]} license. "
+        summary += f"All repositories use {next(iter(licenses))} license. "
     else:
         summary += f"Licenses include: {', '.join(sorted(licenses))}. "
 

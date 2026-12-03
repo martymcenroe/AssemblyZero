@@ -4,7 +4,14 @@ Implements pessimistic estimation with 1.2x safety buffer and adaptive truncatio
 Uses tiktoken for local estimation, handling tokenizer mismatch with Gemini.
 """
 
+from __future__ import annotations
+
+import logging
+import sys
+
 import tiktoken
+
+logger = logging.getLogger(__name__)
 
 # Safety buffer factor to account for tokenizer mismatch between tiktoken (OpenAI) and Gemini
 SAFETY_BUFFER = 1.2
@@ -18,13 +25,20 @@ def estimate_tokens(text: str) -> int:
 
     Returns:
         Estimated token count.
+
+    Raises:
+        Exception: Re-raises any tiktoken loading or encoding error after logging.
     """
     try:
         encoding = tiktoken.get_encoding("cl100k_base")
         return len(encoding.encode(text))
-    except Exception:
-        # Fallback: rough estimate of ~4 chars per token
-        return len(text) // 4
+    except Exception as exc:
+        logger.exception("Token estimation via tiktoken failed")
+        print(
+            f"ERROR: Token estimation via tiktoken failed: {type(exc).__name__}: {exc}",
+            file=sys.stderr,
+        )
+        raise
 
 
 def check_and_update_budget(
