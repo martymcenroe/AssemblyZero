@@ -16,17 +16,23 @@ import sys
 import tempfile
 from pathlib import Path
 
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from assemblyzero.core import alert
 from assemblyzero.core.config import DEFAULT_AUDIT_LOG_PATH
+
+
+class _ShardDeleteError(OSError):
+    """Raised after logging and alerting when a merged shard cannot be deleted."""
 
 
 def read_jsonl(path: Path) -> list[dict]:
     """Read all entries from a JSONL file.
 
-    Args:
-        path: Path to JSONL file.
-
-    Returns:
-        List of parsed JSON objects.
+    Raises ValueError naming the file and line on malformed JSON so shards
+    are never silently dropped or deleted (#4036).
     """
     entries: list[dict] = []
 
@@ -34,14 +40,15 @@ def read_jsonl(path: Path) -> list[dict]:
         return entries
 
     with open(path, encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
+        for line_no, raw_line in enumerate(f, start=1):
+            line = raw_line.strip()
             if line:
                 try:
                     entries.append(json.loads(line))
-                except json.JSONDecodeError:
-                    # Skip malformed lines
-                    continue
+                except json.JSONDecodeError as exc:
+                    raise ValueError(
+                        f"malformed JSONL in {path} at line {line_no}: {exc}"
+                    ) from exc
 
     return entries
 
@@ -61,11 +68,12 @@ def detect_repo_root() -> Path:
             capture_output=True,
             text=True,
             timeout=10,
+            check=False,
         )
-    except FileNotFoundError:
-        raise RuntimeError("git not found")
-    except subprocess.TimeoutExpired:
-        raise RuntimeError("git rev-parse timed out")
+    except FileNotFoundError as exc:
+        raise RuntimeError("git not found") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("git rev-parse timed out") from exc
 
     if result.returncode != 0:
         raise RuntimeError(f"Not in a git repository: {result.stderr.strip()}")
@@ -145,38 +153,67 @@ def consolidate(repo_root: Path) -> int:
         if fd is not None:
             try:
                 os.close(fd)
-            except OSError:
-                pass
+            except OSError as exc:
+                cause = f"failed closing temp fd {fd} during cleanup: {exc}"
+                print(f"ERROR: {cause}", file=sys.stderr)
+                alert.alert_operator(
+                    what="consolidate_logs failed closing temp fd during cleanup",
+                    where="tools/consolidate_logs.py:consolidate",
+                    cause=cause,
+                    consequence="original consolidation error still propagating",
+                )
         if temp_path is not None:
             try:
                 os.unlink(temp_path)
-            except OSError:
-                pass
+            except OSError as exc:
+                cause = f"failed removing stray temp file {temp_path}: {exc}"
+                print(f"ERROR: {cause}", file=sys.stderr)
+                alert.alert_operator(
+                    what="consolidate_logs failed removing stray temp file",
+                    where="tools/consolidate_logs.py:consolidate",
+                    cause=cause,
+                    consequence="stray temp file left in logs directory",
+                )
 
     # Delete processed shards only after successful atomic write
     for shard in shards:
         try:
             shard.unlink()
-        except OSError:
-            # Shard may be locked by another process; skip
-            pass
+        except OSError as exc:
+            cause = f"failed deleting merged shard {shard}: {exc}"
+            print(f"ERROR: {cause}", file=sys.stderr)
+            alert.alert_operator(
+                what="consolidate_logs failed deleting merged shard",
+                where="tools/consolidate_logs.py:consolidate",
+                cause=cause,
+                consequence="merged shard remains and could duplicate history on next run",
+            )
+            raise _ShardDeleteError(cause) from exc
 
     return len(shards)
 
 
-def main() -> None:
+def main() -> int:
     """Entry point for hook invocation."""
     try:
         repo_root = detect_repo_root()
         count = consolidate(repo_root)
         if count > 0:
             print(f"Consolidated {count} audit shard(s)")
-    except Exception as e:
-        # Fail silently in hook context (don't block commits)
-        print(f"Warning: Log consolidation failed: {e}", file=sys.stderr)
-        # Exit 0 to not block the commit
-        sys.exit(0)
+        return 0
+    except _ShardDeleteError:
+        return 1
+    except Exception as e:  # noqa: BLE001
+        cause = f"{type(e).__name__}: {e}"
+        print(f"ERROR: Log consolidation failed: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="audit log consolidation failed",
+            where="tools/consolidate_logs.py:main",
+            cause=cause,
+            consequence="consolidation exited 1",
+        )
+        return 1
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

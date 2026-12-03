@@ -29,11 +29,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 # #2367: before anything prints. Fingerprints and heal details quote model
 # and checker prose verbatim.
-from assemblyzero.core.utf8_console import install as _install_utf8_console  # noqa: E402
+from assemblyzero.core.utf8_console import install as _install_utf8_console
 
 _install_utf8_console()
 
-from assemblyzero.speedrun.factory_report import (  # noqa: E402
+from assemblyzero.core import alert
+from assemblyzero.speedrun.factory_report import (
     build_report,
     parse_since,
     render_report,
@@ -85,8 +86,15 @@ def main(argv: list[str] | None = None) -> int:
 
     repo = Path(args.repo)
     if not repo.is_dir():
-        print(f"No such repository: {repo}", flush=True)
-        return 0
+        cause = f"No such repository: {repo}"
+        print(f"ERROR: {cause}", file=sys.stderr, flush=True)
+        alert.alert_operator(
+            what="factory report target repository missing",
+            where="tools/factory_report.py:main",
+            cause=cause,
+            consequence="factory report aborted with exit 1",
+        )
+        return 1
 
     try:
         since = parse_since(args.since)
@@ -94,11 +102,28 @@ def main(argv: list[str] | None = None) -> int:
         # A window the operator asked for and this tool could not parse is
         # the one error worth refusing on: reading everything instead would
         # put a wrong denominator under every number that follows.
+        alert.alert_operator(
+            what="factory report received unparseable --since window",
+            where="tools/factory_report.py:main",
+            cause=str(exc),
+            consequence="factory report aborted with exit 2",
+        )
         parser.error(str(exc))
         return 2  # unreachable; parser.error exits 2
 
-    data = build_report(repo, since=since)
-    text = render_report(data)
+    try:
+        data = build_report(repo, since=since)
+        text = render_report(data)
+    except Exception as exc:  # noqa: BLE001
+        cause = f"{type(exc).__name__}: {exc}"
+        print(f"ERROR: failed to build factory report: {cause}", file=sys.stderr, flush=True)
+        alert.alert_operator(
+            what="factory report build failed",
+            where="tools/factory_report.py:main",
+            cause=cause,
+            consequence="factory report aborted with exit 1",
+        )
+        return 1
     print(text, end="", flush=True)
 
     if args.save or args.save_path:
@@ -110,9 +135,15 @@ def main(argv: list[str] | None = None) -> int:
             target.write_text(text, encoding="utf-8")
             print(f"Saved to {target}", flush=True)
         except OSError as exc:
-            # The report already printed; failing to ALSO save it is not a
-            # reason to report failure for work that succeeded.
-            print(f"[WARN] could not save report: {exc}", flush=True)
+            cause = f"could not save report to {target}: {exc}"
+            print(f"ERROR: {cause}", file=sys.stderr, flush=True)
+            alert.alert_operator(
+                what="factory report save failed",
+                where="tools/factory_report.py:main",
+                cause=cause,
+                consequence="factory report exited 1 after save failure",
+            )
+            return 1
 
     return 0
 

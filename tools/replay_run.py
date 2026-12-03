@@ -25,34 +25,36 @@ from __future__ import annotations
 
 import argparse
 import sys
-from datetime import datetime, timezone
+import traceback
+from datetime import UTC, datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from assemblyzero.core.utf8_console import install as _install_utf8_console  # noqa: E402
+from assemblyzero.core.utf8_console import install as _install_utf8_console
 
 _install_utf8_console()
 
-from assemblyzero.core.github_writes import inert_github_writes  # noqa: E402
-from assemblyzero.core.scripted_provider import (  # noqa: E402
-    ScriptedProvider,
-    set_active,
-)
-from assemblyzero.speedrun.factory_report import (  # noqa: E402
-    classify_cause,
-    runs_dir,
-    scan_run_log,
-)
-from assemblyzero.core.call_recording import (  # noqa: E402
+from assemblyzero.core import alert
+from assemblyzero.core.call_recording import (
     SOURCE_RECONSTRUCTION,
     SOURCE_RECORDING,
     ReplayProvider,
     read_calls,
 )
-from assemblyzero.speedrun.replay import (  # noqa: E402
+from assemblyzero.core.github_writes import inert_github_writes
+from assemblyzero.core.scripted_provider import (
+    ScriptedProvider,
+    set_active,
+)
+from assemblyzero.speedrun.factory_report import (
+    classify_cause,
+    runs_dir,
+    scan_run_log,
+)
+from assemblyzero.speedrun.replay import (
     CALLER_REVIEWER,
     KIND_LLD,
     KIND_SPEC,
@@ -159,9 +161,17 @@ def replay_spec_stage(
 
     lld_text = _final_lld(lld_dir)
     if not lld_text.strip():
-        result.divergence = (
+        cause = (
             f"the recorded LLD lineage {lld_dir.name} holds no final document, "
             f"so the spec stage cannot be handed the input it actually read"
+        )
+        result.divergence = cause
+        print(f"ERROR: replay {tag}: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"replay {tag} has no final LLD document",
+            where="tools/replay_run.py:replay_spec_stage",
+            cause=cause,
+            consequence="replay marked failed; tool will exit non-zero",
         )
         return result
 
@@ -171,7 +181,7 @@ def replay_spec_stage(
     # drafter call and starts mid-loop -- the replay silently stops being a
     # replay of the recording. The run-scoped naming is the same reason #1467
     # gave the pipeline itself.
-    out_dir = out_dir / datetime.now(timezone.utc).strftime("%Y-%m-%dT%H-%M-%SZ")
+    out_dir = out_dir / datetime.now(UTC).strftime("%Y-%m-%dT%H-%M-%SZ")
     out_dir.mkdir(parents=True, exist_ok=True)
     lld_path = out_dir / f"LLD-{issue:03d}.md"
     lld_path.write_text(lld_text, encoding="utf-8")
@@ -230,11 +240,19 @@ def replay_spec_stage(
                         continue
                     final.update(node_output)
     except Exception as exc:  # noqa: BLE001
-        # Loud, not swallowed: the replay reports the exception as its outcome
-        # rather than continuing with a state that never finished. A silent
-        # handler here would let a crashed replay be read as a clean one.
-        result.divergence = f"the graph raised {type(exc).__name__}: {exc}"
+        # Loud, not swallowed: log ERROR with traceback, alert the operator,
+        # and record the crash so main() exits non-zero (#4093).
+        cause = f"the graph raised {type(exc).__name__}: {exc}"
+        result.divergence = cause
         result.path = _path_of(provider)
+        print(f"ERROR: replay {tag} crashed: {cause}", file=sys.stderr)
+        traceback.print_exc(file=sys.stderr)
+        alert.alert_operator(
+            what=f"replay {tag} graph raised during replay",
+            where="tools/replay_run.py:replay_spec_stage",
+            cause=cause,
+            consequence="replay recorded crash; tool will exit non-zero",
+        )
         set_active(None)
         return result
     finally:
@@ -355,7 +373,6 @@ def main(argv: list[str] | None = None) -> int:
 
     # #3729 (ADR 0236): a replay runs the spec graph, whose HALT alerts, so a
     # replay whose alert channel cannot work refuses before its first node.
-    from assemblyzero.core import alert
     alert.require_alert_channel("tools/replay_run.py")
 
     if not Path(args.clone).is_dir():
@@ -370,12 +387,41 @@ def main(argv: list[str] | None = None) -> int:
     with inert_github_writes("replay"):
         results, skipped = collect(args)
     if not results and not skipped:
-        print("No recorded runs matched.")
+        cause = f"No recorded runs matched for issue #{args.issue}."
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="replay_run matched no recorded runs",
+            where="tools/replay_run.py:main",
+            cause=cause,
+            consequence="replay aborted with exit 1",
+        )
         return 1
+
+    crashed = [
+        r for r in results
+        if r.divergence.startswith("the graph raised ")
+        or "holds no final document" in r.divergence
+    ]
+    all_skipped = bool(skipped) and not results
 
     table = render_table(results) if results else "_No run was replayable._"
     if args.markdown:
         print(table)
+        if crashed or all_skipped:
+            cause = (
+                f"{len(crashed)} replay run(s) crashed/missing LLD"
+                if crashed
+                else f"all {len(skipped)} recorded run(s) were skipped"
+            )
+            print(f"ERROR: replay failed: {cause}", file=sys.stderr)
+            if all_skipped and not crashed:
+                alert.alert_operator(
+                    what="replay_run skipped every recorded run",
+                    where="tools/replay_run.py:main",
+                    cause=cause,
+                    consequence="replay exited 1",
+                )
+            return 1
         return 0
 
     print(f"# Replay — issue #{args.issue}, {datetime.now():%Y-%m-%d %H:%M:%S}")
@@ -400,6 +446,21 @@ def main(argv: list[str] | None = None) -> int:
         print("## Not replayed")
         for line in skipped:
             print(f"- {line}")
+    if crashed or all_skipped:
+        cause = (
+            f"{len(crashed)} replay run(s) crashed/missing LLD"
+            if crashed
+            else f"all {len(skipped)} recorded run(s) were skipped"
+        )
+        print(f"ERROR: replay failed: {cause}", file=sys.stderr)
+        if all_skipped and not crashed:
+            alert.alert_operator(
+                what="replay_run skipped every recorded run",
+                where="tools/replay_run.py:main",
+                cause=cause,
+                consequence="replay exited 1",
+            )
+        return 1
     return 0
 
 

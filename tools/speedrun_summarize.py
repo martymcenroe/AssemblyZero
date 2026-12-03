@@ -31,7 +31,8 @@ from pathlib import Path
 _TOOLS = Path(__file__).resolve().parent
 sys.path.insert(0, str(_TOOLS.parent))
 
-from assemblyzero.utils.speedrun import RunLogger  # noqa: E402
+from assemblyzero.core import alert
+from assemblyzero.utils.speedrun import RunLogger
 
 
 def _format_seconds(s: float) -> str:
@@ -93,7 +94,7 @@ def print_failure_summary(entries: list[dict]) -> None:
         print(f"  {mode:<28} {count:>3}  ({pct:5.1f}%)")
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Summarize data/speedrun/run-log.jsonl",
     )
@@ -102,29 +103,58 @@ def main() -> int:
         "--issue", type=int, default=None,
         help="Filter to a single issue number",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     repo_root = args.repo.resolve()
-    if not repo_root.exists():
-        print(f"ERROR: repo path does not exist: {repo_root}")
+    if not repo_root.is_dir():
+        cause = f"repo path does not exist or is not a directory: {repo_root}"
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="speedrun_summarize target repo missing",
+            where="tools/speedrun_summarize.py:main",
+            cause=cause,
+            consequence="summary aborted with exit 1",
+        )
         return 1
 
-    runlogger = RunLogger(repo_root)
-    entries = runlogger.read_all()
+    try:
+        runlogger = RunLogger(repo_root)
+        if not runlogger.log_path.is_file():
+            cause = f"speed-run log file missing: {runlogger.log_path}"
+            print(f"ERROR: {cause}", file=sys.stderr)
+            alert.alert_operator(
+                what="speedrun_summarize run log missing",
+                where="tools/speedrun_summarize.py:main",
+                cause=cause,
+                consequence="summary aborted with exit 1",
+            )
+            return 1
 
-    if args.issue is not None:
-        entries = [e for e in entries if e.get("issue") == args.issue]
+        entries = runlogger.read_all()
 
-    print(f"# Speed-run summary — {repo_root.name}")
-    if args.issue:
-        print(f"Issue filter: #{args.issue}")
-    print(f"Log: {runlogger.log_path}")
-    print(f"Total attempts: {len(entries)}")
+        if args.issue is not None:
+            entries = [e for e in entries if e.get("issue") == args.issue]
 
-    print_timeline(entries)
-    print_failure_summary(entries)
-    print()
-    return 0
+        print(f"# Speed-run summary — {repo_root.name}")
+        if args.issue:
+            print(f"Issue filter: #{args.issue}")
+        print(f"Log: {runlogger.log_path}")
+        print(f"Total attempts: {len(entries)}")
+
+        print_timeline(entries)
+        print_failure_summary(entries)
+        print()
+        return 0
+    except Exception as exc:  # noqa: BLE001
+        cause = f"{type(exc).__name__}: {exc}"
+        print(f"ERROR: speedrun_summarize failed: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="speedrun_summarize failed",
+            where="tools/speedrun_summarize.py:main",
+            cause=cause,
+            consequence="summary aborted with exit 1",
+        )
+        return 1
 
 
 if __name__ == "__main__":

@@ -31,9 +31,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 # #2367: before anything prints. Splits carry stage labels and failure text
 # lifted from the roll's own JSON.
-from assemblyzero.core.utf8_console import install as _install_utf8_console  # noqa: E402
+from assemblyzero.core.utf8_console import install as _install_utf8_console
 
 _install_utf8_console()
+
+from assemblyzero.core import alert
 
 
 def _latest_attempt(speedrun_dir: Path, issue: int) -> int | None:
@@ -47,8 +49,7 @@ def _latest_attempt(speedrun_dir: Path, issue: int) -> int | None:
             continue
         try:
             n = int(parts[1])
-            if n > max_attempt:
-                max_attempt = n
+            max_attempt = max(max_attempt, n)
         except ValueError:
             continue
     return max_attempt if max_attempt > 0 else None
@@ -60,14 +61,26 @@ def _format_t(t: float) -> str:
     return f"{minutes:02d}:{seconds:02d}"
 
 
-def render(splits_file: Path) -> str:
-    """Read splits file and produce the overlay text."""
+def render(splits_file: Path, *, allow_missing: bool = False) -> str:
+    """Read splits file and produce the overlay text.
+
+    In non-watch mode (allow_missing=False), missing or unreadable splits files
+    raise loudly (#4107) instead of returning placeholder overlay text.
+    """
     if not splits_file.exists():
-        return f"(no lap splits file at {splits_file})"
+        if allow_missing:
+            return f"(no lap splits file at {splits_file})"
+        raise FileNotFoundError(f"no lap splits file at {splits_file}")
     try:
         data = json.loads(splits_file.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as e:
-        return f"(error reading splits: {e})"
+    except OSError as e:
+        if allow_missing:
+            return f"(error reading splits: {e})"
+        raise OSError(f"error reading splits {splits_file}: {e}") from e
+    except json.JSONDecodeError as e:
+        if allow_missing:
+            return f"(error reading splits: {e})"
+        raise ValueError(f"error parsing splits {splits_file}: {e}") from e
 
     issue = data.get("issue", "?")
     attempt = data.get("attempt", "?")
@@ -98,7 +111,7 @@ def render(splits_file: Path) -> str:
     return "\n".join(lines)
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Speed-run lap split overlay")
     parser.add_argument("--repo", required=True, type=Path)
     parser.add_argument("--issue", required=True, type=int)
@@ -110,31 +123,49 @@ def main() -> int:
         "--watch", action="store_true",
         help="Re-render every second until interrupted",
     )
-    args = parser.parse_args()
-
-    repo_root = args.repo.resolve()
-    speedrun_dir = repo_root / "data" / "speedrun"
-
-    attempt = args.attempt
-    if attempt is None:
-        attempt = _latest_attempt(speedrun_dir, args.issue)
-        if attempt is None:
-            print(f"No attempts found for issue #{args.issue}")
-            return 1
-
-    splits_file = speedrun_dir / f"{args.issue}-{attempt}.json"
-
-    if not args.watch:
-        print(render(splits_file))
-        return 0
+    args = parser.parse_args(argv)
 
     try:
-        while True:
-            print("\033[2J\033[H", end="")  # clear screen + home
+        repo_root = args.repo.resolve()
+        speedrun_dir = repo_root / "data" / "speedrun"
+
+        attempt = args.attempt
+        if attempt is None:
+            attempt = _latest_attempt(speedrun_dir, args.issue)
+            if attempt is None:
+                cause = f"No attempts found for issue #{args.issue} in {speedrun_dir}"
+                print(f"ERROR: {cause}", file=sys.stderr)
+                alert.alert_operator(
+                    what="speedrun_overlay found no attempts",
+                    where="tools/speedrun_overlay.py:main",
+                    cause=cause,
+                    consequence="overlay aborted with exit 1",
+                )
+                return 1
+
+        splits_file = speedrun_dir / f"{args.issue}-{attempt}.json"
+
+        if not args.watch:
             print(render(splits_file))
-            time.sleep(1)
-    except KeyboardInterrupt:
-        return 0
+            return 0
+
+        try:
+            while True:
+                print("\033[2J\033[H", end="")  # clear screen + home
+                print(render(splits_file, allow_missing=True))
+                time.sleep(1)
+        except KeyboardInterrupt:
+            return 0
+    except Exception as exc:  # noqa: BLE001
+        cause = f"{type(exc).__name__}: {exc}"
+        print(f"ERROR: speedrun_overlay failed: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="speedrun_overlay failed",
+            where="tools/speedrun_overlay.py:main",
+            cause=cause,
+            consequence="overlay aborted with exit 1",
+        )
+        return 1
 
 
 if __name__ == "__main__":

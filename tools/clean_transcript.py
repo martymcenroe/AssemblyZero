@@ -232,8 +232,10 @@ def fix_merged_spaces(line: str) -> str:
     """
     try:
         import wordninja
-    except ImportError:
-        return line
+    except ImportError as exc:
+        raise RuntimeError(
+            "wordninja package is required for --fix-spaces (install via `poetry add wordninja`)"
+        ) from exc
 
     stripped = line.strip()
     if not stripped:
@@ -334,20 +336,43 @@ def clean_transcript(input_path: Path, fix_spaces: bool = False) -> tuple[Path, 
     return output_path, stats
 
 
-def main():
+def main(argv: list[str] | None = None) -> int:
+    repo_root = Path(__file__).resolve().parents[1]
+    if str(repo_root) not in sys.path:
+        sys.path.insert(0, str(repo_root))
+    from assemblyzero.core import alert
+
     parser = argparse.ArgumentParser(
         description='Clean PTY session transcripts — remove TUI garbage, preserve content.'
     )
     parser.add_argument('file', type=Path, help='Transcript file to clean')
     parser.add_argument('--fix-spaces', action='store_true',
                         help='Reinsert spaces into word-merged text (requires wordninja)')
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     if not args.file.exists():
-        print(f"File not found: {args.file}")
-        sys.exit(1)
+        cause = f"File not found: {args.file}"
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="clean_transcript input file missing",
+            where="tools/clean_transcript.py:main",
+            cause=cause,
+            consequence="aborted with exit 1",
+        )
+        return 1
 
-    output_path, stats = clean_transcript(args.file, fix_spaces=args.fix_spaces)
+    try:
+        output_path, stats = clean_transcript(args.file, fix_spaces=args.fix_spaces)
+    except Exception as exc:  # noqa: BLE001
+        cause = f"{type(exc).__name__}: {exc}"
+        print(f"ERROR: clean_transcript failed: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="clean_transcript failed",
+            where="tools/clean_transcript.py:main",
+            cause=cause,
+            consequence="aborted with exit 1",
+        )
+        return 1
 
     print(f"Input:    {args.file} ({stats['total_lines']} lines)")
     print(f"Output:   {output_path} ({stats['kept']} lines)")
@@ -358,7 +383,8 @@ def main():
     print(f"User:     {stats['user_lines']} user input lines -> {args.file.with_suffix('.user')}")
     if stats['spaces_fixed']:
         print(f"Spaces:   {stats['spaces_fixed']} lines had word-merged text fixed")
+    return 0
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())
