@@ -297,7 +297,7 @@ class TestStagesLoudFailure4602:
             ),
             patch(
                 "assemblyzero.workflows.requirements.step_budget.invoke_with_budget",
-                return_value={"final_lld_path": str(lld), "final_verdict": "REVISE"},
+                return_value={"final_lld_path": str(lld), "lld_status": "REVISE"},
             ),
             patch("assemblyzero.workflows.orchestrator.stages.alert_operator") as mock_alert,
         ):

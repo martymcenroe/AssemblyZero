@@ -239,21 +239,26 @@ def record_measurement(worktree_path: str | Path | None,
                        passed: int, total: int, coverage: float) -> bool:
     """Note N5's result on HEAD of `worktree_path`. Local only.
 
-    Returns True when the note was written. False only when no worktree was
-    named or the path is not a directory (unchanged; not a ledger site).
+    Returns True when the note was written, or False only when no worktree was
+    named (None or empty string).
 
     Raises:
-        CheckpointError: `git notes add` failed, timed out or could not run
-            (#3810). The message names the worktree, the note and git's
-            stderr, and an ERROR line has already gone to stderr.
+        CheckpointError: `worktree_path` is non-empty and not an existing
+            directory (#4295), or `git notes add` failed, timed out or could
+            not run (#3810). The message names the worktree and measurement
+            (and git's stderr when git ran), and an ERROR line has already gone
+            to stderr.
     """
     if not worktree_path:
         return False
     wt = Path(worktree_path)
-    if not wt.is_dir():
-        return False
     note = f"passed={int(passed)} total={int(total)} coverage={float(coverage):.1f}"
     what = f"measurement note {note!r} on HEAD of {wt}"
+    if not wt.is_dir():
+        raise _failed(
+            "N5",
+            f"{what}: worktree path {wt} does not exist or is not a directory",
+        )
     try:
         result = _run(
             ["git", "-C", str(wt), "notes", f"--ref={MEASURE_NOTES_REF}",

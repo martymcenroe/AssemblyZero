@@ -613,7 +613,7 @@ class TestLldStageBaseBranchThreading:
         result = {
             "error_message": "",
             "final_lld_path": str(final_lld),
-            "final_verdict": "APPROVED",
+            "lld_status": "APPROVED",
         }
 
         class _StubApp:

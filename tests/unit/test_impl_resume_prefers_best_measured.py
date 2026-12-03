@@ -146,9 +146,13 @@ class TestTheNote:
             record_measurement(tmp_path, 1, 1, 100.0)
         assert "ERROR [N5]" in capsys.readouterr().err
 
-    def test_recording_into_nothing_is_false(self, tmp_path):
+    def test_recording_into_nothing_is_false(self, tmp_path, capsys):
         assert record_measurement(None, 1, 1, 100.0) is False
-        assert record_measurement(tmp_path / "missing", 1, 1, 100.0) is False
+        # #4295: non-empty path that is not a directory raises CheckpointError
+        # loudly, matching git-failure outcomes (#3810).
+        with pytest.raises(checkpoints.CheckpointError, match="missing"):
+            record_measurement(tmp_path / "missing", 1, 1, 100.0)
+        assert "ERROR [N5]" in capsys.readouterr().err
 
     def test_the_description_is_the_operators_sentence(self):
         assert Measurement(44, 47, 91.0).describe() == "44 passing of 47 at 91%"
