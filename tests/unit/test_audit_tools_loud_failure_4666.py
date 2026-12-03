@@ -21,8 +21,8 @@ from unittest.mock import patch
 
 import pytest
 
-from assemblyzero.core.fail_open_audit import Coverage, Finding
-from assemblyzero.core.gate_registry import HaltSite, WalkCoverage
+from assemblyzero.core.fail_open_audit import Coverage, Finding, ScanError
+from assemblyzero.core.gate_registry import HaltScanError, HaltSite, WalkCoverage
 from assemblyzero.core.loud_failure_check import Finding as LoudFinding
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -166,36 +166,33 @@ class TestAuditHaltSitesLoudFailure4657:
         self, tmp_path, operator_alerts, capsys,
     ):
         bad = tmp_path / "missing-baseline.json"
-        cov = WalkCoverage(files_scanned=1, functions_scanned=1, files_unparseable=[])
+        cov = WalkCoverage(files_scanned=1, functions_scanned=1)
         with pytest.raises(RuntimeError, match="missing-baseline.json"):
             audit_halt.denominator_drift([], cov, bad)
         assert "ERROR" in capsys.readouterr().err
         assert len(operator_alerts) == 1
         assert "missing-baseline.json" in operator_alerts[0]["cause"]
 
-    def test_234_check_fails_when_files_unparseable_non_empty(
+    def test_234_check_fails_when_scan_raises_halt_scan_error(
         self, tmp_path, operator_alerts, capsys,
     ):
-        cov = WalkCoverage(
-            files_scanned=2, functions_scanned=3, files_unparseable=["assemblyzero/broken.py"],
-        )
-        with (
-            patch.object(audit_halt, "scan_halt_sites", return_value=([], cov)),
-            patch.object(audit_halt, "renumberings", return_value=([], [], [])),
-            patch.object(audit_halt, "mismatched_emits", return_value=[]),
+        with patch.object(
+            audit_halt,
+            "scan_halt_sites",
+            side_effect=HaltScanError("cannot scan assemblyzero/broken.py: SyntaxError"),
         ):
             rc = audit_halt.main(["--root", str(tmp_path), "--check"])
         err = capsys.readouterr().err
         assert rc == 1
-        assert "unparseable" in err
+        assert "ERROR:" in err
         assert "assemblyzero/broken.py" in err
         assert len(operator_alerts) == 1
-        assert "unparseable" in operator_alerts[0]["cause"]
+        assert "assemblyzero/broken.py" in operator_alerts[0]["cause"]
 
     def test_264_registry_check_failure_writes_stderr_and_alerts(
         self, tmp_path, operator_alerts, capsys,
     ):
-        cov = WalkCoverage(files_scanned=1, functions_scanned=1, files_unparseable=[])
+        cov = WalkCoverage(files_scanned=1, functions_scanned=1)
         unreg = HaltSite(
             path="assemblyzero/x.py", qualname="fn", kind="return", index=1,
             line=10, head="return {'error_message': 'boom'}",
@@ -230,15 +227,14 @@ class TestAuditFailOpenLoudFailure4651:
         with pytest.raises(ValueError, match="bad.json"):
             audit_fail_open.load_baseline(bad)
 
-    def test_151_check_fails_and_alerts_on_unparseable_files(
+    def test_151_check_fails_and_alerts_on_scan_error(
         self, tmp_path, operator_alerts, capsys,
     ):
-        cov = Coverage(
-            files_scanned=1, functions_scanned=1, handlers_examined=0,
-            returns_examined=0, branches_examined=0,
-            files_unparseable=["assemblyzero/bad_syntax.py"],
-        )
-        with patch.object(audit_fail_open, "scan", return_value=([], cov)):
+        with patch.object(
+            audit_fail_open,
+            "scan",
+            side_effect=ScanError("cannot scan assemblyzero/bad_syntax.py: SyntaxError"),
+        ):
             rc = audit_fail_open.main(["--root", str(tmp_path), "--check"])
         err = capsys.readouterr().err
         assert rc == 1
@@ -248,7 +244,7 @@ class TestAuditFailOpenLoudFailure4651:
 
     def test_262_denominator_drift_unreadable_baseline_raises(self, tmp_path):
         missing = tmp_path / "absent.json"
-        cov = Coverage(files_scanned=1, files_unparseable=[], functions_scanned=1)
+        cov = Coverage(files_scanned=1, functions_scanned=1)
         with pytest.raises(RuntimeError, match="absent.json"):
             audit_fail_open.denominator_drift([], cov, missing)
 
@@ -264,7 +260,7 @@ class TestAuditFailOpenLoudFailure4651:
             encoding="utf-8",
         )
         monkeypatch.setattr(audit_fail_open, "BASELINE_PATH", baseline)
-        cov = Coverage(files_scanned=1, files_unparseable=[], functions_scanned=1)
+        cov = Coverage(files_scanned=1, functions_scanned=1)
         with patch.object(audit_fail_open, "scan", return_value=([], cov)):
             rc = audit_fail_open.main(["--root", str(tmp_path), "--check", "--strict"])
         err = capsys.readouterr().err
@@ -279,7 +275,7 @@ class TestAuditFailOpenLoudFailure4651:
         baseline.write_text(json.dumps({"undeclared": []}), encoding="utf-8")
         monkeypatch.setattr(audit_fail_open, "BASELINE_PATH", baseline)
         cov = Coverage(
-            files_scanned=1, files_unparseable=[], functions_scanned=1, handlers_examined=1,
+            files_scanned=1, functions_scanned=1, handlers_examined=1,
         )
         new_site = Finding(
             path="assemblyzero/x.py", line=12, qualname="fn",
@@ -298,7 +294,7 @@ class TestAuditFailOpenLoudFailure4651:
     def test_350_unhandled_exception_alerts_and_exits_1(
         self, tmp_path, operator_alerts, capsys,
     ):
-        cov = Coverage(files_scanned=1, files_unparseable=[], functions_scanned=1)
+        cov = Coverage(files_scanned=1, functions_scanned=1)
         with (
             patch.object(audit_fail_open, "scan", return_value=([], cov)),
             patch.object(audit_fail_open, "write_baseline", side_effect=OSError("disk full")),

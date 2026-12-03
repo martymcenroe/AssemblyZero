@@ -54,7 +54,6 @@ BASELINE_PATH = REPO_ROOT / "tests" / "fixtures" / "gate_registry_baseline.json"
 def walked():
     sites, coverage = scan_halt_sites(REPO_ROOT)
     assert coverage.files_scanned > 0, "the walker scanned nothing"
-    assert not coverage.files_unparseable, coverage.files_unparseable
     return sites
 
 
