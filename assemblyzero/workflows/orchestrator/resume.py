@@ -9,14 +9,15 @@ import json
 import os
 import platform
 import shutil
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
+
+import psutil
 
 from assemblyzero.workflows.orchestrator.state import (
     STAGE_ORDER,
     OrchestrationState,
 )
-
 
 STATE_DIR = Path(".assemblyzero/orchestrator/state")
 LOCK_DIR = Path(".assemblyzero/orchestrator/locks")
@@ -116,8 +117,22 @@ def orchestration_lock_path(issue_number: int, root: Path | None = None) -> Path
     return lock_dir / f"{issue_number}.lock"
 
 
+def _is_pid_alive_windows(pid: int) -> bool:
+    """Query the process table without ``os.kill`` (which sends CTRL_C_EVENT on Windows, #4740)."""
+    if pid <= 0:
+        return False
+    try:
+        return psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:  # fail-open: NoSuchProcess is psutil's signal that the PID is gone
+        return False
+    except psutil.AccessDenied:  # fail-open: AccessDenied means the process exists under another privilege
+        return True
+
+
 def _is_pid_alive(pid: int) -> bool:
     """Check if a process with given PID is alive."""
+    if os.name == "nt":
+        return _is_pid_alive_windows(pid)
     try:
         os.kill(pid, 0)
     except OSError:
@@ -153,7 +168,7 @@ def acquire_orchestration_lock(issue_number: int) -> bool:
     # Write new lock
     lock_data = {
         "pid": os.getpid(),
-        "started_at": datetime.now(tz=timezone.utc).isoformat(),
+        "started_at": datetime.now(tz=UTC).isoformat(),
         "hostname": platform.node(),
     }
     lock_path.write_text(
