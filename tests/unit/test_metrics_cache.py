@@ -9,6 +9,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
+import pytest
 
 from assemblyzero.metrics.cache import (
     get_cache_path,
@@ -117,24 +118,24 @@ class TestCacheMiss:
 
 
 class TestCacheCorruption:
-    """Tests for corrupt cache handling."""
+    """Tests for corrupt cache handling (#4610: fail loudly rather than overwriting)."""
 
     def test_corrupt_file_returns_none(self, tmp_path: Path) -> None:
-        """T180: Corrupt JSON file returns None."""
+        """T180 / #4610: Corrupt JSON file raises ValueError naming the cache path."""
         cache_path = tmp_path / "cache.json"
         cache_path.write_text("{this is not valid json!!!", encoding="utf-8")
-        loaded = load_cached_metrics("martymcenroe/AssemblyZero", cache_path=cache_path)
-        assert loaded is None
+        with pytest.raises(ValueError, match="cache.json"):
+            load_cached_metrics("martymcenroe/AssemblyZero", cache_path=cache_path)
 
     def test_non_dict_json_returns_none(self, tmp_path: Path) -> None:
-        """Non-dict JSON (e.g. array) in cache file returns None."""
+        """#4610: Non-dict JSON (e.g. array) in cache file raises TypeError."""
         cache_path = tmp_path / "cache.json"
         cache_path.write_text('["not", "a", "dict"]', encoding="utf-8")
-        loaded = load_cached_metrics("martymcenroe/AssemblyZero", cache_path=cache_path)
-        assert loaded is None
+        with pytest.raises(TypeError, match="not a JSON object"):
+            load_cached_metrics("martymcenroe/AssemblyZero", cache_path=cache_path)
 
     def test_invalid_expires_at_returns_none(self, tmp_path: Path) -> None:
-        """Invalid expires_at value returns None."""
+        """#4610: Invalid expires_at value raises ValueError naming repo and value."""
         import orjson
 
         cache_path = tmp_path / "cache.json"
@@ -147,8 +148,8 @@ class TestCacheCorruption:
             }
         }
         cache_path.write_bytes(orjson.dumps(data))
-        loaded = load_cached_metrics("martymcenroe/AssemblyZero", cache_path=cache_path)
-        assert loaded is None
+        with pytest.raises(ValueError, match="not-a-date"):
+            load_cached_metrics("martymcenroe/AssemblyZero", cache_path=cache_path)
 
 
 class TestCacheInvalidation:

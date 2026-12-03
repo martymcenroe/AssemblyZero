@@ -3,9 +3,12 @@
 Issue #599: Inventory-as-Code Node
 """
 
+import logging
 import re
 from pathlib import Path
 from typing import TypedDict
+
+logger = logging.getLogger(__name__)
 
 
 class InventoryItem(TypedDict):
@@ -29,7 +32,12 @@ def extract_existing_inventory(filepath: Path) -> list[InventoryItem]:
     match = pattern.search(content)
 
     if not match:
-        return []
+        msg = (
+            f"Existing inventory file {filepath} lacks required bounding tags "
+            f"({START_TAG} ... {END_TAG})"
+        )
+        logger.error(msg)
+        raise ValueError(msg)
 
     table_content = match.group(1).strip().split("\n")
     items: list[InventoryItem] = []
@@ -41,13 +49,16 @@ def extract_existing_inventory(filepath: Path) -> list[InventoryItem]:
 
         parts = [p.strip() for p in line.split("|")]
         # Split on | gives: ['', 'Path', 'Filename', 'Category', 'Status', '']
-        if len(parts) >= 5:
-            items.append({
-                "path": parts[1],
-                "filename": parts[2],
-                "category": parts[3],
-                "status": parts[4],
-            })
+        if len(parts) < 5:
+            msg = f"Malformed inventory row in {filepath} (expected >= 4 cells): {line!r}"
+            logger.error(msg)
+            raise ValueError(msg)
+        items.append({
+            "path": parts[1],
+            "filename": parts[2],
+            "category": parts[3],
+            "status": parts[4],
+        })
 
     return items
 

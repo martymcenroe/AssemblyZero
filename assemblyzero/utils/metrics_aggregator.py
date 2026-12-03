@@ -9,9 +9,10 @@ cross-project metrics with aggregate totals.
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta, timezone
-from typing import Optional
+import sys
+from datetime import UTC, datetime, timedelta
 
+from assemblyzero.core import alert as _alert
 from assemblyzero.utils.github_metrics_client import GitHubMetricsClient
 from assemblyzero.utils.metrics_models import (
     AggregateTotals,
@@ -25,6 +26,15 @@ from assemblyzero.utils.metrics_models import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def alert_operator(*args, **kwargs):
+    return _alert.alert_operator(*args, **kwargs)
+
+
+def _emit_error(message: str) -> None:
+    logger.error("%s", message)
+    print(f"ERROR: {message}", file=sys.stderr, flush=True)
 
 # Labels that indicate specific workflow types
 _REQUIREMENTS_LABELS = {"requirements", "lld"}
@@ -61,42 +71,53 @@ class MetricsAggregator:
             PerRepoMetrics with all collected data.
         """
         repo_full_name = repo["full_name"]
-        now = datetime.now(tz=timezone.utc)
+        now = datetime.now(tz=UTC)
         period_end = now.strftime("%Y-%m-%d")
         period_start = (
             now - timedelta(days=self._config["lookback_days"])
         ).strftime("%Y-%m-%d")
 
-        # Collect issue metrics with fault isolation
         try:
             issues = self.collect_issue_metrics(repo_full_name, period_start, period_end)
-        except Exception:
-            logger.warning(
-                "Failed to collect issue metrics for %s", repo_full_name, exc_info=True
+        except Exception as exc:
+            msg = f"Failed to collect issue metrics for {repo_full_name}: {type(exc).__name__}: {exc}"
+            _emit_error(msg)
+            alert_operator(
+                what="issue metrics collection failed",
+                where="assemblyzero.utils.metrics_aggregator:MetricsAggregator.collect_repo_metrics",
+                cause=f"{type(exc).__name__}: {exc}",
+                consequence="raising error instead of substituting zeroed issue metrics",
+                repo=repo_full_name,
             )
-            issues = _empty_issue_metrics(repo_full_name, period_start, period_end)
+            raise
 
-        # Collect workflow metrics with fault isolation
         try:
             workflows = self.collect_workflow_metrics(repo_full_name)
-        except Exception:
-            logger.warning(
-                "Failed to collect workflow metrics for %s",
-                repo_full_name,
-                exc_info=True,
+        except Exception as exc:
+            msg = f"Failed to collect workflow metrics for {repo_full_name}: {type(exc).__name__}: {exc}"
+            _emit_error(msg)
+            alert_operator(
+                what="workflow metrics collection failed",
+                where="assemblyzero.utils.metrics_aggregator:MetricsAggregator.collect_repo_metrics",
+                cause=f"{type(exc).__name__}: {exc}",
+                consequence="raising error instead of substituting zeroed workflow metrics",
+                repo=repo_full_name,
             )
-            workflows = _empty_workflow_metrics(repo_full_name)
+            raise
 
-        # Collect Gemini metrics with fault isolation
         try:
             gemini = self.collect_gemini_metrics(repo_full_name)
-        except Exception:
-            logger.warning(
-                "Failed to collect Gemini metrics for %s",
-                repo_full_name,
-                exc_info=True,
+        except Exception as exc:
+            msg = f"Failed to collect Gemini metrics for {repo_full_name}: {type(exc).__name__}: {exc}"
+            _emit_error(msg)
+            alert_operator(
+                what="Gemini metrics collection failed",
+                where="assemblyzero.utils.metrics_aggregator:MetricsAggregator.collect_repo_metrics",
+                cause=f"{type(exc).__name__}: {exc}",
+                consequence="raising error instead of substituting zeroed Gemini metrics",
+                repo=repo_full_name,
             )
-            gemini = _empty_gemini_metrics(repo_full_name)
+            raise
 
         return PerRepoMetrics(
             repo=repo_full_name,
@@ -145,25 +166,27 @@ class MetricsAggregator:
                 issues_closed += 1
                 if created_at:
                     try:
-                        created_dt = datetime.fromisoformat(
-                            created_at.replace("Z", "+00:00")
-                        )
-                        closed_dt = datetime.fromisoformat(
-                            closed_at.replace("Z", "+00:00")
-                        )
+                        created_dt = datetime.fromisoformat(created_at)
+                        closed_dt = datetime.fromisoformat(closed_at)
                         delta_hours = (
                             closed_dt - created_dt
                         ).total_seconds() / 3600.0
                         close_times_hours.append(delta_hours)
-                    except (ValueError, TypeError):
-                        pass
+                    except (ValueError, TypeError) as exc:
+                        issue_num = issue.get("number")
+                        msg = (
+                            f"Failed to parse timestamps for issue #{issue_num} "
+                            f"in {repo_full_name} (created_at={created_at!r}, closed_at={closed_at!r}): {exc}"
+                        )
+                        _emit_error(msg)
+                        raise ValueError(msg) from exc
 
             # Count labels
             for label in labels:
                 label_lower = label.lower() if isinstance(label, str) else str(label)
                 label_counts[label_lower] = label_counts.get(label_lower, 0) + 1
 
-        avg_close_time: Optional[float] = None
+        avg_close_time: float | None = None
         if close_times_hours:
             avg_close_time = round(
                 sum(close_times_hours) / len(close_times_hours), 2
@@ -222,7 +245,7 @@ class MetricsAggregator:
         tdd_count = 0
 
         # Fetch issues to count workflow labels (will use cache if available)
-        now = datetime.now(tz=timezone.utc)
+        now = datetime.now(tz=UTC)
         since = (
             now - timedelta(days=self._config["lookback_days"])
         ).strftime("%Y-%m-%dT00:00:00Z")
@@ -240,11 +263,20 @@ class MetricsAggregator:
                     implementation_count += 1
                 if labels & _TDD_LABELS:
                     tdd_count += 1
-        except Exception:
-            logger.debug(
-                "Could not fetch issues for workflow label counting: %s",
-                repo_full_name,
+        except Exception as exc:
+            msg = (
+                f"Failed to fetch issues for workflow label counting in "
+                f"{repo_full_name}: {type(exc).__name__}: {exc}"
             )
+            _emit_error(msg)
+            alert_operator(
+                what="workflow label issue fetch failed",
+                where="assemblyzero.utils.metrics_aggregator:MetricsAggregator.collect_workflow_metrics",
+                cause=f"{type(exc).__name__}: {exc}",
+                consequence="raising error instead of leaving workflow label counts at 0",
+                repo=repo_full_name,
+            )
+            raise
 
         return RepoWorkflowMetrics(
             repo=repo_full_name,
@@ -292,9 +324,13 @@ class MetricsAggregator:
                     elif "block" in name or "blocked" in name:
                         blocks += 1
                     else:
-                        # Count as a review but verdict unknown from name alone
-                        # For v1, default to approval if verdict file exists
-                        approvals += 1
+                        verdict_path = item.get("path") or name
+                        msg = (
+                            f"Verdict file {verdict_path!r} in {repo_full_name} "
+                            "carries neither approve nor block marker"
+                        )
+                        _emit_error(msg)
+                        raise ValueError(msg)
 
         # Check .gemini-reviews/ directory
         gemini_dir_contents = self._client.fetch_repo_contents(
@@ -308,7 +344,7 @@ class MetricsAggregator:
                 blocks += 1
 
         total_reviews = approvals + blocks
-        approval_rate: Optional[float] = None
+        approval_rate: float | None = None
         if total_reviews > 0:
             approval_rate = round(approvals / total_reviews, 3)
 
@@ -337,7 +373,7 @@ class MetricsAggregator:
         if repos_failed is None:
             repos_failed = []
 
-        now = datetime.now(tz=timezone.utc)
+        now = datetime.now(tz=UTC)
         period_end = now.strftime("%Y-%m-%d")
         period_start = (
             now - timedelta(days=self._config["lookback_days"])
@@ -361,7 +397,7 @@ class MetricsAggregator:
 
         avg_close_time = self._calculate_aggregate_close_time(per_repo_results)
 
-        gemini_approval_rate: Optional[float] = None
+        gemini_approval_rate: float | None = None
         if total_gemini > 0:
             gemini_approval_rate = round(total_approvals / total_gemini, 3)
 

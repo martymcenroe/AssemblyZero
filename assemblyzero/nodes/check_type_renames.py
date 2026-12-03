@@ -128,49 +128,59 @@ def find_type_usages(
                 capture_output=True,
                 text=True,
                 timeout=timeout,
-                shell=False
+                shell=False,
+                check=False,
             )
-            
+
             # git grep returns 1 when no matches found, which is not an error
             if result.returncode not in (0, 1):
-                continue
-            
+                msg = (
+                    f"git grep failed for '{type_name}' in {search_path} "
+                    f"(rc={result.returncode}): {result.stderr.strip()}"
+                )
+                logger.error(msg)
+                raise RuntimeError(msg)
+
             # Parse grep output
             for line in result.stdout.strip().split('\n'):
                 if not line:
                     continue
-                
+
                 # Parse git grep format: filepath:line_number:content
                 parts = line.split(':', 2)
                 if len(parts) < 3:
-                    continue
-                
+                    msg = f"Unparseable git grep output line for '{type_name}': {line!r}"
+                    logger.error(msg)
+                    raise ValueError(msg)
+
                 file_path, line_num_str, content = parts
-                
+
                 # Apply exclusions
                 if any(pattern in file_path for pattern in exclude_patterns):
                     continue
-                
+
                 # Only include .py files
                 if not file_path.endswith('.py'):
                     continue
-                
+
                 try:
                     line_number = int(line_num_str)
-                except ValueError:
-                    continue
-                
+                except ValueError as exc:
+                    msg = f"Non-integer line number in git grep output line: {line!r}"
+                    logger.error(msg)
+                    raise ValueError(msg) from exc
+
                 usages.append(OrphanedUsage(
                     file_path=file_path,
                     line_number=line_number,
                     line_content=content.strip()
                 ))
-        
-        except subprocess.TimeoutExpired:
-            raise TimeoutError(f"Search for '{type_name}' exceeded {timeout}s timeout")
-        except Exception as e:
-            logger.warning(f"Error searching for {type_name}: {e}")
-            continue
+
+        except subprocess.TimeoutExpired as exc:
+            raise TimeoutError(f"Search for '{type_name}' exceeded {timeout}s timeout") from exc
+        except Exception as exc:
+            logger.exception("Error searching for '%s' in %s (%s)", type_name, search_path, type(exc).__name__)
+            raise
     
     return usages
 
@@ -241,24 +251,29 @@ def check_type_renames(state: dict, timeout: float = 10.0) -> dict:
             capture_output=True,
             text=True,
             timeout=timeout,
-            shell=False
+            shell=False,
+            check=False,
         )
-        diff_content = result.stdout
-    except subprocess.TimeoutExpired:
-        raise TimeoutError(f"Git diff exceeded {timeout}s timeout")
-    
+    except subprocess.TimeoutExpired as exc:
+        raise TimeoutError(f"Git diff exceeded {timeout}s timeout") from exc
+    if result.returncode != 0:
+        msg = f"git diff --staged failed (rc={result.returncode}): {result.stderr.strip()}"
+        logger.error(msg)
+        raise RuntimeError(msg)
+    diff_content = result.stdout
+
     # Extract removed types
     removed_types = extract_removed_types(diff_content)
     removed_types_count = len(removed_types)
-    
-    logger.info(f"Detected {removed_types_count} removed types from diff")
-    
+
+    logger.info("Detected %d removed types from diff", removed_types_count)
+
     if not removed_types:
         state['type_rename_check_passed'] = True
         state['type_rename_issues'] = []
         log_scan_summary(0, 0, 0)
         return state
-    
+
     # Get repository root
     try:
         result = subprocess.run(
@@ -266,11 +281,20 @@ def check_type_renames(state: dict, timeout: float = 10.0) -> dict:
             capture_output=True,
             text=True,
             timeout=5.0,
-            shell=False
+            shell=False,
+            check=False,
         )
-        repo_root = Path(result.stdout.strip())
-    except Exception:
-        repo_root = Path.cwd()
+    except Exception as exc:
+        logger.exception("git rev-parse --show-toplevel failed (%s)", type(exc).__name__)
+        raise
+    if result.returncode != 0 or not result.stdout.strip():
+        msg = (
+            f"git rev-parse --show-toplevel failed (rc={result.returncode}): "
+            f"{result.stderr.strip()}"
+        )
+        logger.error(msg)
+        raise RuntimeError(msg)
+    repo_root = Path(result.stdout.strip())
     
     # Search for usages
     issues = []

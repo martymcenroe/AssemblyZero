@@ -8,15 +8,26 @@ from __future__ import annotations
 import logging
 import os
 import stat
-from datetime import datetime, timedelta, timezone
+import sys
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import orjson
 
+from assemblyzero.core import alert as _alert
 from assemblyzero.metrics.models import CacheEntry, RepoMetrics
 
 logger = logging.getLogger(__name__)
+
+
+def alert_operator(*args, **kwargs):
+    return _alert.alert_operator(*args, **kwargs)
+
+
+def _emit_error(message: str) -> None:
+    logger.error("%s", message)
+    print(f"ERROR: {message}", file=sys.stderr, flush=True)
 
 
 def get_cache_path() -> Path:
@@ -25,19 +36,25 @@ def get_cache_path() -> Path:
 
 
 def _load_cache_file(cache_path: Path) -> dict[str, Any]:
-    """Load and parse the cache file. Returns empty dict on any error."""
+    """Load and parse the cache file. Raises loudly if present but unreadable or corrupt."""
     if not cache_path.exists():
         return {}
     try:
         raw = cache_path.read_bytes()
         data = orjson.loads(raw)
-        if not isinstance(data, dict):
-            logger.warning("Cache file is not a JSON object, treating as empty")
-            return {}
-        return data
-    except (orjson.JSONDecodeError, OSError) as exc:
-        logger.warning("Failed to read cache file %s: %s", cache_path, exc)
-        return {}
+    except orjson.JSONDecodeError as exc:
+        msg = f"Failed to parse metrics cache file {cache_path}: {exc}"
+        _emit_error(msg)
+        raise ValueError(msg) from exc
+    except OSError as exc:
+        msg = f"Failed to read metrics cache file {cache_path}: {exc}"
+        _emit_error(msg)
+        raise
+    if not isinstance(data, dict):
+        msg = f"Metrics cache file {cache_path} is not a JSON object (got {type(data).__name__})"
+        _emit_error(msg)
+        raise TypeError(msg)
+    return data
 
 
 def _write_cache_file(cache_path: Path, data: dict[str, Any]) -> None:
@@ -48,7 +65,15 @@ def _write_cache_file(cache_path: Path, data: dict[str, Any]) -> None:
     try:
         os.chmod(cache_path, stat.S_IRUSR | stat.S_IWUSR)  # 0o600
     except OSError as exc:
-        logger.warning("Could not set file permissions on %s: %s", cache_path, exc)
+        msg = f"Could not restrict permissions (0o600) on metrics cache file {cache_path}: {exc}"
+        _emit_error(msg)
+        alert_operator(
+            what="metrics cache permission hardening failed",
+            where="assemblyzero.metrics.cache:_write_cache_file",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence="raising OSError rather than leaving cache file with looser permissions",
+        )
+        raise
 
 
 def load_cached_metrics(
@@ -57,7 +82,7 @@ def load_cached_metrics(
 ) -> RepoMetrics | None:
     """Load cached metrics for a repo if cache entry exists and is not expired.
 
-    Returns None if no cache, expired, or cache file corrupt.
+    Returns None on cache miss or expiry; raises loudly on corrupt cache state.
     """
     path = cache_path or get_cache_path()
     cache_data = _load_cache_file(path)
@@ -70,11 +95,15 @@ def load_cached_metrics(
     expires_at_str = entry.get("expires_at", "")
     try:
         expires_at = datetime.fromisoformat(expires_at_str)
-    except (ValueError, TypeError):
-        logger.warning("Invalid expires_at for %s, treating as expired", repo)
-        return None
+    except (ValueError, TypeError) as exc:
+        msg = (
+            f"Corrupt expires_at {expires_at_str!r} for repo '{repo}' "
+            f"in metrics cache {path}: {exc}"
+        )
+        _emit_error(msg)
+        raise ValueError(msg) from exc
 
-    now = datetime.now(tz=timezone.utc)
+    now = datetime.now(tz=UTC)
     if now >= expires_at:
         logger.debug("Cache miss for %s: expired at %s", repo, expires_at_str)
         return None
@@ -93,7 +122,7 @@ def save_cached_metrics(
     path = cache_path or get_cache_path()
     cache_data = _load_cache_file(path)
 
-    now = datetime.now(tz=timezone.utc)
+    now = datetime.now(tz=UTC)
     expires_at = now + timedelta(minutes=ttl_minutes)
 
     entry: CacheEntry = {

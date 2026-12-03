@@ -8,7 +8,7 @@ from __future__ import annotations
 import base64
 import logging
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from github import Github, GithubException, UnknownObjectException
 from github.ContentFile import ContentFile
@@ -42,13 +42,13 @@ def collect_repo_metrics(
     Uses PyGithub for API access.
     Raises CollectionError if repo is unreachable.
     """
-    try:
-        if github_token:
-            gh = Github(github_token, timeout=30)
-        else:
-            logger.warning("No GitHub token provided. Only public repos accessible.")
-            gh = Github(timeout=30)
+    if not github_token:
+        msg = f"No GitHub token provided for collecting metrics from '{repo_full_name}'"
+        logger.error(msg)
+        raise CollectionError(msg)
 
+    try:
+        gh = Github(github_token, timeout=30)
         repo = gh.get_repo(repo_full_name)
     except UnknownObjectException as exc:
         msg = f"Failed to access repo '{repo_full_name}': {exc.data.get('message', str(exc))}"
@@ -57,7 +57,7 @@ def collect_repo_metrics(
         msg = f"GitHub API error for '{repo_full_name}': {exc.data.get('message', str(exc)) if hasattr(exc, 'data') and exc.data else str(exc)}"
         raise CollectionError(msg) from exc
 
-    now = datetime.now(tz=timezone.utc)
+    now = datetime.now(tz=UTC)
     period_end = now
     period_start = now - timedelta(days=period_days)
 
@@ -164,8 +164,13 @@ def _detect_workflows_from_lld_filenames(repo: Repository) -> dict[str, int]:
                             workflow_counts.get(workflow_type, 0) + 1
                         )
                         break  # One workflow type per file
-        except (UnknownObjectException, GithubException):
+        except UnknownObjectException:
+            logger.debug("Directory %s not found in %s", dir_path, repo.full_name)
             continue
+        except GithubException as exc:
+            msg = f"Failed to list '{dir_path}' in '{repo.full_name}': {exc}"
+            logger.error(msg)
+            raise CollectionError(msg) from exc
 
     return workflow_counts
 
@@ -173,7 +178,7 @@ def _detect_workflows_from_lld_filenames(repo: Repository) -> dict[str, int]:
 def count_lineage_artifacts(repo: Repository) -> int:
     """Count LLD folders in docs/lld/active/ and docs/lld/done/ directories.
 
-    Returns 0 if directories don't exist.
+    Returns 0 if directories don't exist (404). Raises CollectionError on API errors.
     """
     count = 0
     for dir_path in ("docs/lld/active", "docs/lld/done"):
@@ -183,17 +188,23 @@ def count_lineage_artifacts(repo: Repository) -> int:
                 count += len(contents)
             else:
                 count += 1
-        except (UnknownObjectException, GithubException):
+        except UnknownObjectException:
             logger.debug("Directory %s not found in %s", dir_path, repo.full_name)
             continue
+        except GithubException as exc:
+            msg = f"Failed to list lineage directory '{dir_path}' in '{repo.full_name}': {exc}"
+            logger.error(msg)
+            raise CollectionError(msg) from exc
     return count
 
 
 def _get_file_content(content_file: ContentFile) -> str:
     """Decode file content from a GitHub ContentFile."""
-    if content_file.content is not None:
-        return base64.b64decode(content_file.content).decode("utf-8", errors="replace")
-    return ""
+    if content_file.content is None:
+        msg = f"ContentFile '{content_file.path}' has no content"
+        logger.error(msg)
+        raise CollectionError(msg)
+    return base64.b64decode(content_file.content).decode("utf-8", errors="replace")
 
 
 def count_gemini_verdicts(repo: Repository) -> tuple[int, int, int]:
@@ -210,9 +221,13 @@ def count_gemini_verdicts(repo: Repository) -> tuple[int, int, int]:
         reports_contents = repo.get_contents("docs/reports")
         if not isinstance(reports_contents, list):
             reports_contents = [reports_contents]
-    except (UnknownObjectException, GithubException):
+    except UnknownObjectException:
         logger.debug("docs/reports/ not found in %s", repo.full_name)
         return (0, 0, 0)
+    except GithubException as exc:
+        msg = f"Failed to list 'docs/reports' in '{repo.full_name}': {exc}"
+        logger.error(msg)
+        raise CollectionError(msg) from exc
 
     for item in reports_contents:
         if item.type != "dir":
@@ -221,21 +236,28 @@ def count_gemini_verdicts(repo: Repository) -> tuple[int, int, int]:
             dir_contents = repo.get_contents(item.path)
             if not isinstance(dir_contents, list):
                 dir_contents = [dir_contents]
-            for file_item in dir_contents:
-                if not file_item.name.startswith("gemini-") or not file_item.name.endswith(".md"):
-                    continue
-                total += 1
-                try:
-                    content = _get_file_content(file_item)
-                    if _APPROVE_PATTERN.search(content):
-                        approvals += 1
-                    elif _BLOCK_PATTERN.search(content):
-                        blocks += 1
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning(
-                        "Could not read verdict file %s: %s", file_item.path, exc
-                    )
-        except (UnknownObjectException, GithubException):
-            continue
+        except (UnknownObjectException, GithubException) as exc:
+            msg = f"Failed to list report directory '{item.path}' in '{repo.full_name}': {exc}"
+            logger.error(msg)
+            raise CollectionError(msg) from exc
+        for file_item in dir_contents:
+            if not file_item.name.startswith("gemini-") or not file_item.name.endswith(".md"):
+                continue
+            total += 1
+            try:
+                content = _get_file_content(file_item)
+            except CollectionError:
+                raise
+            except Exception as exc:
+                msg = (
+                    f"Failed to read or decode verdict file '{file_item.path}' "
+                    f"in '{repo.full_name}': {exc}"
+                )
+                logger.error(msg)
+                raise CollectionError(msg) from exc
+            if _APPROVE_PATTERN.search(content):
+                approvals += 1
+            elif _BLOCK_PATTERN.search(content):
+                blocks += 1
 
     return (total, approvals, blocks)

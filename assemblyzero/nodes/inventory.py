@@ -3,21 +3,37 @@
 Issue #599: Automatically discovers .md files and updates docs/0003-file-inventory.md.
 """
 
+import logging
+import sys
 from pathlib import Path
 from typing import Any
 
+from assemblyzero.core import alert as _alert
 from assemblyzero.utils.markdown_inventory import (
     InventoryItem,
-    extract_existing_inventory,
     categorize_file,
+    extract_existing_inventory,
     inject_inventory_table,
 )
+
+logger = logging.getLogger(__name__)
+
+
+def alert_operator(*args, **kwargs):
+    return _alert.alert_operator(*args, **kwargs)
+
+
+def _emit_error(message: str) -> None:
+    logger.error("%s", message)
+    print(f"ERROR: {message}", file=sys.stderr, flush=True)
 
 
 def scan_docs_directory(docs_dir: Path) -> list[Path]:
     """Returns a list of all .md files in the docs directory."""
     if not docs_dir.exists() or not docs_dir.is_dir():
-        return []
+        msg = f"Docs directory missing or not a directory: {docs_dir}"
+        _emit_error(msg)
+        raise FileNotFoundError(msg)
     return list(docs_dir.rglob("*.md"))
 
 
@@ -106,11 +122,19 @@ def update_inventory_node(state: dict[str, Any]) -> dict[str, Any]:
             "errors": [],
         }
 
-    except Exception as e:
-        error_msg = f"Failed to update inventory: {str(e)}"
-        print(f"[Inventory] ERROR - {error_msg}")
+    except Exception as e:  # noqa: BLE001 - logged, alerted, returns error_message to route to HALT
+        error_msg = f"Failed to update inventory: {type(e).__name__}: {e}"
+        _emit_error(error_msg)
+        alert_operator(
+            what="update documentation inventory failed",
+            where="assemblyzero.nodes.inventory:update_inventory_node",
+            cause=f"{type(e).__name__}: {e}",
+            consequence="returning error_message to HALT workflow",
+            repo=str(repo_path_str),
+        )
         return {
             "inventory_updated": False,
             "inventory_entries_added": 0,
             "errors": [error_msg],
+            "error_message": error_msg,
         }
