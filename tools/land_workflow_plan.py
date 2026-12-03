@@ -523,7 +523,9 @@ def print_budget(targets: list[dict], max_targets: int | None) -> None:
 
 
 def dry_run(plan: dict, targets: list[dict], owner: str, merge_on_red: bool,
-            max_targets: int | None = None) -> int:
+            max_targets: int | None = None,
+            *,
+            projects_root: Path | None = None) -> int:
     print("DRY-RUN -- no credentials requested, no writes performed.\n")
     src = plan.get("source")
     if src:
@@ -543,6 +545,7 @@ def dry_run(plan: dict, targets: list[dict], owner: str, merge_on_red: bool,
                 continue
             print(f"      {f['workflow']}  <- {f['staged']}  base {f['base_blob'][:10]}  "
                   f"expects `{f['expect']}`")
+        print(f"      checkout {lsw.checkout_path(t['repo'], projects_root)}: would fast-forward main")
     return 0
 
 
@@ -555,10 +558,12 @@ def run(
     max_targets: int | None = None,
     session: Callable | None = None,
     land: Callable[..., str] = land_target,
+    projects_root: Path | None = None,
 ) -> int:
     session = session or classic_pat_session
     landed: list[str] = []
     already: list[str] = []
+    checkout_results: list[lsw.CheckoutResult] = []
     current = "preflight"
     capped = False
 
@@ -590,20 +595,26 @@ def run(
                 outcome = land(pat, plan, t, owner, merge_on_red)
                 (landed if outcome == "landed" else already).append(t["repo"])
                 print(f"  {outcome}")
+                co = lsw.sync_local_checkout(t["repo"], projects_root=projects_root)
+                checkout_results.append(co)
+                print(f"  {co.format_line()}")
         except (LandingStop, requests.RequestException) as exc:
             stopped(exc)
+            lsw.print_checkout_summary(checkout_results)
             return 1
         except Exception as exc:
             stopped(exc)
+            lsw.print_checkout_summary(checkout_results)
             raise
+    checkout_failed = lsw.print_checkout_summary(checkout_results)
     if capped:
         done = len(landed) + len(already)
         print(f"\nStopped at --max-targets {max_targets}: landed {len(landed)}, already "
               f"landed {len(already)}, not reached {len(targets) - done} of {len(targets)}. "
               "Rerun the same command to go on; landed targets are skipped.")
-        return 0
+        return 1 if checkout_failed else 0
     print(f"\nDone: landed {len(landed)}, already landed {len(already)}, of {len(targets)}.")
-    return 0
+    return 1 if checkout_failed else 0
 
 
 def _positive(text: str) -> int:
@@ -640,7 +651,7 @@ def line_buffered_stdout() -> None:
         reconfigure(line_buffering=True)
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, projects_root: Path | None = None) -> int:
     line_buffered_stdout()
     args = parse_args(argv)
     print(f"Reading the plan {args.plan} ...", flush=True)
@@ -649,8 +660,10 @@ def main(argv: list[str] | None = None) -> int:
     print(f"  plan     : {len(plan['targets'])} target(s), "
           f"{sum(len(t['files']) for t in plan['targets'])} file(s); {len(targets)} selected")
     if not args.apply:
-        return dry_run(plan, targets, args.owner, args.merge_on_red, args.max_targets)
-    return run(plan, targets, args.owner, args.merge_on_red, max_targets=args.max_targets)
+        return dry_run(plan, targets, args.owner, args.merge_on_red, args.max_targets,
+                       projects_root=projects_root)
+    return run(plan, targets, args.owner, args.merge_on_red, max_targets=args.max_targets,
+               projects_root=projects_root)
 
 
 if __name__ == "__main__":

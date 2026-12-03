@@ -12,6 +12,7 @@ import base64
 import copy
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -900,3 +901,200 @@ class TestProgress:
                              "  plan     : 1 target(s), 1 file(s); 1 selected",
                              "DRY-RUN -- no credentials requested, no writes performed."]
         assert tl.calls() == []
+
+
+# --- #4732: bring each target's local primary checkout to origin/main -----------------
+
+
+def _git(cwd: Path, *args: str) -> str:
+    hooks = cwd.parent / "no-hooks"
+    p = subprocess.run(
+        [
+            "git", "-c", "user.name=t", "-c", "user.email=t@t",
+            "-c", "init.defaultBranch=main", "-c", "commit.gpgsign=false",
+            "-c", f"core.hooksPath={hooks}", "-C", str(cwd), *args,
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert p.returncode == 0, p.stderr
+    return p.stdout.strip()
+
+
+def _make_repo_pair(projects_root: Path, repo_name: str, monkeypatch) -> tuple[Path, Path]:
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(projects_root))
+    origins = projects_root / "_origins"
+    origins.mkdir(exist_ok=True)
+    bare = origins / f"{repo_name}.git"
+    seed = origins / f"{repo_name}-seed"
+    seed.mkdir()
+    _git(origins, "init", "--bare", str(bare))
+    _git(seed, "init")
+    (seed / "README.md").write_text("initial\n", encoding="utf-8")
+    _git(seed, "add", "README.md")
+    _git(seed, "commit", "-m", "initial")
+    _git(seed, "push", str(bare), "main")
+    checkout = projects_root / repo_name
+    _git(projects_root, "clone", str(bare), str(checkout))
+    return checkout, bare
+
+
+def _push_origin_commit(bare: Path, tmp_path: Path, filename: str, content: str,
+                        tag: str = "upstream") -> str:
+    clone = tmp_path / f"_pusher-{tag}"
+    _git(tmp_path, "clone", str(bare), str(clone))
+    target_file = clone / filename
+    target_file.parent.mkdir(parents=True, exist_ok=True)
+    target_file.write_text(content, encoding="utf-8")
+    _git(clone, "add", filename)
+    _git(clone, "commit", "-m", f"commit {tag}")
+    _git(clone, "push", "origin", "main")
+    return _git(clone, "rev-parse", "HEAD")
+
+
+class TestCheckoutParityPlanLander:
+    """#4732 Tests 1-7 and AC1-AC5 against real git repos under tmp_path."""
+
+    def test_t1_main_behind_is_fast_forwarded(self, gh, tmp_path, monkeypatch, capsys):
+        checkout, bare = _make_repo_pair(tmp_path, "alpha", monkeypatch)
+        old7 = _git(checkout, "rev-parse", "--short=7", "HEAD")
+        upstream = _push_origin_commit(bare, tmp_path, "new.txt", "ok\n", "p1")
+        stage(gh, "alpha")
+        plan = lwp.validate_plan(plan_for(target("alpha", 7)))
+
+        rc = lwp.run(plan, plan["targets"], "o", False, session=Session(), projects_root=tmp_path)
+        out = capsys.readouterr().out
+        assert rc == 0
+        assert f"checkout {checkout}: fast-forwarded {old7}..{upstream[:7]}" in out
+        assert "Checkouts not brought to origin/main:" not in out
+        assert _git(checkout, "rev-parse", "HEAD") == upstream
+        assert _git(checkout, "branch", "--show-current") == "main"
+
+    def test_t2_other_branch_untouched_and_exit_unchanged(self, gh, tmp_path, monkeypatch, capsys):
+        checkout, bare = _make_repo_pair(tmp_path, "alpha", monkeypatch)
+        _git(checkout, "checkout", "-b", "topic")
+        orig_head = _git(checkout, "rev-parse", "HEAD")
+        _push_origin_commit(bare, tmp_path, "new.txt", "ok\n", "p2")
+        stage(gh, "alpha")
+        plan = lwp.validate_plan(plan_for(target("alpha", 7)))
+
+        rc = lwp.run(plan, plan["targets"], "o", False, session=Session(), projects_root=tmp_path)
+        out = capsys.readouterr().out
+        assert rc == 0
+        assert f"checkout {checkout}: left behind -- on branch topic, not main" in out
+        assert "Checkouts not brought to origin/main:" in out
+        assert _git(checkout, "branch", "--show-current") == "topic"
+        assert _git(checkout, "rev-parse", "HEAD") == orig_head
+
+    def test_t3_local_commit_ahead_refused_and_exits_nonzero(self, gh, tmp_path, monkeypatch, capsys):
+        checkout, bare = _make_repo_pair(tmp_path, "alpha", monkeypatch)
+        (checkout / "local.txt").write_text("local\n", encoding="utf-8")
+        _git(checkout, "add", "local.txt")
+        _git(checkout, "commit", "-m", "local")
+        orig_head = _git(checkout, "rev-parse", "HEAD")
+        _push_origin_commit(bare, tmp_path, "remote.txt", "remote\n", "p3")
+        stage(gh, "alpha")
+        plan = lwp.validate_plan(plan_for(target("alpha", 7)))
+
+        rc = lwp.run(plan, plan["targets"], "o", False, session=Session(), projects_root=tmp_path)
+        out = capsys.readouterr().out
+        assert rc == 1
+        assert f"checkout {checkout}: left behind -- " in out
+        assert "Checkouts not brought to origin/main:" in out
+        assert str(checkout) in out.split("Checkouts not brought to origin/main:")[1]
+        assert _git(checkout, "rev-parse", "HEAD") == orig_head
+        assert _git(checkout, "branch", "--show-current") == "main"
+
+    def test_t4_dirty_incoming_file_survives_byte_for_byte_and_exits_nonzero(
+        self, gh, tmp_path, monkeypatch, capsys
+    ):
+        checkout, bare = _make_repo_pair(tmp_path, "alpha", monkeypatch)
+        dirty_bytes = b"keep these bytes\nuntouched\n"
+        (checkout / "README.md").write_bytes(dirty_bytes)
+        orig_head = _git(checkout, "rev-parse", "HEAD")
+        _push_origin_commit(bare, tmp_path, "README.md", "upstream\n", "p4")
+        stage(gh, "alpha")
+        plan = lwp.validate_plan(plan_for(target("alpha", 7)))
+
+        rc = lwp.run(plan, plan["targets"], "o", False, session=Session(), projects_root=tmp_path)
+        out = capsys.readouterr().out
+        assert rc == 1
+        assert f"checkout {checkout}: left behind -- " in out
+        assert "Checkouts not brought to origin/main:" in out
+        assert (checkout / "README.md").read_bytes() == dirty_bytes
+        assert _git(checkout, "rev-parse", "HEAD") == orig_head
+
+    def test_t5_missing_checkout_reported_and_exit_unchanged(self, gh, tmp_path, capsys):
+        stage(gh, "alpha")
+        plan = lwp.validate_plan(plan_for(target("alpha", 7)))
+        expected = tmp_path / "alpha"
+
+        rc = lwp.run(plan, plan["targets"], "o", False, session=Session(), projects_root=tmp_path)
+        out = capsys.readouterr().out
+        assert rc == 0
+        assert f"checkout {expected}: left behind -- checkout absent" in out
+        assert "Checkouts not brought to origin/main:" in out
+
+    def test_t6_dry_run_starts_no_git_and_names_each_checkout(self, tmp_path, monkeypatch, capsys):
+        path = tmp_path / "plan.json"
+        path.write_text(json.dumps(plan_for(target("alpha", 7), target("beta", 9))), encoding="utf-8")
+        started: list[object] = []
+
+        def _forbid_popen(self_proc, args, *rest, **kwargs):
+            started.append(args)
+            raise AssertionError(f"dry run must not start git: {args!r}")
+
+        monkeypatch.setattr(subprocess.Popen, "__init__", _forbid_popen)
+        rc = lwp.main(["--plan", str(path)], projects_root=tmp_path)
+        out = capsys.readouterr().out
+        assert rc == 0
+        assert started == []
+        assert str(tmp_path / "alpha") in out
+        assert str(tmp_path / "beta") in out
+
+    def test_t7_already_target_still_fast_forwards_behind_checkout(self, gh, tmp_path, monkeypatch, capsys):
+        checkout, bare = _make_repo_pair(tmp_path, "alpha", monkeypatch)
+        upstream = _push_origin_commit(bare, tmp_path, "already.txt", "ok\n", "p7")
+        stage(gh, "alpha", live=COPY)  # already matches staged -> outcome == "already"
+        plan = lwp.validate_plan(plan_for(target("alpha", 7)))
+
+        rc = lwp.run(plan, plan["targets"], "o", False, session=Session(), projects_root=tmp_path)
+        out = capsys.readouterr().out
+        assert rc == 0
+        assert "already" in out
+        assert "fast-forwarded" in out
+        assert _git(checkout, "rev-parse", "HEAD") == upstream
+
+    def test_r9_ac5_checkout_failure_continues_landing_and_summary_lists_only_left_behind(
+        self, gh, tmp_path, monkeypatch, capsys
+    ):
+        # alpha fails ff (ahead+behind), beta succeeds (behind), gamma skipped (other branch)
+        alpha, bare_a = _make_repo_pair(tmp_path, "alpha", monkeypatch)
+        (alpha / "local.txt").write_text("local\n", encoding="utf-8")
+        _git(alpha, "add", "local.txt")
+        _git(alpha, "commit", "-m", "local")
+        _push_origin_commit(bare_a, tmp_path, "remote.txt", "r\n", "pa")
+
+        beta, bare_b = _make_repo_pair(tmp_path, "beta", monkeypatch)
+        beta_upstream = _push_origin_commit(bare_b, tmp_path, "b.txt", "b\n", "pb")
+
+        gamma, bare_g = _make_repo_pair(tmp_path, "gamma", monkeypatch)
+        _git(gamma, "checkout", "-b", "other")
+        _push_origin_commit(bare_g, tmp_path, "g.txt", "g\n", "pg")
+
+        for repo in ("alpha", "beta", "gamma"):
+            stage(gh, repo)
+        plan = lwp.validate_plan(plan_for(target("alpha", 7), target("beta", 9), target("gamma", 11)))
+
+        rc = lwp.run(plan, plan["targets"], "o", False, session=Session(), projects_root=tmp_path)
+        out = capsys.readouterr().out
+        # All three targets landed despite alpha's checkout failure (R9)
+        assert [w[1] for w in gh.writes if w[0] == "merge"] == ["alpha", "beta", "gamma"]
+        assert _git(beta, "rev-parse", "HEAD") == beta_upstream
+        assert rc == 1
+        # End-of-run summary lists ONLY alpha and gamma, never beta (AC5)
+        summary = out.split("Checkouts not brought to origin/main:")[1]
+        assert str(alpha) in summary
+        assert str(gamma) in summary
+        assert str(beta) not in summary
