@@ -126,10 +126,16 @@ def test_two_present_and_one_missing(tmp_path, monkeypatch):
     assert repo_drift_check.extract_repo_names(text) == ["one", "two", "gone"]
 
 
-def test_the_root_is_derived_not_spelled():
+def test_the_root_is_derived_not_spelled(tmp_path, monkeypatch):
+    from assemblyzero.core import projects_root as pr
+
     source = Path(repo_drift_check.__file__).read_text(encoding="utf-8")
     assert not re.search(r"""Path\(\s*["'][A-Za-z]:""", source)
-    assert repo_drift_check.PROJECTS_ROOT == Path(repo_drift_check.__file__).resolve().parents[2]
+    assert repo_drift_check.PROJECTS_ROOT == pr.PROJECTS
+
+    # Without a host config pointer, the fallback derives the checkout's parent (#4826).
+    monkeypatch.setattr(pr, "CONFIG_PATH", tmp_path / "no-config.json")
+    assert pr.PROJECTS == Path(repo_drift_check.__file__).resolve().parents[2]
 
 
 def test_extract_repo_names_keeps_suffix_name_when_full_path_exists(tmp_path, monkeypatch):
@@ -152,7 +158,7 @@ def test_run_git_returns_timeout_code_on_subprocess_timeout(tmp_path):
         "run",
         side_effect=subprocess.TimeoutExpired(cmd="git", timeout=30),
     ):
-        rc, stdout, stderr = repo_drift_check._run_git(["status"], tmp_path)
+        rc, _stdout, stderr = repo_drift_check._run_git(["status"], tmp_path)
     assert rc == 124
     assert "timeout" in stderr
 

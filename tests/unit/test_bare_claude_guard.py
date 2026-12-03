@@ -1,7 +1,9 @@
-"""Drive the installed bare-claude guard with real PreToolUse JSON (#1734, #3686).
+"""Drive the installed bare-claude guard with real PreToolUse JSON (#1734, #3686, #4826).
 
 Each case pipes a JSON payload through the actual bash script via subprocess.
-exit 0 = allowed, exit 2 = blocked.
+Allowed calls exit 0 with no deny JSON; blocked calls either emit a PreToolUse
+JSON deny payload on stdout with exit 0 (#3585 when jq is installed) or exit 2
+with the reason on stderr.
 
 WHICH COPY THIS DRIVES, AND WHY IT CHANGED (#3686)
 --------------------------------------------------
@@ -41,7 +43,7 @@ def run_hook(command: str | None) -> subprocess.CompletedProcess:
     if command is not None:
         payload["tool_input"] = {"command": command}
     return subprocess.run(
-        ["bash", str(HOOK)], input=json.dumps(payload),
+        ["bash", str(HOOK)], check=False, input=json.dumps(payload),
         capture_output=True, text=True, timeout=15,
     )
 
@@ -80,26 +82,57 @@ ALLOWED = [
 ]
 
 
+def _block_reason(proc: subprocess.CompletedProcess) -> str | None:
+    """Return the refusal reason when the hook blocked the call, else None (#4826).
+
+    Supports both PreToolUse block signals:
+    - JSON deny on stdout with exit 0 (installed quiet wrapper when jq is present)
+    - Legacy exit 2 with the reason on stderr
+    """
+    if proc.returncode == 2:
+        return proc.stderr
+    if proc.returncode == 0 and proc.stdout.strip():
+        try:
+            payload = json.loads(proc.stdout)
+        except json.JSONDecodeError:
+            return None
+        hook_out = payload.get("hookSpecificOutput") if isinstance(payload, dict) else None
+        if (
+            isinstance(hook_out, dict)
+            and hook_out.get("hookEventName") == "PreToolUse"
+            and hook_out.get("permissionDecision") == "deny"
+        ):
+            return str(hook_out.get("permissionDecisionReason") or "")
+    return None
+
+
 @pytest.mark.parametrize("cmd", BLOCKED)
 def test_blocked(cmd):
     proc = run_hook(cmd)
-    assert proc.returncode == 2, f"should block: {cmd!r}\nstderr={proc.stderr}"
-    assert "bare-claude-guard" in proc.stderr
+    reason = _block_reason(proc)
+    assert reason is not None, (
+        f"should block: {cmd!r}\nrc={proc.returncode}\nstdout={proc.stdout}\nstderr={proc.stderr}"
+    )
+    assert "bare-claude-guard" in reason
 
 
 @pytest.mark.parametrize("cmd", ALLOWED)
 def test_allowed(cmd):
     proc = run_hook(cmd)
     assert proc.returncode == 0, f"should allow: {cmd!r}\nstderr={proc.stderr}"
+    assert _block_reason(proc) is None, f"should allow: {cmd!r}\nstdout={proc.stdout}"
 
 
 def test_missing_tool_input_allows():
-    assert run_hook(None).returncode == 0
+    proc = run_hook(None)
+    assert proc.returncode == 0
+    assert _block_reason(proc) is None
 
 
 def test_malformed_json_allows_fail_open():
     proc = subprocess.run(
-        ["bash", str(HOOK)], input="not json at all",
+        ["bash", str(HOOK)], check=False, input="not json at all",
         capture_output=True, text=True, timeout=15,
     )
     assert proc.returncode == 0
+    assert _block_reason(proc) is None
