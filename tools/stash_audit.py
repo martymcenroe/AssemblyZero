@@ -47,9 +47,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 # #2367: before anything prints. Stashed paths and diffs carry arbitrary text.
-from assemblyzero.core.utf8_console import install as _install_utf8_console  # noqa: E402
+from assemblyzero.core.utf8_console import install as _install_utf8_console
 
 _install_utf8_console()
+
+from assemblyzero.core import alert
 
 EXIT_ACCOUNTED = 0
 EXIT_UNACCOUNTED = 1
@@ -71,6 +73,7 @@ def git(repo: Path, *args: str) -> str:
         text=True,
         encoding="utf-8",
         errors="replace",
+        check=False,
     )
     if result.returncode != 0:
         raise AuditError(
@@ -112,6 +115,7 @@ def blob(repo: Path, rev: str, path: str) -> bytes | None:
     result = subprocess.run(
         ["git", "-C", str(repo), "show", f"{rev}:{path}"],
         capture_output=True,
+        check=False,
     )
     return result.stdout if result.returncode == 0 else None
 
@@ -235,6 +239,12 @@ def main(argv: list[str] | None = None) -> int:
     except AuditError as exc:
         print(f"ERROR -- the stash audit could not run: {exc}", file=sys.stderr)
         print("Nothing about this stash has been verified.", file=sys.stderr)
+        alert.alert_operator(
+            what="stash audit could not run",
+            where="tools/stash_audit.py:main",
+            cause=f"AuditError: {exc}",
+            consequence="exited 2; nothing about this stash has been verified",
+        )
         return EXIT_ERROR
 
     print(render(findings, args.stash, args.ref), end="", flush=True)

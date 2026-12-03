@@ -15,10 +15,10 @@ TOOLS = Path(__file__).resolve().parents[2] / "tools"
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
-import heal_report  # noqa: E402
-import speedrun_roll as sr  # noqa: E402
+import heal_report
+import speedrun_roll as sr
 
-from assemblyzero.speedrun.healing import (  # noqa: E402
+from assemblyzero.speedrun.healing import (
     heals_path,
     is_per_roll,
     read_heals,
@@ -75,6 +75,9 @@ class TestReport:
     def test_an_empty_ledger_says_so_with_the_cold_start_rule(
         self, tmp_path, capsys
     ):
+        ledger = heals_path(tmp_path)
+        ledger.parent.mkdir(parents=True, exist_ok=True)
+        ledger.write_text("", encoding="utf-8")
         assert heal_report.main(["--repo", str(tmp_path)]) == 0
         out = capsys.readouterr().out
         assert "No heal records" in out
@@ -130,6 +133,7 @@ def _git(repo, *args):
     result = subprocess.run(
         ["git", "-C", str(repo), *args],
         capture_output=True, text=True, encoding="utf-8", errors="replace",
+        check=False,
     )
     assert result.returncode == 0, f"git {' '.join(args)}: {result.stderr}"
     return result

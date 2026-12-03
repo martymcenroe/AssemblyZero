@@ -21,7 +21,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "tools"))
 
-import _gate  # noqa: E402
+import _gate
 
 
 @pytest.fixture
@@ -57,9 +57,9 @@ def test_wrong_phrase_exits_2(tmp_log, capsys):
     with pytest.raises(SystemExit) as exc:
         _gate.require_confirmation("delete-protection", "martymcenroe/foo", stream=stream)
     assert exc.value.code == _gate.EXIT_REFUSED == 2
-    out = capsys.readouterr().out
-    assert "Confirmation failed" in out
-    assert "Aborting. No changes made." in out
+    err = capsys.readouterr().err
+    assert "Confirmation failed" in err
+    assert "Aborting. No changes made." in err
 
 
 def test_wrong_phrase_logs_refusal(tmp_log):

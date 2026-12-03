@@ -25,11 +25,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 # #2367: before anything prints. Ledger records quote checker and model prose.
-from assemblyzero.core.utf8_console import install as _install_utf8_console  # noqa: E402
+from assemblyzero.core.utf8_console import install as _install_utf8_console
 
 _install_utf8_console()
 
-from assemblyzero.speedrun.healing import (  # noqa: E402
+from assemblyzero.core import alert
+from assemblyzero.speedrun.healing import (
     heals_path,
     is_per_roll,
     read_heals,
@@ -152,10 +153,45 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     repo_root = Path(args.repo).resolve()
-    records = read_heals(repo_root)
+    if not repo_root.is_dir():
+        cause = f"target repo is not a directory: {repo_root}"
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="heal report target repo missing",
+            where="tools/heal_report.py:main",
+            cause=cause,
+            consequence="heal report aborted with exit 2",
+        )
+        return 2
+
+    ledger = heals_path(repo_root)
+    if not ledger.exists():
+        cause = f"healing ledger missing at {ledger}"
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="healing ledger missing",
+            where="tools/heal_report.py:main",
+            cause=cause,
+            consequence="heal report aborted with exit 1",
+        )
+        return 1
+
+    try:
+        records = read_heals(repo_root)
+    except OSError as exc:
+        cause = f"cannot read healing ledger {ledger}: {exc}"
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="healing ledger unreadable",
+            where="tools/heal_report.py:main",
+            cause=cause,
+            consequence="heal report aborted with exit 1",
+        )
+        return 1
+
     if not records:
         print(
-            f"No heal records at {heals_path(repo_root)}.\n"
+            f"No heal records at {ledger}.\n"
             "Either nothing has needed healing since the ledger landed, or "
             "no roll has run since. An empty ledger is a real answer; during "
             "cold start, grep the events logs by hand (standard 0025's rule: "

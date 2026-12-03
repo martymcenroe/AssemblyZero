@@ -32,7 +32,14 @@ lockfile. That is what these helpers enumerate.
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
+
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from assemblyzero.core import alert
 
 # A lockfile is what makes a directory reachable by security updates; a
 # package.json alone (no lock) is not a dependency tree GitHub will bump.
@@ -65,10 +72,36 @@ def npm_test_script(pkg_dir: Path) -> str | None:
     try:
         with pkg.open("rb") as f:
             data = json.load(f)
-    except (json.JSONDecodeError, OSError, UnicodeDecodeError):
-        return None
+    except OSError as exc:
+        cause = f"cannot read npm manifest {pkg}: {type(exc).__name__}: {exc}"
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="npm manifest unreadable",
+            where="tools/_npm_manifest.py:npm_test_script",
+            cause=cause,
+            consequence="raising OSError to caller",
+        )
+        raise OSError(cause) from exc
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        cause = f"cannot parse npm manifest {pkg}: {type(exc).__name__}: {exc}"
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="npm manifest unparseable",
+            where="tools/_npm_manifest.py:npm_test_script",
+            cause=cause,
+            consequence="raising ValueError to caller",
+        )
+        raise ValueError(cause) from exc
     if not isinstance(data, dict):
-        return None
+        cause = f"npm manifest {pkg} is not a JSON object (got {type(data).__name__})"
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="npm manifest has unexpected JSON root type",
+            where="tools/_npm_manifest.py:npm_test_script",
+            cause=cause,
+            consequence="raising ValueError to caller",
+        )
+        raise ValueError(cause)  # noqa: TRY004 -- ledger #4639 specifies ValueError
     script = (data.get("scripts") or {}).get("test")
     if not isinstance(script, str) or not script.strip():
         return None

@@ -16,7 +16,7 @@ import pytest
 TOOLS = Path(__file__).resolve().parents[2] / "tools"
 sys.path.insert(0, str(TOOLS))
 
-import _npm_manifest as npm  # noqa: E402
+import _npm_manifest as npm
 
 # #4743: one test here loads tools/dependabot_review.py, so no test here may
 # start `gh`, or git against a network remote.
@@ -60,11 +60,12 @@ def test_absent_empty_or_non_string_is_not_runnable(tmp_path, scripts):
 
 
 def test_unreadable_manifest_is_conservative(tmp_path):
-    """Cannot evaluate means report as missing — prompts a look, never a pass."""
+    """Unparseable package.json raises loudly naming the manifest (#4639)."""
     d = tmp_path / "a"
     d.mkdir()
     (d / "package.json").write_text("{ not json", encoding="utf-8")
-    assert npm.npm_test_script(d) is None
+    with pytest.raises(ValueError, match="package.json"):
+        npm.npm_test_script(d)
 
 
 def test_missing_manifest_is_not_runnable(tmp_path):
