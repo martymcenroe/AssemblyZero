@@ -204,6 +204,7 @@ def generate_test_report(
     metadata: TestReportMetadata,
     test_output: str,
     repo_root: Path | None = None,
+    skipped_projects: list[str] | None = None,
 ) -> Path:
     """Generate test report markdown file.
 
@@ -221,6 +222,14 @@ def generate_test_report(
     reports_dir.mkdir(parents=True, exist_ok=True)
 
     report_path = reports_dir / f"{issue_number}-test-report.md"
+
+    skipped_block = ""
+    if skipped_projects:
+        bullets = "\n".join(f"- {note}" for note in skipped_projects)
+        skipped_block = (
+            "\n## Full-Suite Skipped Projects\n\n"
+            f"{bullets}\n"
+        )
 
     # Generate markdown report
     report_content = f"""# Test Report: Issue #{issue_number}
@@ -247,7 +256,7 @@ def generate_test_report(
 ## Implementation Files
 
 {chr(10).join(f"- `{f}`" for f in metadata["implementation_files"])}
-
+{skipped_block}
 ## Test Output
 
 ```

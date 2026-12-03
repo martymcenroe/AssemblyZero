@@ -765,13 +765,15 @@ GATE_REGISTRY: tuple[Gate, ...] = (
     Gate(
         "impl.test_file_unowned", "impl", JUDGES_UPSTREAM, ACTION_HALT,
         "A test file N4 wrote that no",
-        _s(f"{_TS}/nodes/implementation/orchestrator.py::_halt_test_file_unowned::return", 0),
+        _s(f"{_TS}/nodes/implementation/orchestrator.py::_halt_test_file_unowned::return", 0)
+        + _s(f"{_TS}/nodes/implementation/orchestrator.py::implement_code::return", 2),
         decided_in=f"{_TS}/framework_ownership.py::owner_of",
         created_by="#4245 (operator ruling 2026-10-06: ADR 0236 accepted, every failure stops)",
         notes="N4 wrote a test file (a Python test under tests/, or a .test.ts, "
               ".test.js, .spec.ts or .spec.js) that no framework of the run runs, "
-              "or that two would. N4 used to register Python tests alone, so a "
-              "TypeScript test it wrote never ran and a regression in it passed",
+              "or that two would (#4245); or N4 could not determine a framework's "
+              "test locations from its config (#4697), so test-file protection "
+              "cannot decide which files are tests",
     ),
     Gate(
         "impl.framework_unresolved", "impl", JUDGES_INFRASTRUCTURE, ACTION_HALT,

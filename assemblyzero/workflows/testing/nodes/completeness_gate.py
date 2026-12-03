@@ -231,6 +231,7 @@ def completeness_gate(state: TestingWorkflowState) -> dict[str, Any]:
             implementation_files=implementation_files,
             completeness_result=ast_result,
             repo_root=repo_root,
+            full_suite_skipped_projects=state.get("full_suite_skipped_projects") or None,
         )
     except CompletenessGateError as exc:
         return _cannot_check(f"the implementation report for {where}: {exc}")

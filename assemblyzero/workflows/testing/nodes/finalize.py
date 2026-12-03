@@ -26,6 +26,9 @@ from assemblyzero.workflows.testing.audit import (
     save_test_report_metadata,
 )
 from assemblyzero.workflows.testing.circuit_breaker import budget_summary
+from assemblyzero.workflows.testing.completeness.report_generator import (
+    append_skipped_projects_to_implementation_report,
+)
 from assemblyzero.workflows.testing.state import TestingWorkflowState
 
 logger = logging.getLogger(__name__)
@@ -245,12 +248,22 @@ def finalize(state: TestingWorkflowState) -> dict[str, Any]:
         "e2e_passed": e2e_passed,
     }
 
+    skipped_projects = list(state.get("full_suite_skipped_projects") or [])
+    if skipped_projects:
+        impl_report_str = state.get("implementation_report_path") or ""
+        if impl_report_str:
+            append_skipped_projects_to_implementation_report(
+                Path(impl_report_str),
+                skipped_projects,
+            )
+
     # Generate test report
     report_path = generate_test_report(
         issue_number=issue_number,
         metadata=metadata,
         test_output=green_output,
         repo_root=repo_root,
+        skipped_projects=skipped_projects or None,
     )
     print(f"    Test report: {report_path}")
 

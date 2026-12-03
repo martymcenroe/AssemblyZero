@@ -52,6 +52,10 @@ from assemblyzero.workflows.testing.framework_ownership import (
     run_frameworks,
 )
 from assemblyzero.workflows.testing.state import TestingWorkflowState
+from assemblyzero.workflows.testing.test_locations import (
+    TestLocationError,
+    build_test_matcher,
+)
 
 from .claude_client import (
     ImplementationError,
@@ -880,6 +884,21 @@ def implement_code(state: TestingWorkflowState) -> dict[str, Any]:
             "implementation_files": [],
         }
 
+    # #4697: determine each configured framework's test locations up front.
+    # Never silently fall back to treating nothing as a test file; stop loudly
+    # naming the framework if any framework's config cannot be resolved.
+    try:
+        test_matcher = build_test_matcher(state, repo_root)
+    except TestLocationError as exc:
+        message = (
+            f"Implementation stopped: cannot determine test file locations: {exc} (#4697)"
+        )
+        print(f"    [ERROR] {message}", file=sys.stderr)
+        return {
+            "error_message": message,
+            "implementation_files": [],
+        }
+
     # Read test content for context
     test_content = ""
     for tf in test_files:
@@ -1142,7 +1161,10 @@ def implement_code(state: TestingWorkflowState) -> dict[str, Any]:
     # test file. When every file the failures name is a test file, the code
     # under test is the planned source those tests import, and #2851's skip
     # must not keep it from the edit.
-    if attributed_paths and all(is_test_path(p) for p in attributed_paths):
+    if attributed_paths and all(
+        test_matcher.is_protected_test_file(p) or is_test_path(p)
+        for p in attributed_paths
+    ):
         exercised = exercised_sources(attributed_paths, loop_paths, repo_root) - attributed_paths
         if exercised:
             print(
@@ -1211,7 +1233,7 @@ def implement_code(state: TestingWorkflowState) -> dict[str, Any]:
         if revision_error_context and filepath in routed:
             file_error_context = decline_note(*routed[filepath]) + revision_error_context
 
-        if freeze_tests and filepath.replace("\\", "/").startswith("tests/"):
+        if freeze_tests and test_matcher.is_protected_test_file(filepath):
             target_path = repo_root / filepath
             if target_path.is_file():
                 completed_files.append(
@@ -1444,9 +1466,9 @@ def implement_code(state: TestingWorkflowState) -> dict[str, Any]:
                 run_files=run_files,
                 repo_root=repo_root,
                 planned_paths=planned_paths,
-                # #2866, as below: a test file a fix cannot patch stays as it is.
+                # #2866, #4697: a test file a fix cannot patch stays as it is.
                 leave_unchanged_on_failure=bool(revision_error_context) and (
-                    filepath.replace("\\", "/").split("/")[0] in ("tests", "test")
+                    test_matcher.is_protected_test_file(filepath)
                 ),
             )
             code = outcome.code
@@ -1501,7 +1523,7 @@ def implement_code(state: TestingWorkflowState) -> dict[str, Any]:
             if (
                 code is None
                 and target_path.exists()
-                and filepath.replace("\\", "/").split("/")[0] in ("tests", "test")
+                and test_matcher.is_protected_test_file(filepath)
             ):
                 kept = _read_or_stop(
                     target_path, "a test file left as it is, the context for later files"
@@ -1543,7 +1565,8 @@ def implement_code(state: TestingWorkflowState) -> dict[str, Any]:
         if (
             iteration_count > 0
             and prior_text
-            and filepath.replace("\\", "/").split("/")[0] in ("tests", "test")
+            and filepath.endswith(".py")
+            and test_matcher.is_protected_test_file(filepath)
         ):
             contract = set(state.get("contract_tests") or []) or passing_test_names(
                 green_phase_output
