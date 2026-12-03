@@ -1788,73 +1788,90 @@ def create_python_project(
     # created here have no entry point and no PyPI URLs — fine for
     # internal-only packages, broken for "pip install <pkg> && <pkg>"
     # workflows like the boostgauge speed-run.
-    if not enable_pypi:
-        return True
-
-    # Step 5: src/<module>/__init__.py + __main__.py
-    package_dir = project_path / "src" / module_name
-    try:
-        package_dir.mkdir(parents=True, exist_ok=True)
-        init_file = package_dir / "__init__.py"
-        if not init_file.exists():
-            init_file.write_text(
-                _PACKAGE_INIT_BODY.format(module=module_name),
-                encoding="utf-8",
-            )
-        main_file = package_dir / "__main__.py"
-        if not main_file.exists():
-            main_file.write_text(
-                _PACKAGE_MAIN_BODY.format(module=module_name),
-                encoding="utf-8",
-            )
-    except OSError as e:
-        return _bootstrap_fail(f"write src/{module_name}/ skeleton", str(e))
-
-    # Step 6: inject packages directive + append PyPI blocks. Three
-    # mutations to the freshly-poetry-init'd pyproject.toml:
-    #   (a) inject `packages = [{include = "<module>", from = "src"}]`
-    #       into [tool.poetry] so `poetry build` finds the src-layout
-    #       package.
-    #   (b) append [tool.poetry.scripts] mapping <module> -> main().
-    #   (c) append [tool.poetry.urls] populated from {github_user}/{repo}.
-    # When github_user == "owner" (--no-github mode), the URLs use the
-    # placeholder; the caller must hand-edit them before the first
-    # tag push, but the structural scaffold is in place either way.
-    try:
-        current = pyproject.read_text(encoding="utf-8")
-
-        # (a) Inject packages directive after the description line.
-        # poetry init always emits `description = "..."` in [tool.poetry].
-        packages_line = (
-            f'packages = [{{include = "{module_name}", from = "src"}}]'
-        )
-        if packages_line not in current:
-            new_text, n_subs = re.subn(
-                r'(^description\s*=.*$)',
-                lambda m: m.group(1) + "\n" + packages_line,
-                current,
-                count=1,
-                flags=re.MULTILINE,
-            )
-            if n_subs == 0:
-                return _bootstrap_fail(
-                    "inject packages directive",
-                    "could not find description line in pyproject.toml to anchor packages directive",
+    if enable_pypi:
+        # Step 5: src/<module>/__init__.py + __main__.py
+        package_dir = project_path / "src" / module_name
+        try:
+            package_dir.mkdir(parents=True, exist_ok=True)
+            init_file = package_dir / "__init__.py"
+            if not init_file.exists():
+                init_file.write_text(
+                    _PACKAGE_INIT_BODY.format(module=module_name),
+                    encoding="utf-8",
                 )
-            current = new_text
+            main_file = package_dir / "__main__.py"
+            if not main_file.exists():
+                main_file.write_text(
+                    _PACKAGE_MAIN_BODY.format(module=module_name),
+                    encoding="utf-8",
+                )
+        except OSError as e:
+            return _bootstrap_fail(f"write src/{module_name}/ skeleton", str(e))
 
-        # (b) + (c) Append scripts + urls blocks.
-        github_user_repo = f"{github_user}/{package_name}"
-        block = _PYPROJECT_PYPI_BLOCK.format(
-            module=module_name,
-            github_user_repo=github_user_repo,
+        # Step 6: inject packages directive + append PyPI blocks. Three
+        # mutations to the freshly-poetry-init'd pyproject.toml:
+        #   (a) inject `packages = [{include = "<module>", from = "src"}]`
+        #       into [tool.poetry] so `poetry build` finds the src-layout
+        #       package.
+        #   (b) append [tool.poetry.scripts] mapping <module> -> main().
+        #   (c) append [tool.poetry.urls] populated from {github_user}/{repo}.
+        # When github_user == "owner" (--no-github mode), the URLs use the
+        # placeholder; the caller must hand-edit them before the first
+        # tag push, but the structural scaffold is in place either way.
+        try:
+            current = pyproject.read_text(encoding="utf-8")
+
+            # (a) Inject packages directive after the description line.
+            # poetry init always emits `description = "..."` in [tool.poetry].
+            packages_line = (
+                f'packages = [{{include = "{module_name}", from = "src"}}]'
+            )
+            if packages_line not in current:
+                new_text, n_subs = re.subn(
+                    r'(^description\s*=.*$)',
+                    lambda m: m.group(1) + "\n" + packages_line,
+                    current,
+                    count=1,
+                    flags=re.MULTILINE,
+                )
+                if n_subs == 0:
+                    return _bootstrap_fail(
+                        "inject packages directive",
+                        "could not find description line in pyproject.toml to anchor packages directive",
+                    )
+                current = new_text
+
+            # (b) + (c) Append scripts + urls blocks.
+            github_user_repo = f"{github_user}/{package_name}"
+            block = _PYPROJECT_PYPI_BLOCK.format(
+                module=module_name,
+                github_user_repo=github_user_repo,
+            )
+            if "[tool.poetry.scripts]" not in current:
+                current = current.rstrip() + "\n" + block
+
+            pyproject.write_text(current, encoding="utf-8")
+        except OSError as e:
+            return _bootstrap_fail("write PyPI pyproject.toml additions", str(e))
+
+    # Step 7: regenerate poetry.lock after the last pyproject.toml mutation
+    # (#4518) so `poetry check --lock` exits 0 on the repo's initial commit,
+    # both with and without the PyPI scaffold.
+    lock_cmd = ["poetry", "lock"]
+    try:
+        r = run_command(
+            lock_cmd, cwd=project_path, check=False, timeout=POETRY_ADD_TIMEOUT_SECONDS,
         )
-        if "[tool.poetry.scripts]" not in current:
-            current = current.rstrip() + "\n" + block
-
-        pyproject.write_text(current, encoding="utf-8")
+        if r.returncode != 0:
+            detail = (r.stderr or r.stdout or f"exit {r.returncode}").strip()
+            return _bootstrap_fail("poetry lock", detail)
+    except subprocess.TimeoutExpired:
+        return _bootstrap_fail(
+            "poetry lock",
+            f"timed out after {POETRY_ADD_TIMEOUT_SECONDS}s",
+        )
     except OSError as e:
-        return _bootstrap_fail("write PyPI pyproject.toml additions", str(e))
+        return _bootstrap_fail("poetry lock", f"{type(e).__name__}: {e}")
 
     return True
 
