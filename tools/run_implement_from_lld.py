@@ -1790,10 +1790,12 @@ def _main(args: argparse.Namespace):
     if args.sandbox_repo:
         initial_state["sandbox_repo"] = args.sandbox_repo
 
-    # #4508: a resume re-enters the graph at the top. This marks its first
-    # pass, so N2.5 does not read the suite N2 reuses as one it regenerated.
+    # #4508, #4689: a resume re-enters the graph at the top. `resume_pass` marks
+    # its first pass through N2/N2.5 (cleared by N2.5); `is_resumed_run` survives
+    # past N2.5 so N3 recognizes a resumed iteration-0 run as a later attempt.
     if args.resume:
         initial_state["resume_pass"] = True
+        initial_state["is_resumed_run"] = True
 
     # Build workflow
     try:
