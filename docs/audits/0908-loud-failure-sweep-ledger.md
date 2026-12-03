@@ -2052,8 +2052,8 @@ A file is marked read only after every line of it has been read. Each finding is
 | `tools/model_scorecard.py:309` | any exception | traceback, no alert; otherwise always exit 0 | stops, alerts | FIXED (#4081): return exit code and alert handler (`test_309_unhandled_exception_alerts_and_returns_1`) |
 | `tools/prompt_failure_report.py:15` | documented policy | fixed (#4086): docstring and CLI now exit non-zero when telemetry file is missing | compliant | done (#4086) |
 | `tools/prompt_failure_report.py:54` | telemetry file missing (e.g. wrong --repo) | fixed (#4086): emits stderr ERROR, alerts operator, and exits 1 | compliant | done (#4086) |
-| `tools/prove_idle_timeout.py:131` | a proof half fails | FAIL lines on stdout, exit 1 | loud, alerts | ERROR to stderr and alert_operator |
-| `tools/prove_idle_timeout.py:135` | spawn or transport exception | traceback, no alert | alerts | wrap main with an alert_operator handler |
+| `tools/prove_idle_timeout.py:131` | a proof half fails | fixed (#4088): writes ERROR to stderr and alerts operator before exit 1 | compliant | done (#4088) |
+| `tools/prove_idle_timeout.py:135` | spawn or transport exception | fixed (#4088): `_cli_entry()` catches unhandled exceptions, writes ERROR to stderr, alerts operator, exits 1 | compliant | done (#4088) |
 | `tools/readonly_attribute_audit.py:81` | stat fails on a path | returns None, counted as unmarked | loud, logged, stops | raise or count as unverified |
 | `tools/readonly_attribute_audit.py:83` | no file attributes | returns None, counted as unmarked | loud, logged | raise |
 | `tools/readonly_attribute_audit.py:90` | directory listing fails | returns []; ratio 0/0 feeds the verdict | loud, logged, stops, alerts | raise with path |
@@ -2065,10 +2065,10 @@ A file is marked read only after every line of it has been read. Each finding is
 | `tools/readonly_attribute_audit.py:226` | marking is spreading | stdout banner, exit 1 | loud, alerts | ERROR to stderr and alert_operator |
 | `tools/repo_drift_check.py:163` | git times out | returns (124, "", cause); COMPLIANT as documented contract: fetch/rev-list callers record fetch_error/rev_list_error, report on stderr and exit 2/3 | compliant | none |
 | `tools/repo_drift_check.py:165` | git missing | returns (127, "", cause); same contract and callers as above | compliant | none |
-| `tools/repo_drift_check.py:183` | origin/HEAD and main/master unresolvable, including git errors | falls back to "main" silently | loud, logged, stops | raise or record an error status |
-| `tools/repo_drift_check.py:216` | rev-list returned empty output | treated as 0 commits behind | loud, logged, stops | raise on empty output |
-| `tools/repo_drift_check.py:299` | handoff file missing | ERROR on stderr, exit 1 | alerts | call alert_operator |
-| `tools/repo_drift_check.py:316` | repos could not be checked | non-ERROR-level stderr block, exit 2 or 3 | loud, alerts | prefix ERROR with identity and call alert_operator |
+| `tools/repo_drift_check.py:183` | origin/HEAD and main/master unresolvable, including git errors | fixed (#4094): raises RuntimeError / records branch resolution error rather than defaulting to "main" | compliant | done (#4094) |
+| `tools/repo_drift_check.py:216` | rev-list returned empty output | fixed (#4094): records rev_list_error / raises on empty output instead of treating as 0 behind | compliant | done (#4094) |
+| `tools/repo_drift_check.py:299` | handoff file missing | fixed (#4094): writes ERROR to stderr and alerts operator before exit 1 | compliant | done (#4094) |
+| `tools/repo_drift_check.py:316` | repos could not be checked | fixed (#4094): writes ERROR-prefixed report with repo identity to stderr and alerts operator before exit 2/3 | compliant | done (#4094) |
 | `tools/run_audit.py:130` | command file unreadable | LOW finding, status stays PASS | loud, logged, stops, alerts | mark ERROR and fail the run |
 | `tools/run_audit.py:173` | git worktree list cannot run | ERROR status, stdout, exit 1 | loud, alerts | ERROR to stderr and alert_operator |
 | `tools/run_audit.py:182` | git worktree list fails | ERROR status, stdout, exit 1 | loud, alerts | ERROR to stderr and alert_operator |
@@ -2392,18 +2392,18 @@ A file is marked read only after every line of it has been read. Each finding is
 | `tools/orchestrate.py:381` | a stage failed | banner on stdout, exit 1; no alert call in this file (relies on the graph's halt) | loud | Write the banner to stderr. |
 | `tools/orchestrate.py:409` | concurrent orchestration | stdout, exit 2 | loud, alerts | ERROR to stderr and alert. |
 | `tools/orchestrate.py:412` | ValueError from the pipeline | stdout, exit 1 | loud, alerts | ERROR to stderr and alert. |
-| `tools/pat_smoke_test.py:86` | GET /user body not JSON | login becomes empty and is reported as the wrong account, cause lost | logged, alerts | Report the parse failure as its own FAIL with the cause. |
-| `tools/pat_smoke_test.py:95` | smoke test fails | stdout, exit 1 | loud, alerts | ERROR to stderr and alert. |
-| `tools/remediate_fleet_branch_protection.py:95` | repo GET errors | None with no cause; caller prints a generic ERROR to stdout | loud, logged, alerts | Raise with the cause. |
-| `tools/remediate_fleet_branch_protection.py:97` | repo GET rejected | None with no status | loud, logged, alerts | Raise with status and body. |
-| `tools/remediate_fleet_branch_protection.py:109` | protection GET errors | None, read as unprotected; apply would PUT over it | loud, logged, stops, alerts | Raise; only 404 means unprotected. |
-| `tools/remediate_fleet_branch_protection.py:113` | protection GET 403/5xx | None, read as unprotected | loud, logged, stops, alerts | Raise; only 404 means unprotected. |
-| `tools/remediate_fleet_branch_protection.py:179` | PUT errors | stdout, False, next repo, exit 2 | loud, alerts | ERROR to stderr and alert. |
-| `tools/remediate_fleet_branch_protection.py:254` | any repo failed | stdout, exit 2 | loud, alerts | ERROR to stderr and alert. |
+| `tools/pat_smoke_test.py:86` | GET /user body not JSON | fixed (#4085): reports JSON decode failure as its own FAIL with cause, stderr ERROR, and alert | compliant | done (#4085) |
+| `tools/pat_smoke_test.py:95` | smoke test fails | fixed (#4085): writes ERROR to stderr and alerts operator before exit 1 | compliant | done (#4085) |
+| `tools/remediate_fleet_branch_protection.py:95` | repo GET errors | fixed (#4091): raises RuntimeError with cause, stderr ERROR, and alert | compliant | done (#4091) |
+| `tools/remediate_fleet_branch_protection.py:97` | repo GET rejected | fixed (#4091): raises RuntimeError with status and body, stderr ERROR, and alert | compliant | done (#4091) |
+| `tools/remediate_fleet_branch_protection.py:109` | protection GET errors | fixed (#4091): raises RuntimeError instead of reading as unprotected | compliant | done (#4091) |
+| `tools/remediate_fleet_branch_protection.py:113` | protection GET 403/5xx | fixed (#4091): raises RuntimeError with status and body; only 404 means unprotected | compliant | done (#4091) |
+| `tools/remediate_fleet_branch_protection.py:179` | PUT errors | fixed (#4091): writes ERROR to stderr and alerts operator | compliant | done (#4091) |
+| `tools/remediate_fleet_branch_protection.py:254` | any repo failed | fixed (#4091): writes ERROR summary to stderr and alerts operator before exit 2 | compliant | done (#4091) |
 | `tools/require_status_check.py:98` | branch unprotected | None; caller refuses and exits 1 | compliant | none |
-| `tools/require_status_check.py:134` | GitHub API error | stdout, exit 1 | loud, alerts | ERROR to stderr and alert. |
-| `tools/require_status_check.py:138` | any refusal or failure | stdout verdict, exit 1 | loud, alerts | ERROR to stderr and alert. |
-| `tools/require_status_check.py:181` | adding the context fails | stdout, exit 1 | loud, alerts | ERROR to stderr and alert. |
+| `tools/require_status_check.py:134` | GitHub API error | fixed (#4095): writes ERROR to stderr and alerts operator before exit 1 | compliant | done (#4095) |
+| `tools/require_status_check.py:138` | any refusal or failure | fixed (#4095): writes ERROR to stderr and alerts operator before exit 1 | compliant | done (#4095) |
+| `tools/require_status_check.py:181` | adding the context fails | fixed (#4095): writes ERROR to stderr and alerts operator before exit 1 | compliant | done (#4095) |
 | `tools/run_implementation_spec_workflow.py:293` | git rev-parse fails | falls back to the cwd silently | loud, logged, stops, alerts | FIXED in the entry-point batch (#4098): _detect_repo_from_cwd raises RunFailed when git times out or is missing; test_293 in tests/unit/test_run_implementation_spec_workflow_loud_failure.py |
 | `tools/run_implementation_spec_workflow.py:296` | not in a git repo (non-zero rc) | cwd used as target repo | loud, logged, stops, alerts | FIXED in the entry-point batch (#4098): a cwd in no repository raises RunFailed with git's exit code and stderr and says to pass --repo, instead of becoming the target; test_296 in tests/unit/test_run_implementation_spec_workflow_loud_failure.py |
 | `tools/run_implementation_spec_workflow.py:335` | run in the AZ root | stdout, exit 1 | loud, alerts | FIXED in the entry-point batch (#4098): the AssemblyZero-root refusal raises RunFailed, so main writes it to stderr and alerts; test_335 in tests/unit/test_run_implementation_spec_workflow_loud_failure.py |
@@ -2414,10 +2414,10 @@ A file is marked read only after every line of it has been read. Each finding is
 | `tools/run_implementation_spec_workflow.py:696` | graph raises | stdout, no type, traceback only with --debug, exit 1 | loud, logged, alerts | FIXED in the entry-point batch (#4098): the broad handler is removed; a graph exception reaches main, which prints type and traceback on stderr and alerts; test_696 in tests/unit/test_run_implementation_spec_workflow_loud_failure.py |
 | `tools/run_implementation_spec_workflow.py:727` | bad issue | stdout, exit 1 | loud, alerts | FIXED in the entry-point batch (#4098): raises RunFailed; main writes it to stderr and alerts; test_727 in tests/unit/test_run_implementation_spec_workflow_loud_failure.py |
 | `tools/run_implementation_spec_workflow.py:738` | repo missing | stdout, exit 1 | loud, alerts | FIXED in the entry-point batch (#4098): raises RunFailed; main writes it to stderr and alerts; test_738 in tests/unit/test_run_implementation_spec_workflow_loud_failure.py |
-| `tools/run_janitor_workflow.py:85` | git rev-parse fails | return code ignored, repo_root may be empty | loud, logged, stops, alerts | Check the return code. |
-| `tools/run_janitor_workflow.py:157` | not a git repo | --silent suppresses the only message, exit 2 | loud, logged, alerts | Always write the ERROR and alert. |
-| `tools/run_janitor_workflow.py:169` | graph state lacks exit_code | defaults to 0 (success) | loud, logged, stops, alerts | Raise when exit_code is missing. |
-| `tools/run_janitor_workflow.py:170` | graph raises | stderr only when not silent, no type, exit 2 | loud, logged, alerts | Always write ERROR with type and alert. |
+| `tools/run_janitor_workflow.py:85` | git rev-parse fails | fixed (#4099): checks returncode and raises RuntimeError with stderr | compliant | done (#4099) |
+| `tools/run_janitor_workflow.py:157` | not a git repo | fixed (#4099): always writes ERROR to stderr and alerts operator regardless of --silent before exit 2 | compliant | done (#4099) |
+| `tools/run_janitor_workflow.py:169` | graph state lacks exit_code | fixed (#4099): raises RuntimeError when exit_code is missing rather than defaulting to 0 | compliant | done (#4099) |
+| `tools/run_janitor_workflow.py:170` | graph raises | fixed (#4099): always writes ERROR with exception type to stderr and alerts operator before exit 2 | compliant | done (#4099) |
 | `tools/secret-inventory.sh:84` | git check-ignore errors | error hidden and reported as **NO** | loud, logged, stops, alerts | Distinguish exit 1 from other codes and fail. |
 | `tools/secret-inventory.sh:106` | find errors (permissions, bad dir) | stderr discarded; process substitution failure ignored by set -e; inventory incomplete, exit 0 | loud, logged, stops, alerts | Capture find status and fail. |
 | `tools/secret-inventory.sh:140` | grep errors | stderr discarded and status forced true | loud, logged, stops, alerts | Treat exit codes above 1 as failure. |
@@ -2450,11 +2450,11 @@ A file is marked read only after every line of it has been read. Each finding is
 | `tools/verdict-analyzer.py:119` | template missing | ERROR log, return 1 | alerts | FIXED (#4122): logs ERROR to stderr and calls alert_operator before returning 1; test_119_missing_template_alerts_and_exits_1 in tests/unit/test_reporting_tools_loud_failure_4128.py |
 | `tools/verdict_analyzer/database.py:53` | database schema newer than this code | no branch handles it, proceeds silently | loud, logged, stops, alerts | FIXED (#4123, `test_helpers_loud_failure_4113.py`) |
 | `tools/verdict_analyzer/database.py:278` | foreign keys never enabled (no PRAGMA foreign_keys) | CASCADE does not run, blocking_issues orphaned silently | loud, logged, stops, alerts | FIXED (#4123, `test_helpers_loud_failure_4113.py`) |
-| `tools/verify_gpg_agent_ttl.py:35` | infrastructure problem | stderr, exit 2 | alerts | Call alert_operator. |
-| `tools/verify_gpg_agent_ttl.py:59` | gpgconf --list-dirs fails | CalledProcessError traceback, exit 1 instead of the documented 2, no alert | logged, alerts | Catch, die() with stderr, alert. |
+| `tools/verify_gpg_agent_ttl.py:35` | infrastructure problem | fixed (#4127): die() writes ERROR to stderr and alerts operator before exit 2 | compliant | done (#4127) |
+| `tools/verify_gpg_agent_ttl.py:59` | gpgconf --list-dirs fails | fixed (#4127): caught and routed through die() with stderr ERROR, alert, and exit 2 | compliant | done (#4127) |
 | `tools/verify_gpg_agent_ttl.py:79` | malformed conf line | skipped; the directive then reads as missing and FAILs | compliant | none |
-| `tools/verify_gpg_agent_ttl.py:94` | gpgconf --list-options fails | traceback, no alert | logged, alerts | Catch, die() with stderr, alert. |
-| `tools/verify_gpg_agent_ttl.py:156` | TTL non-compliant | remediation on stdout, exit 1 | loud, alerts | ERROR to stderr and alert. |
+| `tools/verify_gpg_agent_ttl.py:94` | gpgconf --list-options fails | fixed (#4127): caught and routed through die() with stderr ERROR, alert, and exit 2 | compliant | done (#4127) |
+| `tools/verify_gpg_agent_ttl.py:156` | TTL non-compliant | fixed (#4127): writes ERROR to stderr and alerts operator before exit 1 | compliant | done (#4127) |
 | `tools/widen_boostgauge_auto_reviewer_trigger.py:85` | any GitHub REST call fails | HTTPError ends the process, no alert | alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
 | `tools/widen_boostgauge_auto_reviewer_trigger.py:96` | file shape unexpected | stdout, exit 1 | loud, alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
 | `tools/widen_boostgauge_auto_reviewer_trigger.py:123` | branch exists | reused without checking its base | logged, stops, alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
@@ -2662,13 +2662,13 @@ A file is marked read only after every line of it has been read. Each finding is
 | `tools/replay_run.py:232` | the graph raises during replay | recorded as divergence text in the table; exit 0 | loud, stops, alerts | FIXED (#4093): logs ERROR with traceback to stderr, calls alert_operator, and main() exits 1; test_232_graph_crash_logs_error_traceback_and_alerts in tests/unit/test_reporting_tools_loud_failure_4128.py |
 | `tools/replay_run.py:368` | no runs | stdout, exit 1 | loud, alerts | FIXED (#4093): logs ERROR to stderr and calls alert_operator before returning 1; test_368_no_runs_matched_errors_alerts_and_exits_1 in tests/unit/test_reporting_tools_loud_failure_4128.py |
 | `tools/replay_run.py:398` | runs were skipped or crashed | exits 0 (also the --markdown path at line 374) | stops, alerts | FIXED (#4093): exits 1 (including --markdown) with ERROR and alert when any run crashed/lacked an LLD or all runs were skipped; test_398_crashed_or_all_skipped_exits_nonzero_including_markdown in tests/unit/test_reporting_tools_loud_failure_4128.py |
-| `tools/run_scout_workflow.py:149` | the internal file cannot load | stdout, exit 1 | loud, alerts | stderr plus alert |
-| `tools/run_scout_workflow.py:182` | confirmation node errors | stdout, exit 1 | loud, alerts | stderr plus alert |
-| `tools/run_scout_workflow.py:188` | the explorer node returns errors | errors never checked; continues | loud, logged, stops, alerts | check result errors, ERROR, alert, exit 1 |
-| `tools/run_scout_workflow.py:196` | empty search (including an API failure) | warning, exit 0 | loud, logged, stops, alerts | distinguish failure from an empty result; fail on failure |
-| `tools/run_scout_workflow.py:200` | extractor errors | never checked; continues | loud, logged, stops, alerts | check errors and stop |
-| `tools/run_scout_workflow.py:206` | gap analysis errors | never checked; an empty gap_analysis defaults to "" in the brief | loud, logged, stops, alerts | check errors and stop |
-| `tools/run_scout_workflow.py:211` | scribe errors | never checked; the brief is written anyway | loud, logged, stops, alerts | check errors and stop |
+| `tools/run_scout_workflow.py:149` | the internal file cannot load | fixed (#4101): writes ERROR to stderr and alerts operator before exit 1 | compliant | done (#4101) |
+| `tools/run_scout_workflow.py:182` | confirmation node errors | fixed (#4101): writes ERROR to stderr and alerts operator before exit 1 | compliant | done (#4101) |
+| `tools/run_scout_workflow.py:188` | the explorer node returns errors | fixed (#4101): checks errors, writes ERROR to stderr, alerts operator, exits 1 | compliant | done (#4101) |
+| `tools/run_scout_workflow.py:196` | empty search (including an API failure) | fixed (#4101): fails loudly with ERROR and alert on search failure/empty failure state | compliant | done (#4101) |
+| `tools/run_scout_workflow.py:200` | extractor errors | fixed (#4101): checks errors, writes ERROR to stderr, alerts operator, stops with exit 1 | compliant | done (#4101) |
+| `tools/run_scout_workflow.py:206` | gap analysis errors | fixed (#4101): checks errors, writes ERROR to stderr, alerts operator, stops with exit 1 | compliant | done (#4101) |
+| `tools/run_scout_workflow.py:211` | scribe errors | fixed (#4101): checks errors, writes ERROR to stderr, alerts operator, stops with exit 1 before writing brief | compliant | done (#4101) |
 | `tools/send_test_alert.py:31` | the alert channel fails | reason on stderr, exit 1 | compliant | none |
 | `tools/speedrun_new_attempt.py:59` | git rev-parse fails | "" is treated the same as a detached HEAD, so the graveyard step is silently dropped | loud, logged, stops, alerts | raise on git failure, separate from detached |
 | `tools/speedrun_new_attempt.py:85` | git ls-remote fails | False makes the "origin already has branch" precondition pass | loud, logged, alerts | raise when ls-remote fails |
@@ -2814,12 +2814,12 @@ A file is marked read only after every line of it has been read. Each finding is
 | `tools/fix_az_workflow_concurrency.py:97` | main branch fix fails | stdout, return 1 | loud, alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
 | `tools/fix_az_workflow_concurrency.py:104` | a branch fix fails after main was already changed | stdout, return 1 | loud, alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
 | `tools/fix_az_workflow_concurrency.py:111` | unhandled (requests exceptions, KeyError, decode) | traceback, no alert | alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
-| `tools/fix_branch_protections.py:100` | gh api lookup of the default branch fails | defaults to "main", so protection may be PUT on the wrong or a nonexistent branch | loud, logged, stops, alerts | Raise with gh's stderr. |
-| `tools/fix_branch_protections.py:120` | verify read fails | FixResult failure on stdout; exit 1 at end | loud, alerts | ERROR on stderr plus alert_operator. |
-| `tools/fix_branch_protections.py:147` | verify response not JSON | FixResult failure on stdout | loud, alerts | ERROR on stderr plus alert_operator. |
-| `tools/fix_branch_protections.py:331` | protection PUT fails | stdout FAIL, continues, exit 1 at end | loud, alerts | ERROR on stderr plus alert_operator. |
-| `tools/fix_branch_protections.py:355` | wiki PATCH fails | stdout FAIL, exit 1 at end | loud, alerts | ERROR on stderr plus alert_operator. |
-| `tools/fix_branch_protections.py:378` | requests exception mid-batch (183, 209); no report written | traceback, no alert | alerts | Entry-point handler that alerts and writes the partial report. |
+| `tools/fix_branch_protections.py:100` | gh api lookup of the default branch fails | fixed (#4050): raises RuntimeError with gh stderr and alerts operator instead of defaulting to "main" | compliant | done (#4050) |
+| `tools/fix_branch_protections.py:120` | verify read fails | fixed (#4050): writes ERROR to stderr and alerts operator | compliant | done (#4050) |
+| `tools/fix_branch_protections.py:147` | verify response not JSON | fixed (#4050): writes ERROR to stderr and alerts operator | compliant | done (#4050) |
+| `tools/fix_branch_protections.py:331` | protection PUT fails | fixed (#4050): writes ERROR to stderr and alerts operator | compliant | done (#4050) |
+| `tools/fix_branch_protections.py:355` | wiki PATCH fails | fixed (#4050): writes ERROR to stderr and alerts operator | compliant | done (#4050) |
+| `tools/fix_branch_protections.py:378` | requests exception mid-batch (183, 209); no report written | fixed (#4050): entry-point handler writes partial report, logs ERROR to stderr, alerts operator, exits 1 | compliant | done (#4050) |
 | `tools/fleet_remove_claude_key.py:147` | 404 on an ok_404 call | returns None by documented contract (docstring steps 1-2); callers at 204 and 213 treat it as a skip | compliant | none |
 | `tools/fleet_remove_claude_key.py:196` | mergeable poll runs out | returns a value; the caller reports STUCK on stdout, exit 1 | loud, alerts | Raise or ERROR on stderr plus alert_operator. |
 | `tools/fleet_remove_claude_key.py:205` | a repo the operator named does not exist | reported as a skip; exit 0 | loud, stops, alerts | Treat it as an error. |

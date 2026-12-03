@@ -31,13 +31,19 @@ import json
 import subprocess
 import sys
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import requests
 
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _pat_session import classic_pat_session  # noqa: E402
+
+from _pat_session import classic_pat_session
+
+from assemblyzero.core import alert
 
 GITHUB_USER = "martymcenroe"
 GH_API = "https://api.github.com"
@@ -93,11 +99,23 @@ def get_default_branch(repo: str) -> str:
     full_repo = f"{GITHUB_USER}/{repo}"
     result = subprocess.run(
         ["gh", "api", f"/repos/{full_repo}", "--jq", ".default_branch"],
-        capture_output=True, text=True, timeout=HTTP_TIMEOUT_S,
+        capture_output=True, text=True, timeout=HTTP_TIMEOUT_S, check=False,
     )
     if result.returncode == 0 and result.stdout.strip():
         return result.stdout.strip()
-    return "main"
+    stderr_text = (result.stderr or "").strip()
+    cause = (
+        f"gh api /repos/{full_repo} failed (rc={result.returncode}): "
+        f"{stderr_text or 'empty output'}"
+    )
+    alert.alert_operator(
+        what=f"lookup default branch for {full_repo}",
+        where="tools/fix_branch_protections.py get_default_branch",
+        cause=cause,
+        consequence="refusing to guess 'main'; branch protection update aborted",
+        repo=repo,
+    )
+    raise RuntimeError(cause)
 
 
 def verify_branch_protection(repo: str) -> FixResult:
@@ -108,16 +126,25 @@ def verify_branch_protection(repo: str) -> FixResult:
 
     result = subprocess.run(
         ["gh", "api", endpoint],
-        capture_output=True, text=True, timeout=HTTP_TIMEOUT_S,
+        capture_output=True, text=True, timeout=HTTP_TIMEOUT_S, check=False,
     )
     output = result.stdout or result.stderr or ""
 
     if result.returncode != 0:
+        detail = f"Could not read back protection: {output[:200]}"
+        print(f"ERROR: verify_branch_protection failed for {full_repo}: {detail}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"verify branch protection for {full_repo}@{branch}",
+            where="tools/fix_branch_protections.py verify_branch_protection",
+            cause=detail,
+            consequence="branch protection state could not be verified",
+            repo=repo,
+        )
         return FixResult(
             repo=full_repo,
             action="verify_branch_protection",
             success=False,
-            detail=f"Could not read back protection: {output[:200]}",
+            detail=detail,
         )
 
     try:
@@ -144,12 +171,21 @@ def verify_branch_protection(repo: str) -> FixResult:
             detail=detail,
             http_status=200,
         )
-    except json.JSONDecodeError:
+    except json.JSONDecodeError as exc:
+        detail = f"Invalid JSON response: {output[:200]}"
+        print(f"ERROR: verify_branch_protection invalid JSON for {full_repo}: {exc}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"parse branch protection verification response for {full_repo}@{branch}",
+            where="tools/fix_branch_protections.py verify_branch_protection",
+            cause=f"JSONDecodeError: {exc} ({output[:200]})",
+            consequence="branch protection state could not be verified",
+            repo=repo,
+        )
         return FixResult(
             repo=full_repo,
             action="verify_branch_protection",
             success=False,
-            detail=f"Invalid JSON response: {output[:200]}",
+            detail=detail,
         )
 
 
@@ -231,7 +267,7 @@ def disable_wiki(repo: str, pat: str) -> FixResult:
 
 def write_report(results: list[FixResult], dry_run: bool) -> Path:
     """Write results to a markdown audit file."""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     timestamp = now.strftime("%Y%m%d-%H%M%S")
     output_dir = Path(__file__).parent.parent / "docs" / "audits" / "github-protection"
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -290,13 +326,13 @@ def write_report(results: list[FixResult], dry_run: bool) -> Path:
 # ---------------------------------------------------------------------------
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument(
         "--apply", action="store_true",
         help="Actually apply branch-protection writes (default: dry-run preview).",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     print("=" * 60)
     print("Branch Protection Fix Script")
@@ -306,54 +342,98 @@ def main() -> int:
 
     results: list[FixResult] = []
 
-    # -----------------------------------------------------------------------
-    # Phase 1: Branch protection on unprotected repos
-    # -----------------------------------------------------------------------
-    print(f"\nPhase 1: Branch protection on {len(REPOS_NO_PROTECTION)} repos...")
+    try:
+        # -------------------------------------------------------------------
+        # Phase 1: Branch protection on unprotected repos
+        # -------------------------------------------------------------------
+        print(f"\nPhase 1: Branch protection on {len(REPOS_NO_PROTECTION)} repos...")
 
-    if not args.apply:
-        for repo in REPOS_NO_PROTECTION:
-            branch = get_default_branch(repo)
-            full_repo = f"{GITHUB_USER}/{repo}"
-            print(f"\n  [{repo}]")
-            print(f"    would PUT /repos/{full_repo}/branches/{branch}/protection")
-            print(
-                "    payload: enforce_admins=true, allow_force_pushes=false, "
-                "allow_deletions=false, required_status_checks=[pr-sentinel / issue-reference], "
-                "required_approving_review_count=0, restrictions=null"
-            )
-    else:
-        with classic_pat_session() as pat:
+        if not args.apply:
             for repo in REPOS_NO_PROTECTION:
+                branch = get_default_branch(repo)
+                full_repo = f"{GITHUB_USER}/{repo}"
                 print(f"\n  [{repo}]")
-                result = set_branch_protection(repo, pat)
-                results.append(result)
-                status = "OK" if result.success else f"FAIL: {result.detail[:80]}"
-                print(f"    set_branch_protection: {status}")
+                print(f"    would PUT /repos/{full_repo}/branches/{branch}/protection")
+                print(
+                    "    payload: enforce_admins=true, allow_force_pushes=false, "
+                    "allow_deletions=false, required_status_checks=[pr-sentinel / issue-reference], "
+                    "required_approving_review_count=0, restrictions=null"
+                )
+        else:
+            with classic_pat_session() as pat:
+                for repo in REPOS_NO_PROTECTION:
+                    print(f"\n  [{repo}]")
+                    result = set_branch_protection(repo, pat)
+                    results.append(result)
+                    status = "OK" if result.success else f"FAIL: {result.detail[:80]}"
+                    print(f"    set_branch_protection: {status}")
+                    if not result.success:
+                        print(
+                            f"ERROR: set_branch_protection failed for {result.repo} "
+                            f"(HTTP {result.http_status}): {result.detail}",
+                            file=sys.stderr,
+                        )
+                        alert.alert_operator(
+                            what=f"set branch protection for {result.repo}",
+                            where="tools/fix_branch_protections.py main",
+                            cause=f"HTTP {result.http_status}: {result.detail}",
+                            consequence="branch protection PUT failed for repository",
+                            repo=repo,
+                        )
 
-                if result.success:
-                    verify = verify_branch_protection(repo)
-                    results.append(verify)
-                    vstatus = "OK" if verify.success else f"FAIL: {verify.detail[:80]}"
-                    print(f"    verify: {vstatus}")
+                    if result.success:
+                        verify = verify_branch_protection(repo)
+                        results.append(verify)
+                        vstatus = "OK" if verify.success else f"FAIL: {verify.detail[:80]}"
+                        print(f"    verify: {vstatus}")
 
-    # -----------------------------------------------------------------------
-    # Phase 2: Disable wikis
-    # -----------------------------------------------------------------------
-    print(f"\nPhase 2: Wikis on {len(REPOS_WIKI_CONTENT)} repos...")
+        # -------------------------------------------------------------------
+        # Phase 2: Disable wikis
+        # -------------------------------------------------------------------
+        print(f"\nPhase 2: Wikis on {len(REPOS_WIKI_CONTENT)} repos...")
 
-    if not args.apply:
-        for repo in REPOS_WIKI_CONTENT:
-            full_repo = f"{GITHUB_USER}/{repo}"
-            print(f"  would PATCH /repos/{full_repo} {{has_wiki: false}}")
-    else:
-        with classic_pat_session() as pat:
+        if not args.apply:
             for repo in REPOS_WIKI_CONTENT:
-                print(f"\n  [{repo}]")
-                result = disable_wiki(repo, pat)
-                results.append(result)
-                status = "OK" if result.success else f"FAIL: {result.detail[:80]}"
-                print(f"    disable_wiki: {status}")
+                full_repo = f"{GITHUB_USER}/{repo}"
+                print(f"  would PATCH /repos/{full_repo} {{has_wiki: false}}")
+        else:
+            with classic_pat_session() as pat:
+                for repo in REPOS_WIKI_CONTENT:
+                    print(f"\n  [{repo}]")
+                    result = disable_wiki(repo, pat)
+                    results.append(result)
+                    status = "OK" if result.success else f"FAIL: {result.detail[:80]}"
+                    print(f"    disable_wiki: {status}")
+                    if not result.success:
+                        print(
+                            f"ERROR: disable_wiki failed for {result.repo} "
+                            f"(HTTP {result.http_status}): {result.detail}",
+                            file=sys.stderr,
+                        )
+                        alert.alert_operator(
+                            what=f"disable wiki for {result.repo}",
+                            where="tools/fix_branch_protections.py main",
+                            cause=f"HTTP {result.http_status}: {result.detail}",
+                            consequence="wiki PATCH failed for repository",
+                            repo=repo,
+                        )
+    except Exception as exc:  # noqa: BLE001
+        partial_note = ""
+        if args.apply and results:
+            report_path = write_report(results, dry_run=False)
+            partial_note = f" (partial report saved to {report_path})"
+        print(
+            f"ERROR: fix_branch_protections aborted mid-batch "
+            f"({type(exc).__name__}): {exc}{partial_note}",
+            file=sys.stderr,
+        )
+        alert.alert_operator(
+            what="run branch protection fix batch",
+            where="tools/fix_branch_protections.py main",
+            cause=f"{type(exc).__name__}: {exc}{partial_note}",
+            consequence="batch aborted mid-run with exit code 1",
+        )
+        return 1
 
     # -----------------------------------------------------------------------
     # Report
@@ -367,7 +447,7 @@ def main() -> int:
         print(f"Report saved to: {report_path}")
         print("=" * 60)
         return 1 if failures else 0
-    elif not args.apply:
+    if not args.apply:
         print("\nDry-run complete. Pass --apply to apply the above changes.")
         return 0
 

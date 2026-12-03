@@ -44,8 +44,14 @@ from typing import Any
 
 import requests
 
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _pat_session import classic_pat_session  # noqa: E402
+
+from _pat_session import classic_pat_session
+
+from assemblyzero.core import alert
 
 GITHUB_USER = "martymcenroe"
 GH_API = "https://api.github.com"
@@ -86,32 +92,71 @@ def _headers(pat: str) -> dict[str, str]:
 
 
 def get_default_branch(repo: str, pat: str) -> str | None:
-    """Fetch the repo's default branch name. Returns None on any failure."""
+    """Fetch the repo's default branch name. Raises RuntimeError on failure."""
     try:
         r = requests.get(
             f"{GH_API}/repos/{GITHUB_USER}/{repo}",
             headers=_headers(pat), timeout=HTTP_TIMEOUT_S,
         )
-    except requests.RequestException:
-        return None
+    except requests.RequestException as exc:
+        alert.alert_operator(
+            what=f"fetch default branch for {GITHUB_USER}/{repo}",
+            where="tools/remediate_fleet_branch_protection.py get_default_branch",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence="branch protection remediation cannot inspect repository",
+            repo=repo,
+        )
+        raise RuntimeError(
+            f"GET /repos/{GITHUB_USER}/{repo} failed: {exc}"
+        ) from exc
     if r.status_code >= 300:
-        return None
+        detail = r.text[:300]
+        alert.alert_operator(
+            what=f"fetch default branch for {GITHUB_USER}/{repo}",
+            where="tools/remediate_fleet_branch_protection.py get_default_branch",
+            cause=f"HTTP {r.status_code}: {detail}",
+            consequence="branch protection remediation cannot inspect repository",
+            repo=repo,
+        )
+        raise RuntimeError(
+            f"GET /repos/{GITHUB_USER}/{repo} returned HTTP {r.status_code}: {detail}"
+        )
     return r.json().get("default_branch")
 
 
 def get_current_protection(repo: str, default_branch: str, pat: str) -> dict | None:
-    """GET current branch protection. Returns dict on 200, None on 404 / error."""
+    """GET current branch protection. Returns dict on 200, None only on 404."""
     try:
         r = requests.get(
             f"{GH_API}/repos/{GITHUB_USER}/{repo}/branches/{default_branch}/protection",
             headers=_headers(pat), timeout=HTTP_TIMEOUT_S,
         )
-    except requests.RequestException:
-        return None
+    except requests.RequestException as exc:
+        alert.alert_operator(
+            what=f"read branch protection for {GITHUB_USER}/{repo}@{default_branch}",
+            where="tools/remediate_fleet_branch_protection.py get_current_protection",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence="refusing to treat API failure as unprotected",
+            repo=repo,
+        )
+        raise RuntimeError(
+            f"GET protection for {GITHUB_USER}/{repo}@{default_branch} failed: {exc}"
+        ) from exc
     if r.status_code == 404:
         return None  # unprotected
     if r.status_code >= 300:
-        return None
+        detail = r.text[:300]
+        alert.alert_operator(
+            what=f"read branch protection for {GITHUB_USER}/{repo}@{default_branch}",
+            where="tools/remediate_fleet_branch_protection.py get_current_protection",
+            cause=f"HTTP {r.status_code}: {detail}",
+            consequence="refusing to treat API error as unprotected",
+            repo=repo,
+        )
+        raise RuntimeError(
+            f"GET protection for {GITHUB_USER}/{repo}@{default_branch} "
+            f"returned HTTP {r.status_code}: {detail}"
+        )
     return r.json()
 
 
@@ -176,10 +221,32 @@ def apply_protection(repo: str, default_branch: str, pat: str) -> bool:
             timeout=HTTP_TIMEOUT_S,
         )
     except requests.RequestException as e:
-        print(f"    PUT failed: {e}")
+        print(
+            f"ERROR: PUT branch protection failed for {GITHUB_USER}/{repo}@{default_branch}: {e}",
+            file=sys.stderr,
+        )
+        alert.alert_operator(
+            what=f"apply branch protection for {GITHUB_USER}/{repo}@{default_branch}",
+            where="tools/remediate_fleet_branch_protection.py apply_protection",
+            cause=f"{type(e).__name__}: {e}",
+            consequence="branch protection was not updated for repository",
+            repo=repo,
+        )
         return False
     if r.status_code >= 300:
-        print(f"    PUT returned {r.status_code}: {r.text[:300]}")
+        detail = r.text[:300]
+        print(
+            f"ERROR: PUT branch protection returned HTTP {r.status_code} "
+            f"for {GITHUB_USER}/{repo}@{default_branch}: {detail}",
+            file=sys.stderr,
+        )
+        alert.alert_operator(
+            what=f"apply branch protection for {GITHUB_USER}/{repo}@{default_branch}",
+            where="tools/remediate_fleet_branch_protection.py apply_protection",
+            cause=f"HTTP {r.status_code}: {detail}",
+            consequence="branch protection was not updated for repository",
+            repo=repo,
+        )
         return False
     return True
 
@@ -212,12 +279,20 @@ def main(argv: list[str] | None = None) -> int:
     with classic_pat_session() as pat:
         for repo in TARGET_REPOS:
             print(f"--- {repo} ---")
-            default = get_default_branch(repo, pat)
-            if not default:
-                print("  ERROR: could not resolve default branch (repo missing? archived?)")
+            try:
+                default = get_default_branch(repo, pat)
+                if not default:
+                    print(
+                        f"ERROR: could not resolve default branch for {repo}",
+                        file=sys.stderr,
+                    )
+                    failures.append(repo)
+                    continue
+                prot = get_current_protection(repo, default, pat)
+            except RuntimeError as exc:
+                print(f"ERROR: {exc}", file=sys.stderr)
                 failures.append(repo)
                 continue
-            prot = get_current_protection(repo, default, pat)
             summary = summarize_protection(prot)
             deltas = diff_lines(summary)
 
@@ -252,9 +327,38 @@ def main(argv: list[str] | None = None) -> int:
         print("  Re-run with --apply --confirm-yes to apply.")
     if failures:
         print(f"  FAILURES: {', '.join(failures)}")
+        print(
+            f"ERROR: Branch protection remediation failed for: {', '.join(failures)}",
+            file=sys.stderr,
+        )
+        alert.alert_operator(
+            what="remediate fleet branch protection",
+            where="tools/remediate_fleet_branch_protection.py main",
+            cause=f"failed repositories: {', '.join(failures)}",
+            consequence="remediation completed with failures; exiting with code 2",
+        )
         return 2
     return 0
 
 
+def _cli_entry(argv: list[str] | None = None) -> int:
+    """Entry-point wrapper that alerts the operator on unhandled exceptions."""
+    try:
+        return main(argv)
+    except Exception as exc:  # noqa: BLE001
+        print(
+            f"ERROR: Unhandled exception in remediate_fleet_branch_protection: "
+            f"{type(exc).__name__}: {exc}",
+            file=sys.stderr,
+        )
+        alert.alert_operator(
+            what="run fleet branch protection remediation CLI",
+            where="tools/remediate_fleet_branch_protection.py _cli_entry",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence="remediation aborted with exit code 1",
+        )
+        return 1
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(_cli_entry())

@@ -21,6 +21,7 @@ import argparse
 import subprocess
 import sys
 
+from assemblyzero.core import alert
 from assemblyzero.workflows.janitor.graph import build_janitor_graph
 from assemblyzero.workflows.janitor.state import JanitorState, ProbeScope
 
@@ -79,8 +80,22 @@ def build_initial_state(args: argparse.Namespace) -> JanitorState:
         ["git", "rev-parse", "--show-toplevel"],
         capture_output=True,
         text=True,
+        check=False,
     )
     repo_root = result.stdout.strip()
+    if result.returncode != 0 or not repo_root:
+        stderr_text = (result.stderr or "").strip()
+        cause = (
+            f"git rev-parse --show-toplevel failed (rc={result.returncode}): "
+            f"{stderr_text or 'empty output'}"
+        )
+        alert.alert_operator(
+            what="resolve git repository root for janitor workflow",
+            where="tools/run_janitor_workflow.py build_initial_state",
+            cause=cause,
+            consequence="janitor workflow cannot initialize state; aborting",
+        )
+        raise RuntimeError(cause)
 
     # Determine scope
     scope: list[ProbeScope] = (
@@ -126,6 +141,19 @@ def _print_summary(state: JanitorState) -> None:
         print("   Status:    [WARN] Unfixable issues remain")
 
 
+def _extract_exit_code(final_state: JanitorState) -> int:
+    """Extract required exit_code from final_state; raise loudly if absent."""
+    if "exit_code" not in final_state:
+        alert.alert_operator(
+            what="read janitor workflow exit code from final state",
+            where="tools/run_janitor_workflow.py _extract_exit_code",
+            cause="final_state dict missing required 'exit_code' key",
+            consequence="refusing to default missing exit_code to 0",
+        )
+        raise KeyError("Janitor graph final_state missing required 'exit_code' key")
+    return int(final_state["exit_code"])
+
+
 def main(argv: list[str] | None = None) -> int:
     """Entry point. Build graph, execute, return exit code.
 
@@ -138,7 +166,6 @@ def main(argv: list[str] | None = None) -> int:
 
     # #3729 (ADR 0236): every failure alerts, so a run whose alert channel
     # cannot work refuses before its first node, --silent or not.
-    from assemblyzero.core import alert
     alert.require_alert_channel("tools/run_janitor_workflow.py")
 
     # Validate git repo
@@ -146,10 +173,20 @@ def main(argv: list[str] | None = None) -> int:
         ["git", "rev-parse", "--show-toplevel"],
         capture_output=True,
         text=True,
+        check=False,
     )
     if result.returncode != 0:
-        if not args.silent:
-            print("Error: not a git repository", file=sys.stderr)
+        stderr_text = (result.stderr or "").strip()
+        print(
+            f"ERROR: not a git repository (rc={result.returncode}): {stderr_text}",
+            file=sys.stderr,
+        )
+        alert.alert_operator(
+            what="validate git repository before running janitor workflow",
+            where="tools/run_janitor_workflow.py main",
+            cause=f"git rev-parse failed (rc={result.returncode}): {stderr_text or 'not a git repository'}",
+            consequence="janitor workflow aborted with exit code 2",
+        )
         return 2
 
     try:
@@ -159,12 +196,17 @@ def main(argv: list[str] | None = None) -> int:
 
         if not args.silent:
             _print_summary(final_state)
-
-        return final_state.get("exit_code", 0)
-    except Exception as e:
-        if not args.silent:
-            print(f"Fatal error: {e}", file=sys.stderr)
+    except Exception as e:  # noqa: BLE001
+        print(f"ERROR: Fatal error ({type(e).__name__}): {e}", file=sys.stderr)
+        alert.alert_operator(
+            what="execute janitor workflow",
+            where="tools/run_janitor_workflow.py main",
+            cause=f"{type(e).__name__}: {e}",
+            consequence="janitor workflow aborted with exit code 2",
+        )
         return 2
+
+    return _extract_exit_code(final_state)
 
 
 if __name__ == "__main__":

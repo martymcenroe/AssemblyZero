@@ -25,11 +25,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from assemblyzero.core.llm_provider import (  # noqa: E402
+from assemblyzero.core import alert
+from assemblyzero.core.llm_provider import (
     IDLE_TIMEOUT_SECONDS,
     _stream_with_idle_timeout,
 )
-from assemblyzero.workflows.testing.nodes.implementation.claude_client import (  # noqa: E402
+from assemblyzero.workflows.testing.nodes.implementation.claude_client import (
     compute_dynamic_timeout,
 )
 
@@ -128,8 +129,39 @@ def main() -> int:
     print()
     passed = all(results)
     print("RESULT:", "both halves pass" if passed else "FAILED")
-    return 0 if passed else 1
+    if not passed:
+        print(
+            f"ERROR: Idle timeout proof failed (results={results})",
+            file=sys.stderr,
+        )
+        alert.alert_operator(
+            what="verify LLM idle timeout transport proof",
+            where="tools/prove_idle_timeout.py main",
+            cause=f"one or more proof halves failed (results={results})",
+            consequence="idle timeout proof exited 1",
+        )
+        return 1
+    return 0
+
+
+def _cli_entry() -> int:
+    """Entry-point wrapper that alerts the operator on unhandled exceptions."""
+    try:
+        return main()
+    except Exception as exc:  # noqa: BLE001
+        print(
+            f"ERROR: Unhandled exception in prove_idle_timeout: "
+            f"{type(exc).__name__}: {exc}",
+            file=sys.stderr,
+        )
+        alert.alert_operator(
+            what="run LLM idle timeout transport proof CLI",
+            where="tools/prove_idle_timeout.py _cli_entry",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence="idle timeout proof aborted with exit code 1",
+        )
+        return 1
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(_cli_entry())
