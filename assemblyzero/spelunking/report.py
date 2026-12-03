@@ -14,7 +14,6 @@ from assemblyzero.spelunking.models import (
     VerificationStatus,
 )
 
-
 _DRIFT_PASS_THRESHOLD = 90.0
 _CLAIM_TEXT_MAX_LEN = 50
 _EVIDENCE_MAX_LEN = 100
@@ -167,8 +166,10 @@ def _format_verification_row(result: VerificationResult) -> str:
     return f"| {source} | {line} | {claim_text} | {status} | {expected} | {actual} | {evidence} |"
 
 
-def _format_drift_score_badge(score: float) -> str:
-    """Format drift score with pass/fail indicator."""
+def _format_drift_score_badge(score: float | None) -> str:
+    """Format drift score with pass/fail/cannot-check indicator."""
+    if score is None:
+        return "[CANNOT-CHECK] no verifiable claims"
     if score >= _DRIFT_PASS_THRESHOLD:
         return f"[PASS] {score}%"
     return f"[FAIL] {score}%"

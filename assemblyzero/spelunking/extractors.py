@@ -5,10 +5,13 @@ Issue #534: Spelunking Audits
 
 from __future__ import annotations
 
+import logging
 import re
 from pathlib import Path
 
 from assemblyzero.spelunking.models import Claim, ClaimType
+
+logger = logging.getLogger(__name__)
 
 
 # Compiled regex patterns for claim extraction
@@ -81,7 +84,9 @@ def extract_claims_from_markdown(
 ) -> list[Claim]:
     """Parse a Markdown file and extract verifiable factual claims."""
     if not file_path.exists():
-        return []
+        msg = f"Target document not found: {file_path}"
+        logger.error(msg)
+        raise FileNotFoundError(msg)
 
     content = file_path.read_text(encoding="utf-8")
     claims: list[Claim] = []

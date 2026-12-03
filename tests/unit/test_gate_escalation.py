@@ -240,9 +240,17 @@ class TestTheWaitEscalates:
         self._wait(round_dir, self._config(), [], emails)
         assert len(emails) == 1, "a resumed wait re-sent the one-ever email"
 
-    def test_a_failing_deliverer_never_breaks_the_wait(self, tmp_path):
+    def test_a_failing_deliverer_never_breaks_the_wait(self, tmp_path, monkeypatch):
+        """#4636: a failing toast logs ERROR and alerts operator while the wait
+        continues; a failing backstop email raises AlertDeliveryError without
+        claiming its once-ever slot."""
+        from assemblyzero.core.alert import AlertDeliveryError
+        from assemblyzero.visual_gate import server as server_mod
+
         round_dir = self._round(tmp_path)
         lines: list[str] = []
+        alerts: list[dict] = []
+        monkeypatch.setattr(server_mod, "alert_operator", lambda **kw: alerts.append(kw))
 
         def broken_toaster(title, body, url=""):
             return "toast failed: no shell"
@@ -250,7 +258,7 @@ class TestTheWaitEscalates:
         def broken_emailer(**kwargs):
             return "email send failed: SES says no"
 
-        with pytest.raises(TimeoutError):
+        with pytest.raises(AlertDeliveryError, match="email send failed"):
             wait_for_feedback(
                 round_dir, poll_seconds=0.01, reminder_every=999,
                 deadline=0.3, log=lines.append,
@@ -259,6 +267,7 @@ class TestTheWaitEscalates:
             )
         assert any("toast failed" in line for line in lines)
         assert any("email send failed" in line for line in lines)
+        assert alerts, "a failed toast must escalate through alert_operator"
         assert not (round_dir / EMAIL_SENT_NAME).is_file(), (
             "a failed email must not claim its once-ever slot"
         )

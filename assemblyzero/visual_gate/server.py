@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import html
 import json
+import logging
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -21,10 +23,23 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import parse_qs
 
+from assemblyzero.core import alert as _alert
+from assemblyzero.core.alert import AlertDeliveryError
 from assemblyzero.visual_gate import bundle as bundle_mod
 
 if TYPE_CHECKING:
     from assemblyzero.core.operator_notify import NotifyConfig
+
+logger = logging.getLogger(__name__)
+
+
+def alert_operator(*args, **kwargs):
+    return _alert.alert_operator(*args, **kwargs)
+
+
+def _emit_error(message: str) -> None:
+    logger.error("%s", message)
+    print(f"ERROR: {message}", file=sys.stderr, flush=True)
 
 _PAGE = """<!doctype html>
 <html><head><meta charset="utf-8"><title>Visual gate — issue #{issue}</title>
@@ -70,8 +85,12 @@ class _Handler(BaseHTTPRequestHandler):
     round_dir: Path
     issue: int
 
-    def log_message(self, *_args):  # quiet: the run log is the narration
+    def log_message(self, *_args):  # quiet access log; errors go through log_error
         pass
+
+    def log_error(self, format: str, *args) -> None:
+        msg = f"visual gate HTTP handler error: {format % args}"
+        _emit_error(msg)
 
     def _send(self, code: int, body: bytes, ctype: str) -> None:
         self.send_response(code)
@@ -80,7 +99,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def do_GET(self):  # noqa: N802 (http.server API)
+    def do_GET(self):
         images = bundle_mod.bundle_images(self.round_dir)
         if self.path.startswith("/img/"):
             name = self.path[len("/img/"):]
@@ -107,7 +126,7 @@ class _Handler(BaseHTTPRequestHandler):
         )
         self._send(200, page.encode("utf-8"), "text/html; charset=utf-8")
 
-    def do_POST(self):  # noqa: N802
+    def do_POST(self):
         if self.path != "/feedback":
             self._send(404, b"unknown endpoint", "text/plain")
             return
@@ -154,7 +173,7 @@ EMAIL_SENT_NAME = "notify-email-sent.json"
 def wait_for_feedback(
     round_dir: Path, *, poll_seconds: float = 2.0,
     reminder_every: float = 300.0, log=print, deadline: float | None = None,
-    notify_config: "NotifyConfig | None" = None,
+    notify_config: NotifyConfig | None = None,
     context: dict | None = None,
     toaster=None, emailer=None,
 ) -> dict:
@@ -233,37 +252,64 @@ def _escalate(
     minutes = int(elapsed // 60)
 
     if action == "toast":
-        error = toaster(
-            "Visual gate awaiting your review",
-            f"{where}, {round_dir.name} — waiting {minutes}m. "
-            f"Click to open the review page.",
-            url,
-        )
-        if error:
-            log(f"    [visual] {error}")
-        return
-
-    if action == "email":
+        try:
+            error = toaster(
+                "Visual gate awaiting your review",
+                f"{where}, {round_dir.name} — waiting {minutes}m. "
+                f"Click to open the review page.",
+                url,
+            )
+        except Exception as exc:  # noqa: BLE001 - report and escalate through alert_operator
+            err_msg = f"toast failed: {type(exc).__name__}: {exc}"
+            log(f"    [visual] {err_msg}")
+            _emit_error(f"visual gate toast notification failed for {where}: {err_msg}")
+            alert_operator(
+                what="visual gate toast notification failed",
+                where="assemblyzero.visual_gate.server:_escalate",
+                cause=err_msg,
+                consequence="wait continues; escalating through operator alert channel",
+                repo=str(repo),
+                issue=issue if isinstance(issue, int) else None,
+            )
+        else:
+            if error:
+                log(f"    [visual] {error}")
+                _emit_error(f"visual gate toast notification failed for {where}: {error}")
+                alert_operator(
+                    what="visual gate toast notification failed",
+                    where="assemblyzero.visual_gate.server:_escalate",
+                    cause=str(error),
+                    consequence="wait continues; escalating through operator alert channel",
+                    repo=str(repo),
+                    issue=issue if isinstance(issue, int) else None,
+                )
+    elif action == "email":
         sentinel = round_dir / EMAIL_SENT_NAME
         if sentinel.is_file():
             return  # a prior grant of this wait already sent the one email
-        error = emailer(
-            sender=config.email_from,
-            to=config.email_to,
-            subject=f"[visual gate] {where} awaits your review",
-            text_body=(
-                f"The visual gate has been waiting on your judgment for "
-                f"{minutes} minutes.\n\n"
-                f"Repo:   {repo}\nIssue:  #{issue}\n"
-                f"Round:  {round_dir.name}\nPage:   {url or '(serve URL unknown)'}\n"
-                f"Bundle: {round_dir}\n\n"
-                f"The run holds until you answer or kill it; this is the one "
-                f"email it will ever send about this round.\n"
-            ),
-        )
+        try:
+            error = emailer(
+                sender=config.email_from,
+                to=config.email_to,
+                subject=f"[visual gate] {where} awaits your review",
+                text_body=(
+                    f"The visual gate has been waiting on your judgment for "
+                    f"{minutes} minutes.\n\n"
+                    f"Repo:   {repo}\nIssue:  #{issue}\n"
+                    f"Round:  {round_dir.name}\nPage:   {url or '(serve URL unknown)'}\n"
+                    f"Bundle: {round_dir}\n\n"
+                    f"The run holds until you answer or kill it; this is the one "
+                    f"email it will ever send about this round.\n"
+                ),
+            )
+        except AlertDeliveryError as exc:
+            _emit_error(f"visual gate backstop email failed for {where}: {exc}")
+            raise
         if error:
             log(f"    [visual] {error}")
-            return
+            msg = f"visual gate backstop email failed for {where}: {error}"
+            _emit_error(msg)
+            raise AlertDeliveryError(msg)
         sentinel.write_text(
             json.dumps({"to": config.email_to, "after_seconds": int(elapsed)}),
             encoding="utf-8",
@@ -279,10 +325,18 @@ def pending_url(round_dir: Path) -> str:
     announcement, so the two surfaces can never disagree.
     """
     path = round_dir / "feedback-pending.json"
+    if not path.is_file():
+        return ""
     try:
         return str(json.loads(path.read_text(encoding="utf-8")).get("url", ""))
-    except (OSError, ValueError):
-        # fail-open: "" is this function's documented "unknowable" answer --
-        # the waiting line falls back to naming the review page generically,
-        # and a reminder must never crash the wait it decorates (#2520).
+    except (OSError, ValueError) as exc:
+        _emit_error(
+            f"cannot read visual gate pending sentinel {path}: {type(exc).__name__}: {exc}"
+        )
+        alert_operator(
+            what=f"cannot read visual gate pending sentinel {path}",
+            where="assemblyzero.visual_gate.server:pending_url",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence="pending review URL omitted from wait reminder",
+        )
         return ""

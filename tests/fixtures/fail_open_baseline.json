@@ -1,9 +1,9 @@
 {
   "_comment": "Undeclared fail-open sites known at the time this was written (#2475). CI fails on any key not listed here. To clear one, either make the site fail closed or write '# fail-open: <reason>' on it, then regenerate with tools/audit_fail_open.py --write-baseline. Do not add keys by hand: the point is that each removal is a decision somebody made in the code.",
   "measured_against": {
-    "files_scanned": 314,
-    "sites_examined": 10568,
-    "findings_total": 212
+    "files_scanned": 320,
+    "sites_examined": 11412,
+    "findings_total": 205
   },
   "undeclared": [
     "assemblyzero/core/capacity.py::parse_reset_time::except_handler::0",
@@ -77,11 +77,7 @@
     "assemblyzero/speedrun/successes.py::record_success::except_handler::0",
     "assemblyzero/speedrun/timing.py::_last_timestamp::except_handler::0",
     "assemblyzero/speedrun/timing.py::parse_events_log::except_handler::0",
-    "assemblyzero/spelunking/engine.py::run_all_probes::except_handler::0",
-    "assemblyzero/spelunking/engine.py::run_probe::except_handler::0",
     "assemblyzero/spelunking/verifiers.py::_is_within_repo::except_handler::0",
-    "assemblyzero/spelunking/verifiers.py::verify_claim::except_handler::0",
-    "assemblyzero/spelunking/verifiers.py::verify_no_contradiction::except_handler::0",
     "assemblyzero/spelunking/verifiers.py::verify_timestamp_freshness::except_handler::0",
     "assemblyzero/telemetry/actor.py::detect_github_user::except_handler::0",
     "assemblyzero/utils/codebase_reader.py::<module>::except_handler::0",

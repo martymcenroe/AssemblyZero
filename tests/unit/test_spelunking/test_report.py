@@ -92,16 +92,16 @@ class TestDriftScore:
         assert report.drift_score == 0.0
 
     def test_empty_results(self) -> None:
-        """No results -> drift_score == 100.0."""
+        """No results -> drift_score is None (cannot-check, never 100.0; #4629)."""
         report = DriftReport(
             target_document=Path("test.md"),
             results=[],
         )
 
-        assert report.drift_score == 100.0
+        assert report.drift_score is None
 
     def test_only_unverifiable(self) -> None:
-        """Only UNVERIFIABLE results -> drift_score == 100.0."""
+        """Only UNVERIFIABLE results -> drift_score is None (#4629)."""
         results = [_make_result(VerificationStatus.UNVERIFIABLE) for _ in range(3)]
 
         report = DriftReport(
@@ -109,7 +109,7 @@ class TestDriftScore:
             results=results,
         )
 
-        assert report.drift_score == 100.0
+        assert report.drift_score is None
 
     def test_total_claims(self) -> None:
         """total_claims returns count of all results."""
@@ -342,7 +342,7 @@ class TestGenerateDriftReport:
         assert r["evidence"] == "File exists at tools/death.py"
 
     def test_json_empty_results(self) -> None:
-        """JSON report with no results has empty results array."""
+        """JSON report with no results has empty results array and null drift_score (#4629)."""
         report = DriftReport(
             target_document=Path("test.md"),
             results=[],
@@ -352,7 +352,7 @@ class TestGenerateDriftReport:
         data = json.loads(output)
 
         assert data["results"] == []
-        assert data["drift_score"] == 100.0
+        assert data["drift_score"] is None
         assert data["total_claims"] == 0
 
     def test_json_drift_score_value(self) -> None:

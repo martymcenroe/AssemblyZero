@@ -5,10 +5,12 @@ Issue #534: Spelunking Audits
 
 from __future__ import annotations
 
+import logging
 import time
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable
 
+from assemblyzero.core import alert as _alert
 from assemblyzero.spelunking.extractors import extract_claims_from_markdown
 from assemblyzero.spelunking.models import (
     Claim,
@@ -19,6 +21,12 @@ from assemblyzero.spelunking.models import (
     VerificationResult,
 )
 from assemblyzero.spelunking.verifiers import verify_claim
+
+logger = logging.getLogger(__name__)
+
+
+def alert_operator(*args, **kwargs):
+    return _alert.alert_operator(*args, **kwargs)
 
 
 def run_spelunking(
@@ -82,23 +90,23 @@ def _checkpoints_to_claims(
 
 def _get_probe_registry() -> dict[str, Callable[[Path], ProbeResult]]:
     """Return mapping of probe names to their functions. Lazy imports."""
-    from assemblyzero.workflows.janitor.probes.inventory_drift import (
-        probe_inventory_drift,
+    from assemblyzero.workflows.janitor.probes.adr_collision import (
+        probe_adr_collision,
     )
     from assemblyzero.workflows.janitor.probes.dead_references import (
         probe_dead_references,
     )
-    from assemblyzero.workflows.janitor.probes.adr_collision import (
-        probe_adr_collision,
+    from assemblyzero.workflows.janitor.probes.inventory_drift import (
+        probe_inventory_drift,
     )
-    from assemblyzero.workflows.janitor.probes.stale_timestamps import (
-        probe_stale_timestamps,
+    from assemblyzero.workflows.janitor.probes.persona_status import (
+        probe_persona_status,
     )
     from assemblyzero.workflows.janitor.probes.readme_claims import (
         probe_readme_claims,
     )
-    from assemblyzero.workflows.janitor.probes.persona_status import (
-        probe_persona_status,
+    from assemblyzero.workflows.janitor.probes.stale_timestamps import (
+        probe_stale_timestamps,
     )
 
     return {
@@ -127,14 +135,13 @@ def run_probe(
     try:
         result = probe_fn(repo_root)
     except Exception as exc:
-        elapsed_ms = (time.monotonic() - start) * 1000
-        return ProbeResult(
-            probe_name=probe_name,
-            findings=[],
-            passed=False,
-            summary=f"Error: {exc}",
-            execution_time_ms=round(elapsed_ms, 1),
+        logger.exception(
+            "Spelunking probe %r crashed on %s (%s)",
+            probe_name,
+            repo_root,
+            type(exc).__name__,
         )
+        raise
 
     # Update execution time with actual measured time
     elapsed_ms = (time.monotonic() - start) * 1000
@@ -154,18 +161,22 @@ def run_all_probes(
         try:
             result = registry[probe_name](repo_root)
         except Exception as exc:
-            elapsed_ms = (time.monotonic() - start) * 1000
-            result = ProbeResult(
-                probe_name=probe_name,
-                findings=[],
-                passed=False,
-                summary=f"Error: {exc}",
-                execution_time_ms=round(elapsed_ms, 1),
+            logger.exception(
+                "Spelunking probe %r crashed during run_all_probes on %s (%s)",
+                probe_name,
+                repo_root,
+                type(exc).__name__,
             )
-        else:
-            elapsed_ms = (time.monotonic() - start) * 1000
-            result.execution_time_ms = round(elapsed_ms, 1)
-
+            alert_operator(
+                what=f"spelunking probe {probe_name!r} crashed",
+                where="assemblyzero.spelunking.engine:run_all_probes",
+                cause=f"{type(exc).__name__}: {exc}",
+                consequence="stopping spelunking probe sweep",
+                repo=str(repo_root),
+            )
+            raise
+        elapsed_ms = (time.monotonic() - start) * 1000
+        result.execution_time_ms = round(elapsed_ms, 1)
         results.append(result)
 
     return results
