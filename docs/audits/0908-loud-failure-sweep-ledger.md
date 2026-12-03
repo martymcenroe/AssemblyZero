@@ -2594,25 +2594,25 @@ A file is marked read only after every line of it has been read. Each finding is
 | `tools/fleet_delete_pr_sentinel.py:428` | processing a repo fails | fixed (#4053): writes stderr ERROR, alerts, and exits non-zero | compliant | done (#4053) |
 | `tools/fleet_delete_pr_sentinel.py:430` | an unexpected error processing a repo | fixed (#4053): writes stderr ERROR with traceback, alerts directly in handler, exits non-zero | compliant | done (#4053) |
 | `tools/fleet_delete_pr_sentinel.py:441` | repos errored or were not merged | fixed (#4053): returns 1 and alerts when errors > 0 | compliant | done (#4053) |
-| `tools/github_protection_audit.py:95` | the gh api call times out | status 0, classified ERROR; the run continues and exits 0 | loud, stops, alerts | count ERROR verdicts and exit non-zero with an alert |
-| `tools/github_protection_audit.py:112` | the HTTP status line cannot be parsed | pass; status inferred later | loud, logged, stops, alerts | raise with the raw line |
-| `tools/github_protection_audit.py:142` | an unclassified gh failure | 999 falls through classify_verdict to "INFORMATIONAL" | loud, logged, stops, alerts | classify unknown statuses as ERROR and fail the run |
-| `tools/github_protection_audit.py:162` | the gh api call times out (silent variant) | status 0; audit checks record WARN | loud, stops, alerts | ERROR plus non-zero exit |
-| `tools/github_protection_audit.py:176` | an unclassified gh failure | 999; audit records WARN "HTTP 999" | loud, logged, stops, alerts | raise or record ERROR and exit non-zero |
-| `tools/github_protection_audit.py:204` | gh auth token fails | the token type is reported "unknown"; run continues | loud, logged, alerts | log ERROR with stderr |
-| `tools/github_protection_audit.py:236` | repo listing cannot run | returns [] silently; main reports "no repos found", cause lost | logged, alerts | ERROR with the cause and alert |
-| `tools/github_protection_audit.py:515` | wiki ls-remote cannot run | pass; reads as "no wiki content" | loud, logged, stops, alerts | record an ERROR probe result |
-| `tools/github_protection_audit.py:768` | the signatures API fails | WARN; continues | loud, stops, alerts | record ERROR and exit non-zero |
-| `tools/github_protection_audit.py:776` | protection unreadable (0, 999, other) | WARN; continues | loud, stops, alerts | record ERROR and exit non-zero |
-| `tools/github_protection_audit.py:782` | the rulesets API fails | count 0, WARN | loud, logged, stops, alerts | record ERROR when rs_status is not 200 |
-| `tools/github_protection_audit.py:802` | wiki ls-remote cannot run | pass; wiki_has_content False | loud, logged, stops, alerts | record ERROR |
-| `tools/github_protection_audit.py:808` | the repo API fails | wiki_enabled False, so A10 reports PASS "Wiki disabled" | loud, logged, stops, alerts | record ERROR instead of PASS |
-| `tools/github_protection_audit.py:903` | settings.json unreadable | pass; no check recorded | loud, logged, stops, alerts | record a FAIL/ERROR hook check |
-| `tools/github_protection_audit.py:920` | secret-guard.sh unreadable | pass; no checks recorded | loud, logged, stops, alerts | record ERROR |
-| `tools/github_protection_audit.py:945` | bash-gate.sh unreadable | pass | loud, logged, stops, alerts | record ERROR |
-| `tools/github_protection_audit.py:970` | global settings.json unreadable | pass | loud, logged, stops, alerts | record ERROR |
-| `tools/github_protection_audit.py:993` | global settings.local.json unreadable | pass | loud, logged, stops, alerts | record ERROR |
-| `tools/github_protection_audit.py:1402` | FAIL, ERROR or VULNERABLE results, or checks that could not run | always exits 0 | stops, alerts | exit non-zero on any ERROR/FAIL and alert |
+| `tools/github_protection_audit.py:95` | the gh api call times out | fixed (#4058): logs stderr ERROR and main counts ERROR verdicts, alerts, exits 1 | compliant | done (#4058) |
+| `tools/github_protection_audit.py:112` | the HTTP status line cannot be parsed | fixed (#4058): logs stderr ERROR, calls alert_operator, raises ValueError with raw line | compliant | done (#4058) |
+| `tools/github_protection_audit.py:142` | an unclassified gh failure | fixed (#4058): emits stderr ERROR and classifies 0/999/unknown/5xx as ERROR (failing run) | compliant | done (#4058) |
+| `tools/github_protection_audit.py:162` | the gh api call times out (silent variant) | fixed (#4058): logs stderr ERROR; audit records ERROR and exits non-zero | compliant | done (#4058) |
+| `tools/github_protection_audit.py:176` | an unclassified gh failure | fixed (#4058): emits stderr ERROR; audit records ERROR and exits non-zero | compliant | done (#4058) |
+| `tools/github_protection_audit.py:204` | gh auth token fails | fixed (#4058): logs stderr ERROR with cause and calls alert_operator | compliant | done (#4058) |
+| `tools/github_protection_audit.py:236` | repo listing cannot run | fixed (#4058): logs stderr ERROR with cause, calls alert_operator, raises RuntimeError | compliant | done (#4058) |
+| `tools/github_protection_audit.py:515` | wiki ls-remote cannot run | fixed (#4058): logs stderr ERROR and records ERROR ProbeResult | compliant | done (#4058) |
+| `tools/github_protection_audit.py:768` | the signatures API fails | fixed (#4058): logs stderr ERROR, records ERROR check, exits non-zero | compliant | done (#4058) |
+| `tools/github_protection_audit.py:776` | protection unreadable (0, 999, other) | fixed (#4058): logs stderr ERROR, records ERROR check, exits non-zero | compliant | done (#4058) |
+| `tools/github_protection_audit.py:782` | the rulesets API fails | fixed (#4058): logs stderr ERROR, records ERROR check when rs_status != 200 | compliant | done (#4058) |
+| `tools/github_protection_audit.py:802` | wiki ls-remote cannot run | fixed (#4058): logs stderr ERROR and records ERROR check | compliant | done (#4058) |
+| `tools/github_protection_audit.py:808` | the repo API fails | fixed (#4058): logs stderr ERROR and records ERROR check instead of PASS | compliant | done (#4058) |
+| `tools/github_protection_audit.py:903` | settings.json unreadable | fixed (#4058): logs stderr ERROR and records ERROR HookCheck | compliant | done (#4058) |
+| `tools/github_protection_audit.py:920` | secret-guard.sh unreadable | fixed (#4058): logs stderr ERROR and records ERROR HookCheck | compliant | done (#4058) |
+| `tools/github_protection_audit.py:945` | bash-gate.sh unreadable | fixed (#4058): logs stderr ERROR and records ERROR HookCheck | compliant | done (#4058) |
+| `tools/github_protection_audit.py:970` | global settings.json unreadable | fixed (#4058): logs stderr ERROR and records ERROR HookCheck | compliant | done (#4058) |
+| `tools/github_protection_audit.py:993` | global settings.local.json unreadable | fixed (#4058): logs stderr ERROR and records ERROR HookCheck | compliant | done (#4058) |
+| `tools/github_protection_audit.py:1402` | FAIL, ERROR or VULNERABLE results, or checks that could not run | fixed (#4058): main counts FAIL/ERROR/VULNERABLE, emits stderr ERROR, alerts, exits 1 | compliant | done (#4058) |
 | `tools/golden_disasters.py:66` | a case's fixtures are missing | digest "MISSING" printed; --list exits 0 | loud, logged, stops, alerts | FIXED (#4059): --list logs ERROR with case and path, calls alert_operator, and exits 1; test_66_list_with_missing_fixture_logs_error_alerts_and_exits_1 in tests/unit/test_helper_tools_loud_failure_4637.py |
 | `tools/land_1104_auto_reviewer_fix.py:99` | network error or timeout | unhandled traceback | loud, logged, alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
 | `tools/land_1104_auto_reviewer_fix.py:106` | contents GET fails | stderr, exit 1 | loud, alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
@@ -2999,38 +2999,38 @@ A file is marked read only after every line of it has been read. Each finding is
 | `tools/speedrun_summarize.py:109` | repo missing | stdout, return 1 | loud, alerts | FIXED (#4110): writes ERROR to stderr and calls alert_operator before returning 1; test_109_missing_repo_errors_alerts_and_exits_1 in tests/unit/test_reporting_tools_loud_failure_4128.py |
 | `tools/speedrun_summarize.py:113` | run log missing or unreadable, if read_all returns [] for it | prints "No attempts logged yet", exit 0 | loud, stops, alerts | FIXED (#4110): fails with ERROR on stderr, alert_operator, and exit 1 when run-log.jsonl is missing; test_113_missing_run_log_errors_alerts_and_exits_1 in tests/unit/test_reporting_tools_loud_failure_4128.py |
 | `tools/speedrun_summarize.py:131` | unhandled exceptions | traceback, no alert | alerts | FIXED (#4110): main() entry-point handler logs ERROR to stderr, calls alert_operator, and exits 1; test_131_unhandled_exception_alerts_and_exits_1 in tests/unit/test_reporting_tools_loud_failure_4128.py |
-| `tools/test_governance_system.py:102` | gh times out | converted to (1, "TIMEOUT"); fire-and-forget callers (165, 299, 302) ignore it | loud, logged, alerts | Raise, or log ERROR in run_gh. |
-| `tools/test_governance_system.py:104` | gh missing | converted to (1, ...) | loud, logged, alerts | Raise. |
-| `tools/test_governance_system.py:117` | curl output malformed or curl failed (returncode never checked) | status 0; T07 records a FAIL | loud, logged, alerts | Check the curl returncode and raise. |
-| `tools/test_governance_system.py:118` | curl timeout or missing | status 0 | loud, logged, alerts | Raise. |
-| `tools/test_governance_system.py:132` | gh repo list fails | returns []; main exits 1 with "No repos found" | loud, alerts | Raise with the cause and alert. |
-| `tools/test_governance_system.py:151` | issue create fails | stdout; recorded as a test FAIL, not an error | loud, alerts | stderr plus alert_operator. |
-| `tools/test_governance_system.py:159` | parse fails | stdout, None | loud, alerts | stderr plus alert_operator. |
-| `tools/test_governance_system.py:165` | close fails | return ignored; test issues left open | loud, logged, alerts | Check rc and report. |
-| `tools/test_governance_system.py:176` | SHA lookup fails | stdout, False | loud, alerts | stderr plus alert_operator. |
-| `tools/test_governance_system.py:191` | branch create fails | stdout, False | loud, alerts | stderr plus alert_operator. |
-| `tools/test_governance_system.py:210` | file PUT fails; the branch is left behind | stdout, False | loud, alerts | stderr plus alert_operator and delete the branch. |
-| `tools/test_governance_system.py:231` | PR create fails | stdout, None | loud, alerts | stderr plus alert_operator. |
-| `tools/test_governance_system.py:236` | parse fails | stdout, None | loud, alerts | stderr plus alert_operator. |
-| `tools/test_governance_system.py:248` | PR SHA lookup fails | error dict; T02-T06 have no "error" branch, so they record FAIL with an empty actual | loud, logged, alerts | Raise, or handle "error" in every test. |
-| `tools/test_governance_system.py:263` | check-run line unparseable | skipped silently | loud, logged, alerts | Raise. |
-| `tools/test_governance_system.py:285` | gh api fails | "unknown"; polling continues | loud, logged, alerts | Raise on gh failure. |
-| `tools/test_governance_system.py:294` | poll times out | the test records FAIL; exit 2 at end, no alert | loud, alerts | ERROR on stderr plus alert. |
-| `tools/test_governance_system.py:299` | PR close fails | return ignored | loud, logged, alerts | Check rc and report. |
-| `tools/test_governance_system.py:302` | branch delete fails | return ignored | loud, logged, alerts | Check rc and report. |
-| `tools/test_governance_system.py:328` | T01 PR creation failed | issue closed but the test branch is never deleted | loud, logged, alerts | Delete the branch and report the leak. |
-| `tools/test_governance_system.py:376` | T02 PR creation failed | returns FAIL; the created branch is left behind | loud, logged, alerts | Clean up the branch and report. |
-| `tools/test_governance_system.py:424` | T03 PR creation failed | returns FAIL; the branch is left behind | loud, logged, alerts | Clean up the branch and report. |
-| `tools/test_governance_system.py:472` | T04 PR creation failed | the branch is left behind | loud, logged, alerts | Clean up the branch and report. |
-| `tools/test_governance_system.py:514` | T05 PR creation failed | the branch is left behind | loud, logged, alerts | Clean up the branch and report. |
-| `tools/test_governance_system.py:554` | T06 PR creation failed | the branch is left behind | loud, logged, alerts | Clean up the branch and report. |
-| `tools/test_governance_system.py:628` | any gh failure (auth, network) | reported as the workflow being "missing" | loud, logged, alerts | Separate 404 from other failures and raise on the latter. |
-| `tools/test_governance_system.py:637` | base64 or UTF-8 decode fails | recorded as "cannot decode" with the cause dropped | loud, logged, alerts | Include the exception and alert. |
-| `tools/test_governance_system.py:735` | protection read fails | recorded as an audit FAIL, not an error | loud, alerts | ERROR on stderr plus alert_operator. |
-| `tools/test_governance_system.py:745` | protection JSON invalid | recorded as an audit FAIL | loud, alerts | ERROR on stderr plus alert_operator. |
-| `tools/test_governance_system.py:983` | repo listing failed | stdout, exit 1, cause misreported | loud, logged, alerts | stderr with gh's cause plus alert_operator. |
-| `tools/test_governance_system.py:992` | tests or audit failed | stdout summary, exit 2, no alert | loud, alerts | ERROR on stderr plus alert_operator when failed. |
-| `tools/test_governance_system.py:996` | unhandled (requests exceptions in audit, json.loads at 134) | traceback, no alert | alerts | Entry-point handler that calls alert_operator. |
+| `tools/test_governance_system.py:102` | gh times out | fixed (#4115): logs stderr ERROR, alerts operator, raises RuntimeError | compliant | done (#4115) |
+| `tools/test_governance_system.py:104` | gh missing | fixed (#4115): logs stderr ERROR, alerts operator, raises RuntimeError | compliant | done (#4115) |
+| `tools/test_governance_system.py:117` | curl output malformed or curl failed (returncode never checked) | fixed (#4115): checks curl returncode/output, logs stderr ERROR, alerts, raises RuntimeError | compliant | done (#4115) |
+| `tools/test_governance_system.py:118` | curl timeout or missing | fixed (#4115): logs stderr ERROR, alerts operator, raises RuntimeError | compliant | done (#4115) |
+| `tools/test_governance_system.py:132` | gh repo list fails | fixed (#4115): logs stderr ERROR, alerts operator, raises RuntimeError with cause | compliant | done (#4115) |
+| `tools/test_governance_system.py:151` | issue create fails | fixed (#4115): logs stderr ERROR and calls alert_operator | compliant | done (#4115) |
+| `tools/test_governance_system.py:159` | parse fails | fixed (#4115): logs stderr ERROR and calls alert_operator | compliant | done (#4115) |
+| `tools/test_governance_system.py:165` | close fails | fixed (#4115): checks rc, logs stderr ERROR, calls alert_operator | compliant | done (#4115) |
+| `tools/test_governance_system.py:176` | SHA lookup fails | fixed (#4115): logs stderr ERROR and calls alert_operator | compliant | done (#4115) |
+| `tools/test_governance_system.py:191` | branch create fails | fixed (#4115): logs stderr ERROR and calls alert_operator | compliant | done (#4115) |
+| `tools/test_governance_system.py:210` | file PUT fails; the branch is left behind | fixed (#4115): logs stderr ERROR, alerts operator, deletes temporary branch | compliant | done (#4115) |
+| `tools/test_governance_system.py:231` | PR create fails | fixed (#4115): logs stderr ERROR and calls alert_operator | compliant | done (#4115) |
+| `tools/test_governance_system.py:236` | parse fails | fixed (#4115): logs stderr ERROR and calls alert_operator | compliant | done (#4115) |
+| `tools/test_governance_system.py:248` | PR SHA lookup fails | fixed (#4115): logs stderr ERROR, alerts operator, raises RuntimeError | compliant | done (#4115) |
+| `tools/test_governance_system.py:263` | check-run line unparseable | fixed (#4115): logs stderr ERROR, alerts operator, raises ValueError | compliant | done (#4115) |
+| `tools/test_governance_system.py:285` | gh api fails | fixed (#4115): logs stderr ERROR, alerts operator, raises RuntimeError | compliant | done (#4115) |
+| `tools/test_governance_system.py:294` | poll times out | fixed (#4115): logs stderr ERROR and calls alert_operator | compliant | done (#4115) |
+| `tools/test_governance_system.py:299` | PR close fails | fixed (#4115): checks rc, logs stderr ERROR, calls alert_operator | compliant | done (#4115) |
+| `tools/test_governance_system.py:302` | branch delete fails | fixed (#4115): checks rc, logs stderr ERROR, calls alert_operator | compliant | done (#4115) |
+| `tools/test_governance_system.py:328` | T01 PR creation failed | fixed (#4115): deletes created test branch and logs cleanup | compliant | done (#4115) |
+| `tools/test_governance_system.py:376` | T02 PR creation failed | fixed (#4115): deletes created test branch and logs cleanup | compliant | done (#4115) |
+| `tools/test_governance_system.py:424` | T03 PR creation failed | fixed (#4115): deletes created test branch and logs cleanup | compliant | done (#4115) |
+| `tools/test_governance_system.py:472` | T04 PR creation failed | fixed (#4115): deletes created test branch and logs cleanup | compliant | done (#4115) |
+| `tools/test_governance_system.py:514` | T05 PR creation failed | fixed (#4115): deletes created test branch and logs cleanup | compliant | done (#4115) |
+| `tools/test_governance_system.py:554` | T06 PR creation failed | fixed (#4115): deletes created test branch and logs cleanup | compliant | done (#4115) |
+| `tools/test_governance_system.py:628` | any gh failure (auth, network) | retired: T09 removed in #4719 | compliant | retired (#4719) |
+| `tools/test_governance_system.py:637` | base64 or UTF-8 decode fails | retired: T09 removed in #4719 | compliant | retired (#4719) |
+| `tools/test_governance_system.py:735` | protection read fails | fixed (#4115): logs stderr ERROR and calls alert_operator | compliant | done (#4115) |
+| `tools/test_governance_system.py:745` | protection JSON invalid | fixed (#4115): logs stderr ERROR and calls alert_operator | compliant | done (#4115) |
+| `tools/test_governance_system.py:983` | repo listing failed | fixed (#4115): logs stderr ERROR with gh cause and calls alert_operator | compliant | done (#4115) |
+| `tools/test_governance_system.py:992` | tests or audit failed | fixed (#4115): logs stderr ERROR and calls alert_operator before exit 2 | compliant | done (#4115) |
+| `tools/test_governance_system.py:996` | unhandled (requests exceptions in audit, json.loads at 134) | fixed (#4115): _cli_entry catches unhandled exceptions with stderr ERROR, alert_operator, exit 1 | compliant | done (#4115) |
 | `tools/upgrade_comp_environ_auto_reviewer.py:162` | rulesets endpoint 404 | [] (no rulesets); if protection actually blocks, the later PUT raises at 262 | compliant | WON'T DO (#3154): the script's job is finished and the script is deleted |
 | `tools/upgrade_comp_environ_auto_reviewer.py:260` | Contents PUT fails | stdout, then raise_for_status, no alert | loud, alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
 | `tools/upgrade_comp_environ_auto_reviewer.py:281` | secrets listing fails | reported as missing; run proceeds | loud, alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |

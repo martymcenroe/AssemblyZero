@@ -34,18 +34,24 @@ Standard: 0016-pr-sentinel-system-architecture.md
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import subprocess
 import sys
 import time
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import requests
 
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _pat_session import classic_pat_session  # noqa: E402
+from _pat_session import classic_pat_session
+
+from assemblyzero.core import alert
 
 GITHUB_USER = "martymcenroe"
 DEFAULT_REPO = f"{GITHUB_USER}/AssemblyZero"
@@ -89,34 +95,89 @@ class TestResult:
     duration_s: float = 0.0
 
 
-def run_gh(*args: str, timeout: int = 30, stdin: str = None) -> tuple[int, str]:
+def run_gh(*args: str, timeout: int = 30, stdin: str | None = None) -> tuple[int, str]:
     """Run a gh CLI command and return (returncode, output)."""
     cmd = ["gh", *args]
     try:
         result = subprocess.run(
             cmd, capture_output=True, text=True, timeout=timeout,
-            input=stdin,
+            input=stdin, check=False,
         )
         output = (result.stdout or "") + (result.stderr or "")
         return result.returncode, output.strip()
-    except subprocess.TimeoutExpired:
-        return 1, "TIMEOUT"
-    except FileNotFoundError:
-        return 1, "gh CLI not found"
+    except subprocess.TimeoutExpired as exc:
+        msg = f"gh command timed out after {timeout}s: {' '.join(cmd)}"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"run gh {' '.join(args[:3])}",
+            where="tools/test_governance_system.py run_gh",
+            cause=msg,
+            consequence="raising RuntimeError rather than hiding timeout",
+        )
+        raise RuntimeError(msg) from exc
+    except FileNotFoundError as exc:
+        msg = f"gh CLI not found running: {' '.join(cmd)}"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what="invoke gh CLI",
+            where="tools/test_governance_system.py run_gh",
+            cause=msg,
+            consequence="raising RuntimeError",
+        )
+        raise RuntimeError(msg) from exc
 
 
 def run_curl(url: str, timeout: int = 10) -> tuple[int, str]:
     """Run curl and return (status_code, body)."""
     cmd = ["curl", "-s", "-o", "-", "-w", "\n%{http_code}", url]
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-        lines = result.stdout.strip().rsplit("\n", 1)
-        if len(lines) == 2:
-            body, status = lines
-            return int(status), body
-        return 0, result.stdout
-    except (subprocess.TimeoutExpired, FileNotFoundError):
-        return 0, "TIMEOUT or curl not found"
+        result = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=timeout, check=False,
+        )
+    except (subprocess.TimeoutExpired, FileNotFoundError) as exc:
+        msg = f"curl failed for {url}: {type(exc).__name__}: {exc}"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"curl {url}",
+            where="tools/test_governance_system.py run_curl",
+            cause=msg,
+            consequence="raising RuntimeError",
+        )
+        raise RuntimeError(msg) from exc
+    if result.returncode != 0:
+        msg = f"curl exited {result.returncode} for {url}: {result.stderr.strip()}"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"curl {url}",
+            where="tools/test_governance_system.py run_curl",
+            cause=msg,
+            consequence="raising RuntimeError",
+        )
+        raise RuntimeError(msg)
+    lines = result.stdout.strip().rsplit("\n", 1)
+    if len(lines) != 2:
+        msg = f"malformed curl output for {url}: {result.stdout!r}"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"parse curl response from {url}",
+            where="tools/test_governance_system.py run_curl",
+            cause=msg,
+            consequence="raising RuntimeError",
+        )
+        raise RuntimeError(msg)
+    body, status = lines
+    try:
+        return int(status), body
+    except ValueError as exc:
+        msg = f"non-integer HTTP status from curl for {url}: {status!r}"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"parse curl HTTP status for {url}",
+            where="tools/test_governance_system.py run_curl",
+            cause=msg,
+            consequence="raising RuntimeError",
+        )
+        raise RuntimeError(msg) from exc
 
 
 def get_all_repos() -> list[str]:
@@ -129,9 +190,27 @@ def get_all_repos() -> list[str]:
         timeout=60,
     )
     if rc != 0:
-        print(f"  ERROR listing repos: {output[:200]}")
-        return []
-    repos = json.loads(output)
+        msg = f"gh repo list {GITHUB_USER} failed (rc={rc}): {output[:200]}"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"list repositories for {GITHUB_USER}",
+            where="tools/test_governance_system.py get_all_repos",
+            cause=msg,
+            consequence="raising RuntimeError rather than returning empty list",
+        )
+        raise RuntimeError(msg)
+    try:
+        repos = json.loads(output)
+    except ValueError as exc:
+        msg = f"gh repo list returned invalid JSON: {exc}"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"parse repository list JSON for {GITHUB_USER}",
+            where="tools/test_governance_system.py get_all_repos",
+            cause=msg,
+            consequence="raising RuntimeError",
+        )
+        raise RuntimeError(msg) from exc
     return [r["nameWithOwner"] for r in repos if not r.get("isFork", False)]
 
 
@@ -148,7 +227,15 @@ def create_test_issue(repo: str, title: str) -> int | None:
         "--body", "Auto-created by test_governance_system.py. Safe to close.",
     )
     if rc != 0:
-        print(f"    ERROR creating issue: {output[:200]}")
+        msg = f"failed to create test issue in {repo} (rc={rc}): {output[:200]}"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"create governance test issue in {repo}",
+            where="tools/test_governance_system.py create_test_issue",
+            cause=msg,
+            consequence="test case cannot proceed",
+            repo=repo,
+        )
         return None
     # Extract issue number from URL
     # Output is like: https://github.com/owner/repo/issues/123
@@ -156,13 +243,51 @@ def create_test_issue(repo: str, title: str) -> int | None:
     try:
         return int(parts[-1])
     except (ValueError, IndexError):
-        print(f"    ERROR parsing issue number from: {output}")
+        msg = f"failed to parse issue number from gh output: {output!r}"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"parse created issue number in {repo}",
+            where="tools/test_governance_system.py create_test_issue",
+            cause=msg,
+            consequence="test case cannot proceed and test issue may remain open",
+            repo=repo,
+        )
         return None
 
 
-def close_test_issue(repo: str, number: int):
-    """Close a test issue."""
-    run_gh("issue", "close", str(number), "--repo", repo)
+def close_test_issue(repo: str, number: int) -> bool:
+    """Close a test issue and report loudly if closing fails."""
+    rc, output = run_gh("issue", "close", str(number), "--repo", repo)
+    if rc != 0:
+        msg = f"failed to close test issue #{number} in {repo} (rc={rc}): {output[:200]}"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"close governance test issue #{number} in {repo}",
+            where="tools/test_governance_system.py close_test_issue",
+            cause=msg,
+            consequence="test issue left open on GitHub",
+            repo=repo,
+            issue=number,
+        )
+        return False
+    return True
+
+
+def delete_test_branch(repo: str, branch: str) -> bool:
+    """Delete a temporary test branch and report loudly on failure."""
+    rc, output = run_gh("api", f"repos/{repo}/git/refs/heads/{branch}", "-X", "DELETE")
+    if rc != 0:
+        msg = f"failed to delete test branch {branch} in {repo} (rc={rc}): {output[:200]}"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"delete governance test branch {branch} in {repo}",
+            where="tools/test_governance_system.py delete_test_branch",
+            cause=msg,
+            consequence="temporary test branch left behind on GitHub",
+            repo=repo,
+        )
+        return False
+    return True
 
 
 def create_test_branch(repo: str, branch_name: str) -> bool:
@@ -173,7 +298,15 @@ def create_test_branch(repo: str, branch_name: str) -> bool:
         "--jq", ".object.sha",
     )
     if rc != 0:
-        print(f"    ERROR getting main SHA: {output[:200]}")
+        msg = f"failed getting main SHA for {repo} (rc={rc}): {output[:200]}"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"read main SHA in {repo}",
+            where="tools/test_governance_system.py create_test_branch",
+            cause=msg,
+            consequence="cannot create governance test branch",
+            repo=repo,
+        )
         return False
     main_sha = output.strip().strip('"')
 
@@ -188,13 +321,20 @@ def create_test_branch(repo: str, branch_name: str) -> bool:
         stdin=body,
     )
     if rc != 0:
-        print(f"    ERROR creating branch: {output[:200]}")
+        msg = f"failed creating branch {branch_name} in {repo} (rc={rc}): {output[:200]}"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"create test branch {branch_name} in {repo}",
+            where="tools/test_governance_system.py create_test_branch",
+            cause=msg,
+            consequence="cannot create governance test branch",
+            repo=repo,
+        )
         return False
 
     # Create a trivial file on the branch
-    import base64
     content = base64.b64encode(
-        f"# Governance test\nCreated at {datetime.now(timezone.utc).isoformat()}\n".encode()
+        f"# Governance test\nCreated at {datetime.now(UTC).isoformat()}\n".encode()
     ).decode()
     file_body = json.dumps({
         "message": "test: governance system verification",
@@ -207,7 +347,16 @@ def create_test_branch(repo: str, branch_name: str) -> bool:
         stdin=file_body,
     )
     if rc != 0:
-        print(f"    ERROR creating test file: {output[:200]}")
+        msg = f"failed creating test file on {branch_name} in {repo} (rc={rc}): {output[:200]}"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"commit test file on branch {branch_name} in {repo}",
+            where="tools/test_governance_system.py create_test_branch",
+            cause=msg,
+            consequence="deleting temporary branch and failing test setup",
+            repo=repo,
+        )
+        delete_test_branch(repo, branch_name)
         return False
 
     return True
@@ -228,12 +377,28 @@ def create_test_pr(repo: str, branch: str, title: str, body: str) -> int | None:
         stdin=pr_body,
     )
     if rc != 0:
-        print(f"    ERROR creating PR: {output[:200]}")
+        msg = f"failed creating PR for branch {branch} in {repo} (rc={rc}): {output[:200]}"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"create governance test PR for {branch} in {repo}",
+            where="tools/test_governance_system.py create_test_pr",
+            cause=msg,
+            consequence="test case failed; caller will clean up branch",
+            repo=repo,
+        )
         return None
     try:
         return int(output.strip())
     except ValueError:
-        print(f"    ERROR parsing PR number from: {output}")
+        msg = f"failed parsing PR number from gh output for {branch}: {output!r}"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"parse PR number for {branch} in {repo}",
+            where="tools/test_governance_system.py create_test_pr",
+            cause=msg,
+            consequence="test case failed and PR may remain open",
+            repo=repo,
+        )
         return None
 
 
@@ -245,7 +410,16 @@ def wait_for_checks(repo: str, pr_number: int, max_wait: int = 120) -> dict:
         "--jq", ".head.sha",
     )
     if rc != 0:
-        return {"error": f"Cannot get PR SHA: {output[:200]}"}
+        msg = f"cannot get PR #{pr_number} SHA in {repo} (rc={rc}): {output[:200]}"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"read head SHA for PR #{pr_number} in {repo}",
+            where="tools/test_governance_system.py wait_for_checks",
+            cause=msg,
+            consequence="raising RuntimeError rather than silently returning error dict",
+            repo=repo,
+        )
+        raise RuntimeError(msg)
     head_sha = output.strip().strip('"')
 
     start = time.time()
@@ -260,8 +434,17 @@ def wait_for_checks(repo: str, pr_number: int, max_wait: int = 120) -> dict:
             for line in output.strip().split("\n"):
                 try:
                     checks.append(json.loads(line))
-                except json.JSONDecodeError:
-                    continue
+                except json.JSONDecodeError as exc:
+                    msg = f"unparseable check-run JSON line for PR #{pr_number}: {line!r}: {exc}"
+                    print(f"ERROR: {msg}", file=sys.stderr)
+                    alert.alert_operator(
+                        what=f"parse check-run output for PR #{pr_number} in {repo}",
+                        where="tools/test_governance_system.py wait_for_checks",
+                        cause=msg,
+                        consequence="raising ValueError rather than skipping line",
+                        repo=repo,
+                    )
+                    raise ValueError(msg) from exc
 
             sentinel_checks = [
                 c for c in checks
@@ -282,7 +465,18 @@ def wait_for_checks(repo: str, pr_number: int, max_wait: int = 120) -> dict:
             "api", f"repos/{repo}/pulls/{pr_number}",
             "--jq", ".mergeable_state",
         )
-        state = output.strip().strip('"') if rc == 0 else "unknown"
+        if rc != 0:
+            msg = f"gh api failed polling mergeable_state for PR #{pr_number} in {repo} (rc={rc}): {output[:200]}"
+            print(f"ERROR: {msg}", file=sys.stderr)
+            alert.alert_operator(
+                what=f"poll mergeable_state for PR #{pr_number} in {repo}",
+                where="tools/test_governance_system.py wait_for_checks",
+                cause=msg,
+                consequence="raising RuntimeError rather than continuing poll as unknown",
+                repo=repo,
+            )
+            raise RuntimeError(msg)
+        state = output.strip().strip('"')
         if state in ("clean", "blocked", "unstable"):
             return {
                 "mergeable_state": state,
@@ -291,15 +485,40 @@ def wait_for_checks(repo: str, pr_number: int, max_wait: int = 120) -> dict:
 
         time.sleep(10)
 
+    msg = f"timed out waiting {max_wait}s for checks on PR #{pr_number} in {repo}"
+    print(f"ERROR: {msg}", file=sys.stderr)
+    alert.alert_operator(
+        what=f"wait for governance checks on PR #{pr_number} in {repo}",
+        where="tools/test_governance_system.py wait_for_checks",
+        cause=msg,
+        consequence="test marked failed due to check timeout",
+        repo=repo,
+    )
     return {"timeout": True, "elapsed": max_wait}
 
 
-def cleanup_test_pr(repo: str, pr_number: int, branch: str):
-    """Close PR, delete branch, delete test file."""
-    run_gh("api", f"repos/{repo}/pulls/{pr_number}",
-           "-X", "PATCH", "--input", "-",
-           stdin=json.dumps({"state": "closed"}))
-    run_gh("api", f"repos/{repo}/git/refs/heads/{branch}", "-X", "DELETE")
+def cleanup_test_pr(repo: str, pr_number: int, branch: str) -> bool:
+    """Close PR and delete test branch; report loudly if either fails."""
+    ok = True
+    rc, output = run_gh(
+        "api", f"repos/{repo}/pulls/{pr_number}",
+        "-X", "PATCH", "--input", "-",
+        stdin=json.dumps({"state": "closed"}),
+    )
+    if rc != 0:
+        ok = False
+        msg = f"failed to close test PR #{pr_number} in {repo} (rc={rc}): {output[:200]}"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"close governance test PR #{pr_number} in {repo}",
+            where="tools/test_governance_system.py cleanup_test_pr",
+            cause=msg,
+            consequence="test PR left open on GitHub",
+            repo=repo,
+        )
+    if not delete_test_branch(repo, branch):
+        ok = False
+    return ok
 
 
 def test_happy_path(repo: str) -> TestResult:
@@ -325,6 +544,7 @@ def test_happy_path(repo: str) -> TestResult:
         f"## Summary\nGovernance test: happy path\n\nCloses #{issue_num}",
     )
     if not pr_num:
+        delete_test_branch(repo, branch)
         close_test_issue(repo, issue_num)
         return TestResult("T01", "Happy path (Closes #N)", "pass",
                           "Could not create PR", False)
@@ -373,6 +593,7 @@ def test_no_issue_ref(repo: str) -> TestResult:
         "## Summary\nThis PR intentionally has no issue reference.",
     )
     if not pr_num:
+        delete_test_branch(repo, branch)
         return TestResult("T02", "No issue reference", "blocked",
                           "Could not create PR", False)
 
@@ -421,6 +642,7 @@ def test_closed_issue_ref(repo: str) -> TestResult:
         f"## Summary\nReferences a closed issue.\n\nCloses #{issue_num}",
     )
     if not pr_num:
+        delete_test_branch(repo, branch)
         return TestResult("T03", "Closed issue reference", "blocked",
                           "Could not create PR", False)
 
@@ -469,6 +691,7 @@ def test_naked_hash(repo: str) -> TestResult:
         f"## Summary\nUses naked hash format.\n\n(#{issue_num})",
     )
     if not pr_num:
+        delete_test_branch(repo, branch)
         close_test_issue(repo, issue_num)
         return TestResult("T04", "Naked #N format", "blocked",
                           "Could not create PR", False)
@@ -511,6 +734,7 @@ def test_empty_body(repo: str) -> TestResult:
         "",
     )
     if not pr_num:
+        delete_test_branch(repo, branch)
         return TestResult("T05", "Empty PR body", "blocked",
                           "Could not create PR", False)
 
@@ -551,6 +775,7 @@ def test_no_issue_exemption(repo: str) -> TestResult:
         "## Summary\nGovernance test.\n\nNo-Issue: automated governance test",
     )
     if not pr_num:
+        delete_test_branch(repo, branch)
         return TestResult("T06", "No-Issue exemption", "pass",
                           "Could not create PR", False)
 
@@ -687,6 +912,15 @@ def audit_repo_protection(repo: str, pat: str) -> list[TestResult]:
         ))
         return results
     if resp.status_code != 200:
+        msg = f"branch protection read failed for {repo}: HTTP {resp.status_code}: {resp.text[:120]}"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"read branch protection for {repo}",
+            where="tools/test_governance_system.py audit_repo_protection",
+            cause=msg,
+            consequence="repo branch protection check recorded as failed",
+            repo=repo,
+        )
         results.append(TestResult(
             f"{prefix}/A01", "Branch protection exists",
             "Readable", f"HTTP {resp.status_code}: {resp.text[:120]}",
@@ -696,7 +930,16 @@ def audit_repo_protection(repo: str, pat: str) -> list[TestResult]:
 
     try:
         prot = resp.json()
-    except ValueError:
+    except ValueError as exc:
+        msg = f"invalid JSON in branch protection response for {repo}: {exc}"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"parse branch protection JSON for {repo}",
+            where="tools/test_governance_system.py audit_repo_protection",
+            cause=msg,
+            consequence="repo branch protection check recorded as failed",
+            repo=repo,
+        )
         results.append(TestResult(
             f"{prefix}/A01", "Branch protection exists",
             "Valid JSON", f"Invalid response: {resp.text[:100]}",
@@ -819,7 +1062,7 @@ def run_audit(repos: list[str]) -> list[TestResult]:
 
 def write_report(results: list[TestResult], mode: str, repo: str | None) -> Path:
     """Write test results to markdown."""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     output_dir = Path(__file__).parent.parent / "docs" / "audits" / "governance-tests"
     output_dir.mkdir(parents=True, exist_ok=True)
     output_file = output_dir / f"{mode}-{now.strftime('%Y%m%d-%H%M%S')}.md"
@@ -932,9 +1175,20 @@ Examples:
         results = run_local_tests(args.repo, dry_run=args.dry_run)
         report = write_report(results, "local", args.repo)
     else:
-        repos = get_all_repos()
+        try:
+            repos = get_all_repos()
+        except RuntimeError as exc:
+            print(f"ERROR: failed listing repositories: {exc}", file=sys.stderr)
+            sys.exit(1)
         if not repos:
-            print("ERROR: No repos found.")
+            msg = f"No repositories found for {GITHUB_USER}"
+            print(f"ERROR: {msg}", file=sys.stderr)
+            alert.alert_operator(
+                what=f"list repositories for {GITHUB_USER}",
+                where="tools/test_governance_system.py main",
+                cause=msg,
+                consequence="governance audit aborted with exit code 1",
+            )
             sys.exit(1)
         results = run_audit(repos)
         report = write_report(results, "audit", None)
@@ -943,8 +1197,38 @@ Examples:
     print(f"\nReport: {report}")
 
     failed = sum(1 for r in results if not r.passed)
-    sys.exit(2 if failed else 0)
+    if failed:
+        msg = f"Governance system {args.mode} check failed: {failed}/{len(results)} check(s) failed"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"run governance system {args.mode} suite",
+            where="tools/test_governance_system.py main",
+            cause=msg,
+            consequence="exiting with code 2",
+            repo=args.repo if args.mode == "local" else "",
+        )
+        sys.exit(2)
+    sys.exit(0)
+
+
+def _cli_entry() -> None:
+    """Entry-point wrapper that alerts the operator on unhandled exceptions."""
+    try:
+        main()
+    except Exception as exc:  # noqa: BLE001
+        print(
+            f"ERROR: Unhandled exception in test_governance_system: "
+            f"{type(exc).__name__}: {exc}",
+            file=sys.stderr,
+        )
+        alert.alert_operator(
+            what="run PR governance system test suite",
+            where="tools/test_governance_system.py _cli_entry",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence="governance suite aborted with exit code 1",
+        )
+        sys.exit(1)
 
 
 if __name__ == "__main__":
-    main()
+    _cli_entry()
