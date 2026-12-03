@@ -40,15 +40,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 # #2367: before anything prints. This checker reads arbitrary prose and its
 # report quotes it back, so a character outside the console's encoding -- a true
 # minus sign in a binding formula, say -- would otherwise kill the check.
-from assemblyzero.core.utf8_console import install as _install_utf8_console  # noqa: E402
+from assemblyzero.core import alert
+from assemblyzero.core.utf8_console import install as _install_utf8_console
 
 _install_utf8_console()
 
-from assemblyzero.workflows.requirements.form_check import (  # noqa: E402
+from assemblyzero.workflows.requirements.form_check import (
     check_form,
     render_report,
 )
-from assemblyzero.workflows.requirements.precheck import (  # noqa: E402
+from assemblyzero.workflows.requirements.precheck import (
     PrecheckError,
     fetch_issue,
 )
@@ -88,14 +89,30 @@ def main(argv: list[str] | None = None) -> int:
             label = f"{repo.name} #{args.issue}"
         if not body.strip():
             raise PrecheckError("the body is empty; there is nothing to check")
+        report = check_form(body)
+        print(render_report(report, label), end="", flush=True)
+        return EXIT_PASS if report.ok else EXIT_VIOLATIONS
     except PrecheckError as exc:
         print(f"ERROR -- the form check could not run: {exc}", file=sys.stderr)
         print("Nothing about this issue's form has been verified.", file=sys.stderr)
+        alert.alert_operator(
+            what="Requirements form check could not run",
+            where="tools/check_requirements_form.py:main",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence="nothing about this issue's form was verified; exited 2",
+        )
         return EXIT_ERROR
-
-    report = check_form(body)
-    print(render_report(report, label), end="", flush=True)
-    return EXIT_PASS if report.ok else EXIT_VIOLATIONS
+    except Exception as exc:  # noqa: BLE001
+        cause = f"{type(exc).__name__}: {exc}"
+        print(f"ERROR -- unexpected failure in check_requirements_form: {cause}", file=sys.stderr)
+        print("Nothing about this issue's form has been verified.", file=sys.stderr)
+        alert.alert_operator(
+            what="Requirements form check crashed unexpectedly",
+            where="tools/check_requirements_form.py:main",
+            cause=cause,
+            consequence="nothing about this issue's form was verified; exited 2",
+        )
+        return EXIT_ERROR
 
 
 if __name__ == "__main__":

@@ -30,9 +30,10 @@ import json
 import os
 import stat
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
+from assemblyzero.core import alert
 from assemblyzero.core.seats import LOCK_NAME, UNTIL_PREFIX, claude_homes, lock_until
 
 SETTINGS = Path.home() / ".claude" / "settings.json"
@@ -71,7 +72,7 @@ def deny_list(obj: dict) -> list:
     permissions = obj.setdefault("permissions", {})
     deny = permissions.setdefault("deny", [])
     if not isinstance(deny, list):
-        raise ValueError("permissions.deny is not a list")
+        raise TypeError("permissions.deny is not a list")
     return deny
 
 
@@ -97,14 +98,25 @@ def without_lock(obj: dict) -> dict:
     return new
 
 
-def status_lines(settings: Path, lock_file: Path) -> list[str]:
+def status_report(settings: Path, lock_file: Path) -> tuple[list[str], bool]:
+    """Return (status_lines, had_error) for one Claude home."""
     lines = []
+    had_error = False
     try:
         obj, _ = load(settings)
         found = present(deny_list(obj))
         lines.append(f"settings deny entries: {len(found)} of {len(DENY_ENTRIES)} present ({settings})")
-    except (OSError, ValueError, json.JSONDecodeError) as exc:
-        lines.append(f"settings deny entries: unreadable ({settings}: {exc})")
+    except (OSError, TypeError, ValueError, json.JSONDecodeError) as exc:
+        had_error = True
+        cause = f"settings deny entries: unreadable ({settings}: {type(exc).__name__}: {exc})"
+        lines.append(cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="Claude settings unreadable under --status",
+            where="tools/claude_spend_lock.py:status_report",
+            cause=cause,
+            consequence="spend-lock status check will exit non-zero",
+        )
     lines.append(
         f"lock file: {'present' if lock_file.is_file() else 'absent'} ({lock_file})"
     )
@@ -113,8 +125,13 @@ def status_lines(settings: Path, lock_file: Path) -> list[str]:
         thrown = datetime.fromtimestamp(lock_file.stat().st_mtime).astimezone()
         until = lock_until(lock_file.read_text(encoding="utf-8", errors="replace"))
         lifts = until.astimezone().strftime("%Y-%m-%d %I:%M %p %Z") if until else "only when lifted by hand"
-        binding = "binding" if until is None or datetime.now(timezone.utc) < until else "expired, not binding"
+        binding = "binding" if until is None or datetime.now(UTC) < until else "expired, not binding"
         lines.append(f"  thrown {thrown.strftime('%Y-%m-%d %I:%M %p %Z')}; lifts {lifts}; now {binding}")
+    return lines, had_error
+
+
+def status_lines(settings: Path, lock_file: Path) -> list[str]:
+    lines, _ = status_report(settings, lock_file)
     return lines
 
 
@@ -202,17 +219,29 @@ def main(argv: list[str] | None = None) -> int:
 
     targets = targets_for(args)
     if args.status:
+        any_error = False
         for settings, lock_file, _ in targets:
-            for line in status_lines(settings, lock_file):
+            lines, had_error = status_report(settings, lock_file)
+            any_error = any_error or had_error
+            for line in lines:
                 print(line)
-        return EXIT_OK
+        return EXIT_BAD_JSON if any_error else EXIT_OK
 
-    worst = EXIT_OK
     for settings, lock_file, backup_dir in targets:
         if len(targets) > 1:
             print(f"\n== {settings.parent} ==")
-        worst = max(worst, run_one(args.lock, args.apply, settings, lock_file, backup_dir, args.until))
-    return worst
+        rc = run_one(args.lock, args.apply, settings, lock_file, backup_dir, args.until)
+        if rc != EXIT_OK:
+            msg = f"ERROR: spend-lock failed for {settings.parent} (rc={rc}); stopping before remaining homes"
+            print(msg, file=sys.stderr)
+            alert.alert_operator(
+                what="Claude spend-lock stopped after home failure",
+                where="tools/claude_spend_lock.py:main",
+                cause=msg,
+                consequence=f"stopped without mutating remaining homes; exited {rc}",
+            )
+            return rc
+    return EXIT_OK
 
 
 def targets_for(args: argparse.Namespace) -> list[tuple[Path, Path, Path]]:
@@ -234,8 +263,16 @@ def run_one(
     try:
         obj, text = load(settings)
         deny_list(obj)
-    except (OSError, ValueError, json.JSONDecodeError) as exc:
-        print(f"REFUSED: {settings} is not usable JSON ({exc}); nothing written")
+    except (OSError, TypeError, ValueError, json.JSONDecodeError) as exc:
+        msg = f"REFUSED: {settings} is not usable JSON ({exc}); nothing written"
+        print(msg)
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what="Claude spend-lock refused unusable settings.json",
+            where="tools/claude_spend_lock.py:run_one",
+            cause=msg,
+            consequence="nothing written; returned EXIT_BAD_JSON",
+        )
         return EXIT_BAD_JSON
 
     new = with_lock(obj) if lock else without_lock(obj)
@@ -271,21 +308,52 @@ def run_one(
         try:
             write_settings(settings, new_text)
         except OSError as exc:
-            print(f"FAILED: could not replace {settings} ({exc}); it is unchanged; backup at {saved}")
+            msg = f"FAILED: could not replace {settings} ({exc}); it is unchanged; backup at {saved}"
+            print(msg)
+            print(f"ERROR: {msg}", file=sys.stderr)
+            alert.alert_operator(
+                what="Claude spend-lock failed replacing settings.json",
+                where="tools/claude_spend_lock.py:run_one",
+                cause=msg,
+                consequence="settings.json unchanged; returned EXIT_VERIFY",
+            )
             return EXIT_VERIFY
         check, _ = load(settings)
         if check != new:
-            print(f"FAILED: {settings} did not read back as written; backup at {saved}")
+            msg = f"FAILED: {settings} did not read back as written; backup at {saved}"
+            print(msg)
+            print(f"ERROR: {msg}", file=sys.stderr)
+            alert.alert_operator(
+                what="Claude spend-lock settings.json read-back mismatch",
+                where="tools/claude_spend_lock.py:run_one",
+                cause=msg,
+                consequence="settings.json read-back verification failed; returned EXIT_VERIFY",
+            )
             return EXIT_VERIFY
         print(f"updated {settings}; backup at {saved}")
     if lock_changed:
-        if lock:
-            lock_file.write_text(wanted, encoding="utf-8")
-            lifts = f"; lifts {until.strftime('%Y-%m-%d %I:%M %p %Z')}" if until else ""
-            print(f"created {lock_file}{lifts}")
-        else:
-            lock_file.unlink()
-            print(f"deleted {lock_file}")
+        try:
+            if lock:
+                lock_file.write_text(wanted, encoding="utf-8")
+                lifts = f"; lifts {until.strftime('%Y-%m-%d %I:%M %p %Z')}" if until else ""
+                print(f"created {lock_file}{lifts}")
+            else:
+                lock_file.unlink()
+                print(f"deleted {lock_file}")
+        except OSError as exc:
+            action = "create" if lock else "delete"
+            msg = (
+                f"ERROR: HALF-LOCKED STATE — settings half ({settings}, changed={settings_changed}) "
+                f"completed, but failed to {action} lock-file half ({lock_file}): {type(exc).__name__}: {exc}"
+            )
+            print(msg, file=sys.stderr)
+            alert.alert_operator(
+                what="Claude spend-lock half-applied (lock file update failed)",
+                where="tools/claude_spend_lock.py:run_one",
+                cause=msg,
+                consequence="settings.json and claude-spend.lock are out of sync; exited 1",
+            )
+            return 1
     return EXIT_OK
 
 

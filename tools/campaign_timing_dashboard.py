@@ -40,7 +40,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from assemblyzero.speedrun.timing import (  # noqa: E402
+from assemblyzero.core import alert
+from assemblyzero.speedrun.timing import (
     CHART_NAME,
     analysis_dir,
     by_day,
@@ -153,32 +154,74 @@ def render_chart(days, out_path: Path, *, idle_hours: float = 0.0) -> Path:
 
 def _ledger_dates(repo_root: Path, issue: int) -> set[str]:
     """Dates recoverable from the campaign ledger, for hatching."""
+    slug = _slug(repo_root)
     result = subprocess.run(
-        ["gh", "issue", "view", str(issue), "--repo", _slug(repo_root),
+        ["gh", "issue", "view", str(issue), "--repo", slug,
          "--json", "comments", "--jq", "[.comments[].body]"],
-        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        check=False, capture_output=True, text=True, encoding="utf-8", errors="replace",
     )
     if result.returncode != 0:
-        _log(f"  ledger issue #{issue} unreadable; reconstructed era omitted")
-        return set()
+        detail = (result.stderr or result.stdout or f"exit code {result.returncode}").strip()
+        msg = f"ERROR: gh issue view #{issue} ({slug}) failed (rc={result.returncode}): {detail}"
+        print(msg, file=sys.stderr)
+        alert.alert_operator(
+            what=f"Failed reading campaign ledger issue #{issue}",
+            where="tools/campaign_timing_dashboard.py:_ledger_dates",
+            cause=msg,
+            consequence="stopped chart generation; raised RuntimeError",
+            repo=slug,
+            issue=issue,
+        )
+        raise RuntimeError(msg)
     try:
         bodies = json.loads(result.stdout or "[]")
-    except ValueError:
-        return set()
+    except ValueError as exc:
+        msg = f"ERROR: ledger issue #{issue} ({slug}) returned invalid JSON: {exc}"
+        print(msg, file=sys.stderr)
+        alert.alert_operator(
+            what=f"Unparseable JSON from campaign ledger issue #{issue}",
+            where="tools/campaign_timing_dashboard.py:_ledger_dates",
+            cause=msg,
+            consequence="stopped chart generation; raised ValueError",
+            repo=slug,
+            issue=issue,
+        )
+        raise ValueError(msg) from exc
     return {date for date, _ in parse_ledger_durations(bodies)}
 
 
 def _slug(repo_root: Path) -> str:
     result = subprocess.run(
         ["git", "-C", str(repo_root), "remote", "get-url", "origin"],
-        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        check=False, capture_output=True, text=True, encoding="utf-8", errors="replace",
     )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or f"exit code {result.returncode}").strip()
+        msg = f"ERROR: git remote get-url origin failed for {repo_root} (rc={result.returncode}): {detail}"
+        print(msg, file=sys.stderr)
+        alert.alert_operator(
+            what="Could not resolve git origin URL in campaign_timing_dashboard",
+            where="tools/campaign_timing_dashboard.py:_slug",
+            cause=msg,
+            consequence="stopped chart generation; raised RuntimeError",
+            repo=str(repo_root),
+        )
+        raise RuntimeError(msg)
     url = (result.stdout or "").strip()
     for prefix in ("https://github.com/", "git@github.com:"):
         if url.startswith(prefix):
             path = url[len(prefix):]
-            return path[:-4] if path.endswith(".git") else path
-    return ""
+            return path.removesuffix(".git")
+    msg = f"ERROR: origin URL for {repo_root} is not a GitHub remote: {url!r}"
+    print(msg, file=sys.stderr)
+    alert.alert_operator(
+        what="Origin remote is not a GitHub URL in campaign_timing_dashboard",
+        where="tools/campaign_timing_dashboard.py:_slug",
+        cause=msg,
+        consequence="stopped chart generation; raised ValueError",
+        repo=str(repo_root),
+    )
+    raise ValueError(msg)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -196,33 +239,54 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     repo = Path(args.repo).resolve()
-    runs = load_runs(repo)
-    if not runs:
-        _log(f"No parseable runs under {repo / 'data/speedrun/runs'}")
-        return 1
+    try:
+        runs = load_runs(repo)
+        if not runs:
+            msg = f"No parseable runs under {repo / 'data/speedrun/runs'}"
+            _log(msg)
+            print(f"ERROR: {msg}", file=sys.stderr)
+            alert.alert_operator(
+                what="No parseable speedrun logs found for timing dashboard",
+                where="tools/campaign_timing_dashboard.py:main",
+                cause=msg,
+                consequence="campaign_timing_dashboard exited 1",
+                repo=str(repo),
+            )
+            return 1
 
-    gaps = classify_gaps(runs, args.assemblyzero_root)
-    reconstructed = _ledger_dates(repo, args.ledger_issue) if args.ledger_issue else set()
-    days = by_day(runs, reconstructed)
+        gaps = classify_gaps(runs, args.assemblyzero_root)
+        reconstructed = _ledger_dates(repo, args.ledger_issue) if args.ledger_issue else set()
+        days = by_day(runs, reconstructed)
 
-    _log(f"runs            {len(runs)}")
-    _log(f"days            {len(days)}")
-    _log(f"run time        {sum(d.run_hours for d in days):.1f}h")
-    _log(f"diagnose+fix    {gaps.fix_seconds / 3600:.1f}h")
-    _log(f"excluded idle   {gaps.idle_seconds / 3600:.1f}h")
-    _log(f"excluded churn  {gaps.overhead_seconds / 3600:.1f}h (gaps under 2 min)")
+        _log(f"runs            {len(runs)}")
+        _log(f"days            {len(days)}")
+        _log(f"run time        {sum(d.run_hours for d in days):.1f}h")
+        _log(f"diagnose+fix    {gaps.fix_seconds / 3600:.1f}h")
+        _log(f"excluded idle   {gaps.idle_seconds / 3600:.1f}h")
+        _log(f"excluded churn  {gaps.overhead_seconds / 3600:.1f}h (gaps under 2 min)")
 
-    if args.dry_run:
-        _log("\nDry run. Nothing written.")
+        if args.dry_run:
+            _log("\nDry run. Nothing written.")
+            return 0
+
+        csv_path = write_csv(repo, runs)
+        chart_path = render_chart(
+            days, analysis_dir(repo) / CHART_NAME, idle_hours=gaps.idle_seconds / 3600
+        )
+        _log(f"\nwrote {csv_path}")
+        _log(f"wrote {chart_path}")
         return 0
-
-    csv_path = write_csv(repo, runs)
-    chart_path = render_chart(
-        days, analysis_dir(repo) / CHART_NAME, idle_hours=gaps.idle_seconds / 3600
-    )
-    _log(f"\nwrote {csv_path}")
-    _log(f"wrote {chart_path}")
-    return 0
+    except Exception as exc:  # noqa: BLE001
+        cause = f"{type(exc).__name__}: {exc}"
+        print(f"ERROR: campaign_timing_dashboard failed: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="campaign_timing_dashboard failed",
+            where="tools/campaign_timing_dashboard.py:main",
+            cause=cause,
+            consequence="campaign_timing_dashboard exited 1",
+            repo=str(repo),
+        )
+        return 1
 
 
 if __name__ == "__main__":

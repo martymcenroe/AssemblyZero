@@ -21,6 +21,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from assemblyzero.core import alert
 from assemblyzero.core.projects_root import PROJECTS as PROJECTS_ROOT  # #3609
 
 ASSEMBLY_ZERO = PROJECTS_ROOT / "AssemblyZero"
@@ -52,7 +53,7 @@ BRANCH_PREFIX = "deploy-security-hooks"
 def run(cmd: list[str], cwd: str | None = None, check: bool = True) -> subprocess.CompletedProcess:
     """Run a command and return the result."""
     result = subprocess.run(
-        cmd, capture_output=True, text=True, cwd=cwd,
+        cmd, check=False, capture_output=True, text=True, cwd=cwd,
         encoding="utf-8", errors="replace"
     )
     if check and result.returncode != 0:
@@ -98,8 +99,17 @@ def repo_has_hooks(repo_path: Path) -> bool:
                 if "bash-gate.sh" in cmd:
                     has_bash_gate = True
         return has_secret_guard and has_bash_gate
-    except (json.JSONDecodeError, KeyError):
-        return False
+    except (json.JSONDecodeError, KeyError, AttributeError) as exc:
+        msg = f"ERROR: malformed settings.json at {settings_file}: {type(exc).__name__}: {exc}"
+        print(msg, file=sys.stderr)
+        alert.alert_operator(
+            what="Malformed settings.json in batch_deploy_hooks.repo_has_hooks",
+            where="tools/batch_deploy_hooks.py:repo_has_hooks",
+            cause=msg,
+            consequence="refused to treat repo as unpatched; raised ValueError",
+            repo=str(repo_path),
+        )
+        raise ValueError(msg) from exc
 
 
 def ensure_cloned(owner: str, repo_name: str) -> Path:
@@ -116,14 +126,7 @@ def ensure_cloned(owner: str, repo_name: str) -> Path:
 
 
 def get_default_branch(repo_path: Path) -> str:
-    """Get the default branch name."""
-    result = run(
-        ["git", "rev-parse", "--abbrev-ref", "HEAD"],
-        cwd=str(repo_path)
-    )
-    current = result.stdout.strip()
-
-    # Check if main or master exists
+    """Get the default branch name (main or master). Raises if neither exists."""
     for branch in ["main", "master"]:
         check = run(
             ["git", "rev-parse", "--verify", branch],
@@ -132,7 +135,16 @@ def get_default_branch(repo_path: Path) -> str:
         if check.returncode == 0:
             return branch
 
-    return current
+    msg = f"ERROR: neither 'main' nor 'master' branch exists in {repo_path}"
+    print(msg, file=sys.stderr)
+    alert.alert_operator(
+        what="No default branch (main/master) found in batch_deploy_hooks",
+        where="tools/batch_deploy_hooks.py:get_default_branch",
+        cause=msg,
+        consequence="refused to fall back to HEAD; raised RuntimeError",
+        repo=str(repo_path),
+    )
+    raise RuntimeError(msg)
 
 
 def generate_settings_json(existing_settings: dict | None) -> dict:
@@ -205,7 +217,7 @@ def deploy_to_repo(owner: str, repo_name: str, dry_run: bool) -> str:
 
     # Make sure we're on default branch and up to date
     run(["git", "checkout", default_branch], cwd=str(repo_path))
-    run(["git", "pull", "--ff-only"], cwd=str(repo_path), check=False)
+    run(["git", "pull", "--ff-only"], cwd=str(repo_path), check=True)
 
     # Create issue
     result = run([
@@ -240,8 +252,17 @@ def deploy_to_repo(owner: str, repo_name: str, dry_run: bool) -> str:
             existing_settings = json.loads(
                 settings_path.read_text(encoding="utf-8")
             )
-        except json.JSONDecodeError:
-            existing_settings = None
+        except json.JSONDecodeError as exc:
+            msg = f"ERROR: existing settings.json at {settings_path} is malformed: {exc}"
+            print(msg, file=sys.stderr)
+            alert.alert_operator(
+                what="Refused to overwrite malformed settings.json in batch_deploy_hooks",
+                where="tools/batch_deploy_hooks.py:deploy_to_repo",
+                cause=msg,
+                consequence="refused to overwrite existing settings; raised ValueError",
+                repo=str(repo_path),
+            )
+            raise ValueError(msg) from exc
 
     new_settings = generate_settings_json(existing_settings)
     settings_path.write_text(
@@ -291,15 +312,16 @@ def deploy_to_repo(owner: str, repo_name: str, dry_run: bool) -> str:
     return f"DEPLOYED -- Issue #{issue_number}, PR {pr_url}"
 
 
-def main() -> int:
-    sys.stdout.reconfigure(encoding="utf-8")
+def main(argv: list[str] | None = None) -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
 
     parser = argparse.ArgumentParser(description="Batch deploy security hooks")
     parser.add_argument("--owner", default="martymcenroe", help="GitHub owner")
     parser.add_argument("--dry-run", action="store_true",
                         help="Show what would be done without making changes")
     parser.add_argument("--repo", help="Deploy to a single repo (for testing)")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     print(f"Batch Hook Deployment -- {'DRY RUN' if args.dry_run else 'LIVE'}")
     print(f"Owner: {args.owner}")
@@ -325,9 +347,20 @@ def main() -> int:
             status = deploy_to_repo(args.owner, repo_name, args.dry_run)
             results[repo_name] = status
             print(f"  [{repo_name}] {status}")
-        except Exception as e:
-            results[repo_name] = f"ERROR: {e}"
-            print(f"  [{repo_name}] ERROR: {e}")
+        except Exception as e:  # noqa: BLE001
+            cause = f"{type(e).__name__}: {e}"
+            results[repo_name] = f"ERROR: {cause}"
+            print(
+                f"ERROR: [{repo_name}] hook deploy failed (inspect repo/GitHub for partial state): {cause}",
+                file=sys.stderr,
+            )
+            alert.alert_operator(
+                what=f"batch_deploy_hooks failed for {repo_name}",
+                where="tools/batch_deploy_hooks.py:main",
+                cause=cause,
+                consequence="repo left in possible partial state; run will exit 1",
+                repo=repo_name,
+            )
 
     # Summary
     print()
@@ -345,13 +378,19 @@ def main() -> int:
     print(f"  Total:    {len(results)}")
 
     if errors:
-        print()
-        print("ERRORS:")
+        print("\nERRORS:", file=sys.stderr)
         for repo, status in sorted(results.items()):
             if status.startswith("ERROR"):
-                print(f"  {repo}: {status}")
+                print(f"  ERROR: {repo}: {status}", file=sys.stderr)
+        alert.alert_operator(
+            what="batch_deploy_hooks completed with errors",
+            where="tools/batch_deploy_hooks.py:main",
+            cause=f"{errors} of {len(results)} repo(s) failed",
+            consequence="batch_deploy_hooks exited 1",
+        )
+        return 1
 
-    return 1 if errors else 0
+    return 0
 
 
 if __name__ == "__main__":

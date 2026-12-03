@@ -24,6 +24,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from assemblyzero.core import alert
 from assemblyzero.core.projects_root import PROJECTS as PROJECTS_ROOT  # #3609
 
 # Only these repos have quality hooks deployed
@@ -61,7 +62,7 @@ BRANCH_PREFIX = "cleanup-quality-hooks"
 def run(cmd: list[str], cwd: str | None = None, check: bool = True) -> subprocess.CompletedProcess:
     """Run a command and return the result."""
     result = subprocess.run(
-        cmd, capture_output=True, text=True, cwd=cwd,
+        cmd, check=False, capture_output=True, text=True, cwd=cwd,
         encoding="utf-8", errors="replace"
     )
     if check and result.returncode != 0:
@@ -70,6 +71,26 @@ def run(cmd: list[str], cwd: str | None = None, check: bool = True) -> subproces
             f"stderr: {result.stderr}\nstdout: {result.stdout}"
         )
     return result
+
+
+def _validate_settings_json(repo_path: Path) -> None:
+    """Validate .claude/settings.json parses cleanly before any hook removal."""
+    settings_path = repo_path / ".claude" / "settings.json"
+    if not settings_path.exists():
+        return
+    try:
+        json.loads(settings_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        msg = f"ERROR: malformed settings.json at {settings_path}: {exc}"
+        print(msg, file=sys.stderr)
+        alert.alert_operator(
+            what="Malformed .claude/settings.json blocked quality-hook cleanup",
+            where="tools/batch_cleanup_quality_hooks.py:clean_settings_json",
+            cause=msg,
+            consequence="stopped before removing any hook files; raised ValueError",
+            repo=str(repo_path),
+        )
+        raise ValueError(msg) from exc
 
 
 def clean_settings_json(repo_path: Path) -> bool:
@@ -83,8 +104,17 @@ def clean_settings_json(repo_path: Path) -> bool:
 
     try:
         settings = json.loads(settings_path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError:
-        return False
+    except json.JSONDecodeError as exc:
+        msg = f"ERROR: malformed settings.json at {settings_path}: {exc}"
+        print(msg, file=sys.stderr)
+        alert.alert_operator(
+            what="Malformed .claude/settings.json during quality-hook cleanup",
+            where="tools/batch_cleanup_quality_hooks.py:clean_settings_json",
+            cause=msg,
+            consequence="refused to proceed with stale settings; raised ValueError",
+            repo=str(repo_path),
+        )
+        raise ValueError(msg) from exc
 
     modified = False
 
@@ -139,6 +169,9 @@ def cleanup_repo(owner: str, repo_name: str, dry_run: bool) -> str:
     if dry_run:
         return f"WOULD CLEAN ({', '.join(found)})"
 
+    # Validate settings.json BEFORE touching git or deleting hook files (#4022).
+    _validate_settings_json(repo_path)
+
     # Get default branch
     for branch in ["main", "master"]:
         check = run(["git", "rev-parse", "--verify", branch], cwd=str(repo_path), check=False)
@@ -146,10 +179,19 @@ def cleanup_repo(owner: str, repo_name: str, dry_run: bool) -> str:
             default_branch = branch
             break
     else:
+        msg = f"ERROR: {repo_name}: no main/master branch found in {repo_path}"
+        print(msg, file=sys.stderr)
+        alert.alert_operator(
+            what="No default branch found during quality-hook cleanup",
+            where="tools/batch_cleanup_quality_hooks.py:cleanup_repo",
+            cause=msg,
+            consequence="skipped repo as ERROR; run will exit 1",
+            repo=repo_name,
+        )
         return "ERROR: no main/master branch"
 
     run(["git", "checkout", default_branch], cwd=str(repo_path))
-    run(["git", "pull", "--ff-only"], cwd=str(repo_path), check=False)
+    run(["git", "pull", "--ff-only"], cwd=str(repo_path), check=True)
 
     # Create issue
     result = run([
@@ -227,14 +269,15 @@ def cleanup_repo(owner: str, repo_name: str, dry_run: bool) -> str:
     return f"CLEANED ({', '.join(removed_files)}) -- Issue #{issue_number}, PR {pr_url}"
 
 
-def main() -> int:
-    sys.stdout.reconfigure(encoding="utf-8")
+def main(argv: list[str] | None = None) -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
 
     parser = argparse.ArgumentParser(description="Batch cleanup per-repo quality hooks")
     parser.add_argument("--owner", default="martymcenroe", help="GitHub owner")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--repo", help="Clean a single repo")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     print(f"Quality Hook Cleanup -- {'DRY RUN' if args.dry_run else 'LIVE'}")
     print(f"Owner: {args.owner}")
@@ -255,9 +298,20 @@ def main() -> int:
             status = cleanup_repo(args.owner, repo_name, args.dry_run)
             results[repo_name] = status
             print(f"  [{repo_name}] {status}")
-        except Exception as e:
-            results[repo_name] = f"ERROR: {e}"
-            print(f"  [{repo_name}] ERROR: {e}")
+        except Exception as e:  # noqa: BLE001
+            cause = f"{type(e).__name__}: {e}"
+            results[repo_name] = f"ERROR: {cause}"
+            print(
+                f"ERROR: [{repo_name}] quality-hook cleanup failed (inspect repo/GitHub for partial issue/branch state): {cause}",
+                file=sys.stderr,
+            )
+            alert.alert_operator(
+                what=f"Quality-hook cleanup failed for {repo_name}",
+                where="tools/batch_cleanup_quality_hooks.py:main",
+                cause=cause,
+                consequence="repo left in possible partial state; run will exit 1",
+                repo=repo_name,
+            )
 
     print()
     print("=" * 60)
@@ -273,7 +327,17 @@ def main() -> int:
     print(f"  Errors:  {errors}")
     print(f"  Total:   {len(results)}")
 
-    return 1 if errors else 0
+    if errors:
+        msg = f"ERROR: quality-hook cleanup finished with {errors} error(s) out of {len(results)} repo(s)"
+        print(msg, file=sys.stderr)
+        alert.alert_operator(
+            what="batch_cleanup_quality_hooks completed with errors",
+            where="tools/batch_cleanup_quality_hooks.py:main",
+            cause=msg,
+            consequence="batch_cleanup_quality_hooks exited 1",
+        )
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
