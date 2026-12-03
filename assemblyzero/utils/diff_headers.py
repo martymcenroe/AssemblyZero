@@ -153,19 +153,79 @@ def header_paths(line: str) -> tuple[str, ...] | None:
     return None
 
 
-def _paired(lines: list[str], index: int) -> bool:
+#: Fence language tags that may hold unified diff headers (#4559). Closed.
+_DIFF_FENCE_LANGS: frozenset[str] = frozenset({"", "diff", "patch"})
+
+
+def _parse_opening_fence(line: str) -> tuple[str, int, int, bool] | None:
+    """Parse a markdown fenced code block opener, or None (#4559).
+
+    Returns ``(fence_char, fence_len, indent_spaces, is_diff_fence)``.
+    Follows CommonMark: 3+ backticks (with no backtick in the info string)
+    or 3+ tildes, preceded by zero or more spaces.
+    """
+    stripped_cr = line.rstrip("\r")
+    indent = len(stripped_cr) - len(stripped_cr.lstrip(" "))
+    rest = stripped_cr[indent:]
+    if len(rest) < 3 or rest[0] not in ("`", "~"):
+        return None
+    ch = rest[0]
+    fence_len = 0
+    while fence_len < len(rest) and rest[fence_len] == ch:
+        fence_len += 1
+    if fence_len < 3:
+        return None
+    info = rest[fence_len:]
+    if ch == "`" and "`" in info:
+        return None
+    tokens = info.strip().split()
+    lang = tokens[0].lower() if tokens else ""
+    return ch, fence_len, indent, lang in _DIFF_FENCE_LANGS
+
+
+def _is_closing_fence(line: str, ch: str, fence_len: int) -> bool:
+    """Whether ``line`` closes an open ``ch`` fence of length ``fence_len``."""
+    rest = line.rstrip("\r").lstrip(" ")
+    if len(rest) < fence_len or rest[0] != ch:
+        return False
+    count = 0
+    while count < len(rest) and rest[count] == ch:
+        count += 1
+    return count >= fence_len and not rest[count:].strip()
+
+
+def _dedent_up_to(line: str, limit: int) -> str:
+    """Remove up to ``limit`` leading spaces from ``line`` (#4559)."""
+    if limit <= 0:
+        return line
+    strip = 0
+    while strip < limit and strip < len(line) and line[strip] == " ":
+        strip += 1
+    return line[strip:]
+
+
+def _paired(
+    effective: list[str],
+    block_ids: list[int],
+    allow_headers: list[bool],
+    index: int,
+) -> bool:
     """Whether the `---` or `+++` line at `index` has its other half beside
-    it: a `---` header above a `+++` header."""
-    line = lines[index]
+    it in the same block: a `---` header above a `+++` header."""
+    line = effective[index]
     if line.startswith(OLD_HEADER):
         other = index + 1
         wanted = NEW_HEADER
     else:
         other = index - 1
         wanted = OLD_HEADER
-    if not 0 <= other < len(lines) or not lines[other].startswith(wanted):
+    if not 0 <= other < len(effective):
         return False
-    return header_paths(lines[other]) is not None
+    if not allow_headers[other] or block_ids[other] != block_ids[index]:
+        return False
+    if not effective[other].startswith(wanted):
+        return False
+    return header_paths(effective[other]) is not None
 
 
 def with_header_paths(text: str) -> str:
@@ -175,12 +235,66 @@ def with_header_paths(text: str) -> str:
     A reader of the text's words then sees `web/x.test.ts` where the header
     said `a/web/x.test.ts` or `b/web/x.test.ts`, and nothing where it said
     `/dev/null`.
+
+    #4559: inside a fenced diff block indented under a markdown list item, up
+    to the enclosing fence's leading spaces are stripped before applying the
+    same closed grammar. Lines outside a fenced diff block are never dedented,
+    and look-alike prose outside a fence (e.g. a lone `--- a/x.ts`) or inside
+    a non-diff fence is left untouched.
     """
     lines = (text or "").split("\n")
+    effective: list[str] = []
+    block_ids: list[int] = []
+    allow_headers: list[bool] = []
+
+    open_fence: tuple[str, int, int, bool] | None = None
+    current_block = 0
+    next_block = 1
+
+    for line in lines:
+        if open_fence is None:
+            parsed = _parse_opening_fence(line)
+            if parsed is not None:
+                open_fence = parsed
+                current_block = next_block
+                next_block += 1
+                effective.append(line)
+                block_ids.append(-1)
+                allow_headers.append(False)
+                continue
+            effective.append(line)
+            block_ids.append(0)
+            allow_headers.append(True)
+        else:
+            ch, fence_len, fence_indent, is_diff = open_fence
+            if _is_closing_fence(line, ch, fence_len):
+                open_fence = None
+                current_block = 0
+                effective.append(line)
+                block_ids.append(-1)
+                allow_headers.append(False)
+                continue
+            if is_diff:
+                effective.append(_dedent_up_to(line, fence_indent))
+                block_ids.append(current_block)
+                allow_headers.append(True)
+            else:
+                effective.append(line)
+                block_ids.append(-1)
+                allow_headers.append(False)
+
     out: list[str] = []
     for index, line in enumerate(lines):
-        paths = header_paths(line)
-        if paths is not None and not line.startswith(GIT_HEADER) and not _paired(lines, index):
+        if not allow_headers[index]:
+            out.append(line)
+            continue
+        candidate = effective[index]
+        paths = header_paths(candidate)
+        if (
+            paths is not None
+            and not candidate.startswith(GIT_HEADER)
+            and not _paired(effective, block_ids, allow_headers, index)
+        ):
             paths = None
         if paths is None:
             out.append(line)
