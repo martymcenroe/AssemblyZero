@@ -40,14 +40,14 @@ class TestRunSpelunking:
         assert len(mismatches) >= 1
 
     def test_T020_empty_document(self, tmp_path: Path) -> None:
-        """T020: Empty document -> 0 claims, drift_score 100.0."""
+        """T020: Empty document -> 0 claims, drift_score None (cannot-check, never 100.0)."""
         doc = tmp_path / "empty.md"
         doc.write_text("")
 
         report = run_spelunking(doc, tmp_path)
 
         assert report.total_claims == 0
-        assert report.drift_score == 100.0
+        assert report.drift_score is None
 
     def test_T030_checkpoints_override(self, tmp_path: Path) -> None:
         """T030: Provided checkpoints used instead of auto-extraction."""
@@ -78,13 +78,11 @@ class TestRunSpelunking:
         assert all(r.status == VerificationStatus.MATCH for r in report.results)
 
     def test_nonexistent_document(self, tmp_path: Path) -> None:
-        """Nonexistent target document -> 0 claims, drift_score 100.0."""
+        """Nonexistent target document raises FileNotFoundError (#4628)."""
         doc = tmp_path / "nonexistent.md"
 
-        report = run_spelunking(doc, tmp_path)
-
-        assert report.total_claims == 0
-        assert report.drift_score == 100.0
+        with pytest.raises(FileNotFoundError, match="nonexistent.md"):
+            run_spelunking(doc, tmp_path)
 
     def test_matching_claims(self, tmp_path: Path) -> None:
         """Document with accurate claims -> drift_score 100.0."""

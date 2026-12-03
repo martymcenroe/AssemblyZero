@@ -5,10 +5,10 @@ Issue #534: Spelunking Audits
 
 from __future__ import annotations
 
+import logging
 import re
 from datetime import date, datetime
 from pathlib import Path
-from typing import Optional
 
 from assemblyzero.spelunking.models import (
     Claim,
@@ -16,6 +16,8 @@ from assemblyzero.spelunking.models import (
     VerificationResult,
     VerificationStatus,
 )
+
+logger = logging.getLogger(__name__)
 
 
 _DEFAULT_EXCLUDE_DIRS = {".git", "__pycache__", "node_modules", ".venv", ".mypy_cache", ".tox", ".pytest_cache"}
@@ -38,20 +40,22 @@ def verify_claim(
 
     handler = dispatch.get(claim.claim_type)
     if handler is None:
-        return VerificationResult(
-            claim=claim,
-            status=VerificationStatus.UNVERIFIABLE,
-            evidence=f"No verification strategy for claim type: {claim.claim_type.value}",
-        )
+        msg = f"No verification strategy for claim type: {claim.claim_type.value}"
+        logger.error(msg)
+        raise ValueError(msg)
 
     try:
         return handler(claim, repo_root)
     except Exception as exc:
-        return VerificationResult(
-            claim=claim,
-            status=VerificationStatus.ERROR,
-            error_message=str(exc),
+        logger.exception(
+            "Verifier crashed for %s claim %r (%s:%d) (%s)",
+            claim.claim_type.value,
+            claim.claim_text,
+            claim.source_file,
+            claim.source_line,
+            type(exc).__name__,
         )
+        raise
 
 
 def _verify_file_count_claim(claim: Claim, repo_root: Path) -> VerificationResult:
@@ -90,7 +94,7 @@ def verify_file_count(
     directory: Path,
     expected_count: int,
     glob_pattern: str = "*.py",
-    claim: Optional[Claim] = None,
+    claim: Claim | None = None,
 ) -> VerificationResult:
     """Count files matching pattern in directory and compare to expected."""
     if claim is None:
@@ -104,10 +108,12 @@ def verify_file_count(
         )
 
     if not directory.exists():
+        msg = f"Directory not found: {directory}"
+        logger.error(msg)
         return VerificationResult(
             claim=claim,
             status=VerificationStatus.ERROR,
-            error_message=f"Directory not found: {directory}",
+            error_message=msg,
         )
 
     actual_files = list(directory.glob(glob_pattern))
@@ -132,7 +138,7 @@ def verify_file_count(
 def verify_file_exists(
     file_path: Path,
     repo_root: Path,
-    claim: Optional[Claim] = None,
+    claim: Claim | None = None,
 ) -> VerificationResult:
     """Verify that a referenced file actually exists on disk. Path traversal protected."""
     if claim is None:
@@ -173,7 +179,7 @@ def verify_no_contradiction(
     negated_term: str,
     repo_root: Path,
     exclude_dirs: list[str] | None = None,
-    claim: Optional[Claim] = None,
+    claim: Claim | None = None,
 ) -> VerificationResult:
     """Grep codebase for presence of something claimed to be absent."""
     if claim is None:
@@ -203,8 +209,10 @@ def verify_no_contradiction(
 
         try:
             content = py_file.read_text(encoding="utf-8", errors="ignore")
-        except OSError:
-            continue
+        except OSError as exc:
+            msg = f"Cannot read {py_file} while verifying absence of {negated_term!r}: {exc}"
+            logger.error(msg)
+            raise OSError(msg) from exc
 
         for line_num, line in enumerate(content.splitlines(), start=1):
             if re.search(re.escape(negated_term), line, re.IGNORECASE):
@@ -235,7 +243,7 @@ def verify_no_contradiction(
 def verify_unique_prefix(
     directory: Path,
     prefix_pattern: str = r"^(\d{4})-",
-    claim: Optional[Claim] = None,
+    claim: Claim | None = None,
 ) -> VerificationResult:
     """Verify that no two files in a directory share the same numeric prefix."""
     if claim is None:
@@ -249,10 +257,12 @@ def verify_unique_prefix(
         )
 
     if not directory.exists():
+        msg = f"Directory not found: {directory}"
+        logger.error(msg)
         return VerificationResult(
             claim=claim,
             status=VerificationStatus.ERROR,
-            error_message=f"Directory not found: {directory}",
+            error_message=msg,
         )
 
     prefix_map: dict[str, list[str]] = {}
@@ -292,7 +302,7 @@ def verify_unique_prefix(
 def verify_timestamp_freshness(
     claimed_date: str,
     max_age_days: int = 30,
-    claim: Optional[Claim] = None,
+    claim: Claim | None = None,
 ) -> VerificationResult:
     """Check whether a claimed date is within the freshness threshold."""
     if claim is None:
@@ -308,15 +318,19 @@ def verify_timestamp_freshness(
     try:
         parsed_date = datetime.strptime(claimed_date, "%Y-%m-%d").date()
     except ValueError:
+        msg = (
+            f"Cannot parse date {claimed_date!r} "
+            f"(source {claim.source_file}:{claim.source_line})"
+        )
+        logger.error(msg)
         return VerificationResult(
             claim=claim,
             status=VerificationStatus.ERROR,
-            error_message=f"Cannot parse date: {claimed_date}",
+            error_message=msg,
         )
 
     age_days = (date.today() - parsed_date).days
-    if age_days < 0:
-        age_days = 0
+    age_days = max(age_days, 0)
 
     if age_days <= max_age_days:
         return VerificationResult(

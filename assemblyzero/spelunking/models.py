@@ -9,7 +9,6 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
-from typing import Optional
 
 
 class ClaimType(Enum):
@@ -51,10 +50,10 @@ class VerificationResult:
 
     claim: Claim
     status: VerificationStatus
-    actual_value: Optional[str] = None
+    actual_value: str | None = None
     evidence: str = ""
     verified_at: datetime = field(default_factory=datetime.now)
-    error_message: Optional[str] = None
+    error_message: str | None = None
 
 
 @dataclass
@@ -78,15 +77,15 @@ class DriftReport:
         )
 
     @property
-    def drift_score(self) -> float:
-        """Percentage of verifiable claims that match reality. Target: >90%."""
+    def drift_score(self) -> float | None:
+        """Percentage of verifiable claims that match reality, or None if none are verifiable."""
         verifiable = [
             r
             for r in self.results
             if r.status != VerificationStatus.UNVERIFIABLE
         ]
         if not verifiable:
-            return 100.0
+            return None
         matching = sum(
             1 for r in verifiable if r.status == VerificationStatus.MATCH
         )
@@ -100,8 +99,8 @@ class SpelunkingCheckpoint:
     claim: str
     verify_command: str
     source_file: str
-    last_verified: Optional[datetime] = None
-    last_status: Optional[VerificationStatus] = None
+    last_verified: datetime | None = None
+    last_status: VerificationStatus | None = None
 
 
 @dataclass

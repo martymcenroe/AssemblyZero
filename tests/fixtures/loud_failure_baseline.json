@@ -1,5 +1,5 @@
 {
-  "count": 63,
+  "count": 55,
   "entries": {
     "assemblyzero/metrics/collector.py::count_gemini_verdicts::swallowed_handler::1": {
       "detail": "except Exception neither raises nor calls alert_operator",
@@ -49,24 +49,6 @@
       "kind": "swallowed_handler",
       "line": 151
     },
-    "assemblyzero/spelunking/engine.py::run_all_probes::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 156
-    },
-    "assemblyzero/spelunking/engine.py::run_probe::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 129
-    },
-    "assemblyzero/spelunking/verifiers.py::verify_claim::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 49
-    },
     "assemblyzero/utils/metrics_aggregator.py::MetricsAggregator.collect_repo_metrics::swallowed_handler::1": {
       "detail": "except Exception neither raises nor calls alert_operator",
       "issue": 3581,
@@ -90,36 +72,6 @@
       "issue": 3581,
       "kind": "swallowed_handler",
       "line": 243
-    },
-    "assemblyzero/visual_gate/gate.py::_open_review_page::fail_open_tag::1": {
-      "detail": "# fail-open: #2528 \u2014 a browser problem must never become a gate",
-      "issue": 3581,
-      "kind": "fail_open_tag",
-      "line": 89
-    },
-    "assemblyzero/visual_gate/gate.py::_open_review_page::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 88
-    },
-    "assemblyzero/visual_gate/gate.py::run_gate::fail_open_tag::1": {
-      "detail": "# fail-open: in shape only -- the handler substitutes a HALTED,",
-      "issue": 3581,
-      "kind": "fail_open_tag",
-      "line": 486
-    },
-    "assemblyzero/visual_gate/gate.py::run_gate::swallowed_handler::1": {
-      "detail": "except Exception neither raises nor calls alert_operator",
-      "issue": 3581,
-      "kind": "swallowed_handler",
-      "line": 485
-    },
-    "assemblyzero/visual_gate/server.py::pending_url::fail_open_tag::1": {
-      "detail": "# fail-open: \"\" is this function's documented \"unknowable\" answer --",
-      "issue": 3581,
-      "kind": "fail_open_tag",
-      "line": 285
     },
     "assemblyzero/workflows/death/hourglass.py::_node_archive::swallowed_handler::1": {
       "detail": "except Exception neither raises nor calls alert_operator",

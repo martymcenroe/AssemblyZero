@@ -28,14 +28,18 @@ Round lifecycle on disk (what makes the halt resumable):
 
 from __future__ import annotations
 
+import hashlib
 import json
+import logging
 import os
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
+from assemblyzero.core import alert as _alert
 from assemblyzero.core import operator_wait
 from assemblyzero.core.operator_notify import NotifyConfig
 from assemblyzero.visual_gate import bundle as bundle_mod
@@ -47,6 +51,17 @@ from assemblyzero.visual_gate.modify import (
     plan_from_items,
 )
 from assemblyzero.visual_gate.server import serve_bundle, wait_for_feedback
+
+logger = logging.getLogger(__name__)
+
+
+def alert_operator(*args, **kwargs):
+    return _alert.alert_operator(*args, **kwargs)
+
+
+def _emit_error(message: str) -> None:
+    logger.error("%s", message)
+    print(f"ERROR: {message}", file=sys.stderr, flush=True)
 
 #: Renderer exit code that means "the contract cannot be drawn from" -- the
 #: adjectival-contract finding, distinct from an ordinary crash.
@@ -85,11 +100,22 @@ def _open_review_page(url: str, config: GateConfig, *, log=print, opener=None) -
             log("    [visual] opened the review page in your browser")
         else:
             log("    [visual] no browser would open -- use the URL above")
-    except Exception as exc:  # noqa: BLE001
-        # fail-open: #2528 — a browser problem must never become a gate
-        # problem. The failure is logged in one line and the printed URL
-        # remains the operator's fallback; the wait proceeds either way.
+            _emit_error(f"no browser would open visual gate review page {url}")
+            alert_operator(
+                what="visual gate browser auto-open declined",
+                where="assemblyzero.visual_gate.gate:_open_review_page",
+                cause=f"browser opener returned False for {url}",
+                consequence="wait proceeds; operator must open the review URL manually",
+            )
+    except Exception as exc:  # noqa: BLE001 - logged, alerted, wait proceeds with URL fallback
         log(f"    [visual] browser auto-open failed ({exc}) -- use the URL above")
+        _emit_error(f"browser auto-open failed for {url}: {type(exc).__name__}: {exc}")
+        alert_operator(
+            what="visual gate browser auto-open failed",
+            where="assemblyzero.visual_gate.gate:_open_review_page",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence="wait proceeds; operator must open the review URL manually",
+        )
 
 
 @dataclass
@@ -221,14 +247,16 @@ def _codify_on_approve(
     """
     if not deltas and not gaps:
         return ""
-    stamp = datetime.now(tz=timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    stamp = datetime.now(tz=UTC).strftime("%Y%m%dT%H%M%SZ")
     rel = Path("docs") / "design" / "rulings" / f"visual-gate-{issue}-{stamp}.md"
     lines = [
         f"# Visual-gate ruling — issue #{issue}, {stamp}",
         "",
-        f"Operator-approved render (sha256 `{approved_sha}`) via the #2518 "
-        f"visual gate; deltas below were applied iteratively and approved on "
-        f"sight. Binding against `{config.contract}`.",
+        (
+            f"Operator-approved render (sha256 `{approved_sha}`) via the #2518 "
+            f"visual gate; deltas below were applied iteratively and approved on "
+            f"sight. Binding against `{config.contract}`."
+        ),
         "",
     ]
     if deltas:
@@ -408,12 +436,12 @@ def run_gate(
                 _open_review_page(url, config, log=log)
             # #2529: mock runs get no live escalation; explicit wait_kwargs
             # (the test seam) always win over the built defaults.
-            waiting: dict = dict(
-                notify_config=(
+            waiting: dict = {
+                "notify_config": (
                     None if mock else NotifyConfig.from_mapping(config.notify)
                 ),
-                context={"repo": target_repo.name, "issue": issue},
-            )
+                "context": {"repo": target_repo.name, "issue": issue},
+            }
             waiting.update(wait_kwargs)
             try:
                 answer = wait_for_feedback(current, log=log, **waiting)
@@ -427,6 +455,27 @@ def run_gate(
         if verb == "approve":
             chosen = bundle_mod.bundle_images(current)[0]
             measurements = measure_samples(chosen, manifest)
+            sha = hashlib.sha256(chosen.read_bytes()).hexdigest()
+            error = _codify_on_approve(
+                target_repo, issue, config,
+                deltas=accumulated, gaps=_collected_gaps(root),
+                measurements=measurements, approved_sha=sha,
+                mock=mock, runner=runner, log=log,
+            )
+            if error:
+                _emit_error(f"visual gate codification failed for #{issue}: {error}")
+                alert_operator(
+                    what="visual gate approval codification failed",
+                    where="assemblyzero.visual_gate.gate:run_gate",
+                    cause=error,
+                    consequence="halting without stamping approval; feedback preserved unconsumed for resume",
+                    repo=target_repo.name,
+                    issue=issue,
+                )
+                return GateOutcome(
+                    status="halted", error=error, rounds=rounds_run,
+                    deltas=accumulated,
+                )
             stamped = bundle_mod.stamp_approved(
                 root, current, chosen,
                 deltas=[
@@ -434,21 +483,7 @@ def run_gate(
                 ],
                 measurements=measurements,
             )
-            sha = json.loads(
-                (root / "approved" / "approved.json").read_text(encoding="utf-8")
-            )["sha256"]
-            error = _codify_on_approve(
-                target_repo, issue, config,
-                deltas=accumulated, gaps=_collected_gaps(root),
-                measurements=measurements, approved_sha=sha,
-                mock=mock, runner=runner, log=log,
-            )
             _mark_consumed(current)
-            if error:
-                return GateOutcome(
-                    status="halted", error=error, rounds=rounds_run,
-                    deltas=accumulated,
-                )
             return GateOutcome(
                 status="approved", artifact_path=str(stamped),
                 rounds=rounds_run, deltas=accumulated,
@@ -482,16 +517,19 @@ def run_gate(
                 items, prompt_manifest,
                 separation_floor=config.separation_floor, ruled=config.ruled,
             )
-        except Exception as exc:  # noqa: BLE001 -- see the ruling below
-            # fail-open: in shape only -- the handler substitutes a HALTED,
-            # resumable outcome, this stage's halt idiom. An infra error in
-            # the model pass is not an operator verdict and not a render
-            # failure (#2521): the bundle and the submitted feedback are
-            # intact, feedback.json is deliberately NOT consumed, and the
-            # resume re-enters this exact dispatch without re-serving the
-            # page or asking the operator to click again. The first live
-            # Modify let this exception kill the whole run and trigger
-            # RESTORE, turning a wiring typo into a dead roll.
+        except Exception as exc:  # noqa: BLE001 - logged, alerted, returns resumable HALTED outcome
+            _emit_error(
+                f"visual gate Modify model pass failed for #{issue} "
+                f"({type(exc).__name__}): {exc}"
+            )
+            alert_operator(
+                what="visual gate Modify model pass failed",
+                where="assemblyzero.visual_gate.gate:run_gate",
+                cause=f"{type(exc).__name__}: {exc}",
+                consequence="halting visual gate resumably with feedback preserved unconsumed",
+                repo=target_repo.name,
+                issue=issue,
+            )
             return GateOutcome(
                 status="halted",
                 error=(

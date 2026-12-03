@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 
 from assemblyzero.spelunking.extractors import (
     extract_claims_from_markdown,
@@ -362,10 +363,9 @@ class TestExtractClaimsFromMarkdown:
         assert claims == []
 
     def test_nonexistent_file(self, tmp_path: Path) -> None:
-        """Return empty list for nonexistent file."""
-        claims = extract_claims_from_markdown(tmp_path / "nope.md")
-
-        assert claims == []
+        """Raise FileNotFoundError for nonexistent file (#4628)."""
+        with pytest.raises(FileNotFoundError, match="nope.md"):
+            extract_claims_from_markdown(tmp_path / "nope.md")
 
     def test_filtered_claim_types(self, tmp_path: Path) -> None:
         """Only extract specified claim types."""
