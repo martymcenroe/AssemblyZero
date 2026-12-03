@@ -14,19 +14,28 @@ Examples:
     poetry run python tools/assemblyzero-harvest.py --format json      # Output as JSON
 """
 
+from __future__ import annotations
+
 import argparse
 import json
 import sys
-from dataclasses import dataclass, field, asdict
-from datetime import datetime, timezone
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 
-# Import AssemblyZero config for path management
-try:
-    from assemblyzero_config import config
-except ImportError:
-    # Fallback if running outside AssemblyZero context
-    config = None
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+_TOOLS_DIR = Path(__file__).resolve().parent
+for _p in (str(_REPO_ROOT), str(_TOOLS_DIR)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+from assemblyzero_config import config
+
+from assemblyzero.core import alert
+
+
+class _AlertedHarvestError(RuntimeError):
+    """Harvest failure that has already logged ERROR and alerted the operator (#4645)."""
 
 
 # AssemblyZero root (where this script lives)
@@ -60,19 +69,37 @@ class HarvestReport:
 def load_registry() -> dict:
     """Load the project registry."""
     if not REGISTRY_PATH.exists():
-        print(f"ERROR: Project registry not found at {REGISTRY_PATH}", file=sys.stderr)
+        cause = f"Project registry not found at {REGISTRY_PATH}"
+        print(f"ERROR: {cause}", file=sys.stderr)
         print("Create it first or run: assemblyzero-generate.py --init-registry", file=sys.stderr)
+        alert.alert_operator(
+            what="assemblyzero-harvest missing project registry",
+            where="tools/assemblyzero-harvest.py:load_registry",
+            cause=cause,
+            consequence="harvest aborted with exit 1",
+        )
         sys.exit(1)
 
-    with open(REGISTRY_PATH, "r", encoding="utf-8") as f:
-        return json.load(f)
+    try:
+        with open(REGISTRY_PATH, encoding="utf-8") as f:
+            return json.load(f)
+    except (json.JSONDecodeError, OSError) as exc:
+        cause = f"Invalid or unreadable project registry {REGISTRY_PATH}: {type(exc).__name__}: {exc}"
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="assemblyzero-harvest invalid project registry",
+            where="tools/assemblyzero-harvest.py:load_registry",
+            cause=cause,
+            consequence="harvest aborted with exit 1",
+        )
+        sys.exit(1)
 
 
 def get_assemblyzero_commands() -> set:
     """Get set of command names in AssemblyZero."""
     commands_dir = ASSEMBLYZERO_ROOT / ".claude" / "commands"
     if not commands_dir.exists():
-        return set()
+        raise FileNotFoundError(f"AssemblyZero commands baseline directory missing: {commands_dir}")
     return {f.stem for f in commands_dir.glob("*.md")}
 
 
@@ -80,7 +107,7 @@ def get_assemblyzero_tools() -> set:
     """Get set of tool names in AssemblyZero."""
     tools_dir = ASSEMBLYZERO_ROOT / ".claude" / "tools"
     if not tools_dir.exists():
-        return set()
+        raise FileNotFoundError(f"AssemblyZero tools baseline directory missing: {tools_dir}")
     # Include both shell scripts and other tools
     tools = set()
     for pattern in ["*.sh", "*.py", "*.js"]:
@@ -92,7 +119,7 @@ def get_assemblyzero_templates() -> set:
     """Get set of template directories/patterns in AssemblyZero."""
     templates_dir = ASSEMBLYZERO_ROOT / ".claude" / "templates"
     if not templates_dir.exists():
-        return set()
+        raise FileNotFoundError(f"AssemblyZero templates baseline directory missing: {templates_dir}")
     # Get subdirectory names (e.g., gemini-prompts)
     return {d.name for d in templates_dir.iterdir() if d.is_dir()}
 
@@ -133,7 +160,12 @@ def scan_project_tools(project_path: Path, project_name: str, assemblyzero_tools
             tool_name = tool_file.name
             if tool_name not in assemblyzero_tools:
                 # Check if it looks generic (no hardcoded project names in significant places)
-                content = tool_file.read_text(encoding="utf-8", errors="ignore")
+                try:
+                    content = tool_file.read_text(encoding="utf-8")
+                except UnicodeDecodeError as exc:
+                    raise ValueError(
+                        f"undecodable UTF-8 bytes in tool file {tool_file}: {exc}"
+                    ) from exc
                 is_generic = project_name.lower() not in content.lower() or \
                              f"for {project_name}" in content.lower()  # OK if just a comment
 
@@ -166,21 +198,20 @@ def scan_project_templates(project_path: Path, project_name: str, assemblyzero_t
     skip_dirs = {"commands", "tools", "templates"}  # Standard dirs
 
     for item in claude_dir.iterdir():
-        if item.is_dir() and item.name not in skip_dirs:
-            if item.name not in assemblyzero_templates:
-                # Count files in directory
-                files = list(item.glob("*"))
-                file_count = len([f for f in files if f.is_file()])
+        if item.is_dir() and item.name not in skip_dirs and item.name not in assemblyzero_templates:
+            # Count files in directory
+            files = list(item.glob("*"))
+            file_count = len([f for f in files if f.is_file()])
 
-                if file_count > 0:
-                    candidates.append(PromotionCandidate(
-                        category="templates",
-                        name=item.name,
-                        project=project_name,
-                        path=str(item),
-                        reason=f"Template directory '{item.name}' ({file_count} files) exists in {project_name} but not in AssemblyZero",
-                        priority="medium"
-                    ))
+            if file_count > 0:
+                candidates.append(PromotionCandidate(
+                    category="templates",
+                    name=item.name,
+                    project=project_name,
+                    path=str(item),
+                    reason=f"Template directory '{item.name}' ({file_count} files) exists in {project_name} but not in AssemblyZero",
+                    priority="medium"
+                ))
 
     return candidates
 
@@ -194,10 +225,18 @@ def scan_project_permissions(project_path: Path, project_name: str) -> list:
         return candidates
 
     try:
-        with open(settings_file, "r", encoding="utf-8") as f:
+        with open(settings_file, encoding="utf-8") as f:
             settings = json.load(f)
-    except (json.JSONDecodeError, IOError):
-        return candidates
+    except (json.JSONDecodeError, OSError) as exc:
+        cause = f"{project_name}: unreadable settings {settings_file}: {type(exc).__name__}: {exc}"
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="assemblyzero-harvest unreadable project settings",
+            where="tools/assemblyzero-harvest.py:scan_project_permissions",
+            cause=cause,
+            consequence="harvest aborted",
+        )
+        raise _AlertedHarvestError(cause) from exc
 
     # Check for allow patterns that look generic
     allow_patterns = settings.get("permissions", {}).get("allow", [])
@@ -207,23 +246,18 @@ def scan_project_permissions(project_path: Path, project_name: str) -> list:
     assemblyzero_allow = set()
     if assemblyzero_settings.exists():
         try:
-            with open(assemblyzero_settings, "r", encoding="utf-8") as f:
+            with open(assemblyzero_settings, encoding="utf-8") as f:
                 assemblyzero_data = json.load(f)
                 assemblyzero_allow = set(assemblyzero_data.get("permissions", {}).get("allow", []))
-        except (json.JSONDecodeError, IOError):
-            pass
+        except (json.JSONDecodeError, OSError) as exc:
+            raise RuntimeError(
+                f"unreadable AssemblyZero baseline settings {assemblyzero_settings}: "
+                f"{type(exc).__name__}: {exc}"
+            ) from exc
 
     for pattern in allow_patterns:
         if pattern not in assemblyzero_allow:
-            # Check if it looks generic (not project-specific path)
-            # Use config for path if available, otherwise fallback to default
-            if config:
-                projects_path = config.projects_root_unix()
-            else:
-                # Derived, never spelled (#3536); a drive path gets the Git Bash spelling
-                projects_path = Path(__file__).resolve().parents[2].as_posix()
-                if projects_path[1:2] == ":":
-                    projects_path = "/" + projects_path[0].lower() + projects_path[2:]
+            projects_path = config.projects_root_unix()
             is_generic = project_name.lower() not in pattern.lower() and \
                          projects_path not in pattern
 
@@ -252,15 +286,23 @@ def scan_claude_md(project_path: Path, project_name: str) -> list:
     try:
         project_content = project_claude.read_text(encoding="utf-8")
         assemblyzero_content = assemblyzero_claude.read_text(encoding="utf-8")
-    except IOError:
-        return candidates
+    except (OSError, UnicodeDecodeError) as exc:
+        cause = f"{project_name}: failed reading CLAUDE.md ({project_claude} / {assemblyzero_claude}): {type(exc).__name__}: {exc}"
+        print(f"ERROR: {cause}", file=sys.stderr)
+        raise RuntimeError(cause) from exc
 
     # Look for duplicate sections (simple line-based detection)
     # More sophisticated: parse markdown headers and compare sections
-    project_lines = set(line.strip() for line in project_content.split("\n")
-                        if line.strip() and not line.startswith("#"))
-    assemblyzero_lines = set(line.strip() for line in assemblyzero_content.split("\n")
-                        if line.strip() and not line.startswith("#"))
+    project_lines = {
+        line.strip()
+        for line in project_content.split("\n")
+        if line.strip() and not line.startswith("#")
+    }
+    assemblyzero_lines = {
+        line.strip()
+        for line in assemblyzero_content.split("\n")
+        if line.strip() and not line.startswith("#")
+    }
 
     # Find significant duplicates (lines > 50 chars that appear in both)
     duplicates = [line for line in project_lines & assemblyzero_lines if len(line) > 50]
@@ -306,9 +348,15 @@ def harvest_project(project: dict, verbose: bool = False) -> list:
     project_path = (ASSEMBLYZERO_ROOT / project["path"]).resolve()
 
     if not project_path.exists():
-        if verbose:
-            print(f"  SKIP: {project_name} - path does not exist: {project_path}", file=sys.stderr)
-        return []
+        cause = f"registered active project {project_name} path does not exist: {project_path}"
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="assemblyzero-harvest missing active project path",
+            where="tools/assemblyzero-harvest.py:harvest_project",
+            cause=cause,
+            consequence="harvest aborted with exit 1",
+        )
+        raise _AlertedHarvestError(cause)
 
     if verbose:
         print(f"  Scanning {project_name}...", file=sys.stderr)
@@ -438,76 +486,103 @@ def main():
 
     args = parser.parse_args()
 
-    # Load registry
-    registry = load_registry()
-    projects = registry.get("children", [])
+    try:
+        # Load registry
+        registry = load_registry()
+        projects = registry.get("children", [])
 
-    if not projects:
-        print("ERROR: No projects registered in project-registry.json", file=sys.stderr)
-        sys.exit(1)
-
-    # Filter to specific project if requested
-    if args.project:
-        projects = [p for p in projects if p["name"].lower() == args.project.lower()]
         if not projects:
-            print(f"ERROR: Project '{args.project}' not found in registry", file=sys.stderr)
+            cause = "No projects registered in project-registry.json"
+            print(f"ERROR: {cause}", file=sys.stderr)
+            alert.alert_operator(
+                what="assemblyzero-harvest empty project registry",
+                where="tools/assemblyzero-harvest.py:main",
+                cause=cause,
+                consequence="harvest aborted with exit 1",
+            )
             sys.exit(1)
 
-    if args.verbose:
-        print(f"Harvesting {len(projects)} project(s)...", file=sys.stderr)
+        # Filter to specific project if requested
+        if args.project:
+            projects = [p for p in projects if p["name"].lower() == args.project.lower()]
+            if not projects:
+                cause = f"Project '{args.project}' not found in registry"
+                print(f"ERROR: {cause}", file=sys.stderr)
+                alert.alert_operator(
+                    what="assemblyzero-harvest unknown project",
+                    where="tools/assemblyzero-harvest.py:main",
+                    cause=cause,
+                    consequence="harvest aborted with exit 1",
+                )
+                sys.exit(1)
 
-    # Harvest all projects
-    all_candidates = []
-    scanned_projects = []
-
-    for project in projects:
-        if project.get("status") != "active":
-            if args.verbose:
-                print(f"  SKIP: {project['name']} - status is {project.get('status', 'unknown')}", file=sys.stderr)
-            continue
-
-        candidates = harvest_project(project, args.verbose)
-        all_candidates.extend(candidates)
-        scanned_projects.append(project["name"])
-
-    # Detect convergent evolution
-    all_candidates = detect_convergent_evolution(all_candidates)
-
-    # Build summary
-    summary = {}
-    for c in all_candidates:
-        if c.category not in summary:
-            summary[c.category] = {"total": 0, "high": 0}
-        summary[c.category]["total"] += 1
-        if c.priority == "high":
-            summary[c.category]["high"] += 1
-
-    # Build report
-    report = HarvestReport(
-        timestamp=datetime.now(timezone.utc).isoformat(),
-        assemblyzero_version="2.2",  # From index.md
-        projects_scanned=scanned_projects,
-        candidates=[asdict(c) for c in all_candidates],
-        summary=summary
-    )
-
-    # Format output
-    if args.format == "json":
-        output = json.dumps(asdict(report), indent=2)
-    else:
-        output = format_markdown(report, all_candidates)
-
-    # Write output
-    if args.output:
-        with open(args.output, "w", encoding="utf-8") as f:
-            f.write(output)
         if args.verbose:
-            print(f"Report written to {args.output}", file=sys.stderr)
-    else:
-        print(output)
+            print(f"Harvesting {len(projects)} project(s)...", file=sys.stderr)
 
-    # Exit with code indicating if candidates were found
-    sys.exit(0 if not all_candidates else 1)
+        # Harvest all projects
+        all_candidates = []
+        scanned_projects = []
+
+        for project in projects:
+            if project.get("status") != "active":
+                if args.verbose:
+                    print(f"  SKIP: {project['name']} - status is {project.get('status', 'unknown')}", file=sys.stderr)
+                continue
+
+            candidates = harvest_project(project, args.verbose)
+            all_candidates.extend(candidates)
+            scanned_projects.append(project["name"])
+
+        # Detect convergent evolution
+        all_candidates = detect_convergent_evolution(all_candidates)
+
+        # Build summary
+        summary = {}
+        for c in all_candidates:
+            if c.category not in summary:
+                summary[c.category] = {"total": 0, "high": 0}
+            summary[c.category]["total"] += 1
+            if c.priority == "high":
+                summary[c.category]["high"] += 1
+
+        # Build report
+        report = HarvestReport(
+            timestamp=datetime.now(UTC).isoformat(),
+            assemblyzero_version="2.2",  # From index.md
+            projects_scanned=scanned_projects,
+            candidates=[asdict(c) for c in all_candidates],
+            summary=summary
+        )
+
+        # Format output
+        if args.format == "json":
+            output = json.dumps(asdict(report), indent=2)
+        else:
+            output = format_markdown(report, all_candidates)
+
+        # Write output
+        if args.output:
+            with open(args.output, "w", encoding="utf-8") as f:
+                f.write(output)
+            if args.verbose:
+                print(f"Report written to {args.output}", file=sys.stderr)
+        else:
+            print(output)
+
+        # Exit with code indicating if candidates were found
+        sys.exit(0 if not all_candidates else 1)
+    except _AlertedHarvestError:
+        sys.exit(1)
+    except Exception as exc:  # noqa: BLE001
+        cause = f"{type(exc).__name__}: {exc}"
+        print(f"ERROR: assemblyzero-harvest failed: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="assemblyzero-harvest failed",
+            where="tools/assemblyzero-harvest.py:main",
+            cause=cause,
+            consequence="harvest aborted with exit 1",
+        )
+        sys.exit(1)
 
 
 if __name__ == "__main__":

@@ -26,20 +26,28 @@ Usage:
   poetry run python tools/assemblyzero-permissions.py --merge-up --all-projects
   poetry run python tools/assemblyzero-permissions.py --repair --all-projects
 """
+from __future__ import annotations
+
 import argparse
 import json
 import re
 import shutil
 import sys
 from pathlib import Path
-from typing import Optional
 
-# Import AssemblyZero config for path management
-try:
-    from assemblyzero_config import config
-except ImportError:
-    # Fallback if running outside AssemblyZero context
-    config = None
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+_TOOLS_DIR = Path(__file__).resolve().parent
+for _p in (str(_REPO_ROOT), str(_TOOLS_DIR)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+from assemblyzero_config import config
+
+from assemblyzero.core import alert
+
+
+class _AlertedPermissionsError(ValueError):
+    """Failure already logged to stderr and alerted to the operator (#4646)."""
 
 
 # Permissions that should NEVER be in deny - too important to accidentally block
@@ -93,15 +101,22 @@ def get_projects_level_settings_path() -> Path:
     return get_projects_dir() / ".claude" / "settings.local.json"
 
 
-def load_settings(path: Path) -> Optional[dict]:
-    """Load settings.local.json from path."""
+def load_settings(path: Path) -> dict | None:
+    """Load settings.local.json from path; raises on invalid JSON or read error (#4646)."""
     if not path.exists():
         return None
     try:
         return json.loads(path.read_text(encoding='utf-8'))
-    except json.JSONDecodeError as e:
-        print(f"ERROR: Invalid JSON in {path}: {e}")
-        return None
+    except (json.JSONDecodeError, OSError) as e:
+        cause = f"Invalid or unreadable JSON in {path}: {type(e).__name__}: {e}"
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="assemblyzero-permissions failed loading settings file",
+            where="tools/assemblyzero-permissions.py:load_settings",
+            cause=cause,
+            consequence="settings operation aborted",
+        )
+        raise _AlertedPermissionsError(cause) from e
 
 
 def check_json_valid(path: Path) -> tuple[bool, str]:
@@ -212,12 +227,30 @@ def repair_settings(dry_run: bool = True) -> dict:
                         print(f"    Restored from backup: {backup_path}")
                         results['repaired'].append(str(path))
                 else:
-                    print("    Backup also invalid! Manual intervention required.")
-                    print(f"    File: {path}")
+                    cause = (
+                        f"Master settings ({path}) and backup ({backup_path}) are both invalid "
+                        f"({backup_error}); manual intervention required."
+                    )
+                    print(f"ERROR: {cause}", file=sys.stderr)
+                    alert.alert_operator(
+                        what="master settings and backup both invalid",
+                        where="tools/assemblyzero-permissions.py:repair_settings",
+                        cause=cause,
+                        consequence="repair failed; manual intervention required",
+                    )
                     results['failed'].append(str(path))
             else:
-                print("    No backup available! Manual intervention required.")
-                print(f"    File: {path}")
+                cause = (
+                    f"Master settings ({path}) invalid with no backup available; "
+                    "manual intervention required."
+                )
+                print(f"ERROR: {cause}", file=sys.stderr)
+                alert.alert_operator(
+                    what="master settings invalid with no backup",
+                    where="tools/assemblyzero-permissions.py:repair_settings",
+                    cause=cause,
+                    consequence="repair failed; manual intervention required",
+                )
                 results['failed'].append(str(path))
         else:
             # Projects-level or project-level: just delete it
@@ -273,7 +306,7 @@ def save_settings(path: Path, settings: dict):
     try:
         content = json.dumps(settings, indent=2) + "\n"
     except (TypeError, ValueError) as e:
-        raise ValueError(f"Cannot serialize settings to JSON: {e}")
+        raise ValueError(f"Cannot serialize settings to JSON: {e}") from e
 
     # Validate the serialized JSON (paranoid check)
     valid, error = validate_json_content(content)
@@ -289,7 +322,7 @@ def save_settings(path: Path, settings: dict):
         json.loads(temp_path.read_text(encoding='utf-8'))
     except json.JSONDecodeError as e:
         temp_path.unlink()
-        raise ValueError(f"Written file failed validation: {e}")
+        raise ValueError(f"Written file failed validation: {e}") from e
 
     # Safe to move
     temp_path.replace(path)
@@ -443,7 +476,7 @@ def is_reusable_pattern(permission: str) -> tuple[bool, str]:
         return True, "Skill"
 
     # WebFetch/WebSearch - always keep
-    if permission.startswith("WebFetch") or permission.startswith("WebSearch"):
+    if permission.startswith(("WebFetch", "WebSearch")):
         return True, "Web"
 
     # Read/Write/Edit wildcards - always keep
@@ -525,7 +558,7 @@ def audit_project(project_name: str) -> dict:
 def print_audit_report(audit: dict):
     """Print a formatted audit report."""
     if "error" in audit:
-        print(f"ERROR: {audit['error']}")
+        print(f"ERROR: {audit['error']}", file=sys.stderr)
         return
 
     print(f"\n{'='*60}")
@@ -638,7 +671,14 @@ def quick_check(project_name: str) -> int:
     audit = audit_project(project_name)
 
     if "error" in audit:
-        print(f"ERROR: {audit['error']}")
+        cause = audit["error"]
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="assemblyzero-permissions quick-check failed",
+            where="tools/assemblyzero-permissions.py:quick_check",
+            cause=cause,
+            consequence="quick-check returned exit 2",
+        )
         return 2
 
     vend_count = len(audit['session_vends'])
@@ -682,8 +722,15 @@ def merge_up(projects: list[str], dry_run: bool = True) -> dict:
         settings = load_settings(settings_path)
 
         if not settings:
-            print(f"  Skipping {project}: no settings file")
-            continue
+            cause = f"Could not load settings for {project} ({settings_path}); stopping merge-up"
+            print(f"ERROR: {cause}", file=sys.stderr)
+            alert.alert_operator(
+                what="assemblyzero-permissions merge-up stopped on missing project settings",
+                where="tools/assemblyzero-permissions.py:merge_up",
+                cause=cause,
+                consequence="merge-up aborted to avoid merging partial data",
+            )
+            return {"error": cause, "alerted": True}
 
         project_allow = settings.get("permissions", {}).get("allow", [])
         project_deny = settings.get("permissions", {}).get("deny", [])
@@ -888,70 +935,131 @@ def main():
     args = parser.parse_args()
 
     # Execute mode
-    if args.audit:
-        if args.all_projects:
-            for project in find_all_projects():
+    try:
+        if args.audit:
+            if args.all_projects:
+                targets = find_all_projects()
+            elif args.project:
+                targets = [args.project]
+            else:
+                parser.error("--audit requires --project or --all-projects")
+            errors: list[str] = []
+            for project in targets:
                 audit = audit_project(project)
                 print_audit_report(audit)
-        elif args.project:
-            audit = audit_project(args.project)
-            print_audit_report(audit)
-        else:
-            parser.error("--audit requires --project or --all-projects")
+                if "error" in audit:
+                    errors.append(audit["error"])
+            if errors:
+                cause = "; ".join(errors)
+                alert.alert_operator(
+                    what="assemblyzero-permissions audit failed",
+                    where="tools/assemblyzero-permissions.py:main",
+                    cause=cause,
+                    consequence="audit exited 1",
+                )
+                sys.exit(1)
 
-    elif args.clean:
-        if args.project:
-            clean_project(args.project, dry_run=args.dry_run)
-        elif args.all_projects:
-            for project in find_all_projects():
-                clean_project(project, dry_run=args.dry_run)
-        else:
-            parser.error("--clean requires --project or --all-projects")
+        elif args.clean:
+            if args.project:
+                targets = [args.project]
+            elif args.all_projects:
+                targets = find_all_projects()
+            else:
+                parser.error("--clean requires --project or --all-projects")
+            for project in targets:
+                res = clean_project(project, dry_run=args.dry_run)
+                if "error" in res:
+                    cause = res["error"]
+                    print(f"ERROR: {cause}", file=sys.stderr)
+                    alert.alert_operator(
+                        what="assemblyzero-permissions clean failed",
+                        where="tools/assemblyzero-permissions.py:main",
+                        cause=cause,
+                        consequence="clean aborted with exit 1",
+                    )
+                    sys.exit(1)
 
-    elif args.quick_check:
-        if not args.project:
-            parser.error("--quick-check requires --project")
-        exit_code = quick_check(args.project)
-        sys.exit(exit_code)
+        elif args.quick_check:
+            if not args.project:
+                parser.error("--quick-check requires --project")
+            exit_code = quick_check(args.project)
+            sys.exit(exit_code)
 
-    elif args.merge_up:
-        if args.project:
-            projects = [args.project]
-        elif args.all_projects:
-            projects = find_all_projects()
-        else:
-            parser.error("--merge-up requires --project or --all-projects")
+        elif args.merge_up:
+            if args.project:
+                projects = [args.project]
+            elif args.all_projects:
+                projects = find_all_projects()
+            else:
+                parser.error("--merge-up requires --project or --all-projects")
 
-        # LOCKED STEP: Always clean projects first before merge-up
-        print("=" * 60)
-        print("Step 1: Clean all projects (locked step)")
-        print("=" * 60)
-        for project in projects:
-            clean_project(project, dry_run=args.dry_run)
+            # LOCKED STEP: Always clean projects first before merge-up
+            print("=" * 60)
+            print("Step 1: Clean all projects (locked step)")
+            print("=" * 60)
+            for project in projects:
+                res = clean_project(project, dry_run=args.dry_run)
+                if "error" in res:
+                    cause = res["error"]
+                    print(f"ERROR: {cause}", file=sys.stderr)
+                    alert.alert_operator(
+                        what="assemblyzero-permissions merge-up clean step failed",
+                        where="tools/assemblyzero-permissions.py:main",
+                        cause=cause,
+                        consequence="merge-up aborted with exit 1",
+                    )
+                    sys.exit(1)
 
-        print("\n" + "=" * 60)
-        print("Step 2: Merge up to master")
-        print("=" * 60)
-        result = merge_up(projects, dry_run=args.dry_run)
-        if "error" in result:
-            print(f"ERROR: {result['error']}")
-            sys.exit(1)
+            print("\n" + "=" * 60)
+            print("Step 2: Merge up to master")
+            print("=" * 60)
+            result = merge_up(projects, dry_run=args.dry_run)
+            if "error" in result:
+                cause = result["error"]
+                if not result.get("alerted"):
+                    print(f"ERROR: {cause}", file=sys.stderr)
+                    alert.alert_operator(
+                        what="assemblyzero-permissions merge-up failed",
+                        where="tools/assemblyzero-permissions.py:main",
+                        cause=cause,
+                        consequence="merge-up aborted with exit 1",
+                    )
+                sys.exit(1)
 
-    elif args.restore:
-        if not args.project:
-            parser.error("--restore requires --project")
-        settings_path = get_project_settings_path(args.project)
-        backup_path = settings_path.with_suffix('.local.json.bak')
-        if not backup_path.exists():
-            print(f"ERROR: No backup found at {backup_path}")
-            sys.exit(1)
-        shutil.copy(backup_path, settings_path)
-        print(f"Restored {settings_path} from backup")
+        elif args.restore:
+            if not args.project:
+                parser.error("--restore requires --project")
+            settings_path = get_project_settings_path(args.project)
+            backup_path = settings_path.with_suffix('.local.json.bak')
+            if not backup_path.exists():
+                cause = f"No backup found at {backup_path}"
+                print(f"ERROR: {cause}", file=sys.stderr)
+                alert.alert_operator(
+                    what="assemblyzero-permissions restore missing backup",
+                    where="tools/assemblyzero-permissions.py:main",
+                    cause=cause,
+                    consequence="restore aborted with exit 1",
+                )
+                sys.exit(1)
+            shutil.copy(backup_path, settings_path)
+            print(f"Restored {settings_path} from backup")
 
-    elif args.repair:
-        result = repair_settings(dry_run=args.dry_run)
-        if result['failed']:
-            sys.exit(1)
+        elif args.repair:
+            result = repair_settings(dry_run=args.dry_run)
+            if result['failed']:
+                sys.exit(1)
+    except _AlertedPermissionsError:
+        sys.exit(1)
+    except Exception as exc:  # noqa: BLE001
+        cause = f"{type(exc).__name__}: {exc}"
+        print(f"ERROR: assemblyzero-permissions failed: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="assemblyzero-permissions failed",
+            where="tools/assemblyzero-permissions.py:main",
+            cause=cause,
+            consequence="permissions command aborted with exit 1",
+        )
+        sys.exit(1)
 
 
 if __name__ == "__main__":

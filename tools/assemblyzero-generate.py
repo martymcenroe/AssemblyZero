@@ -30,6 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import assemblyzero_config
 
+from assemblyzero.core import alert
 from assemblyzero.core.projects_root import locate_repo, roots_source  # #4775 R3, #4806
 
 #: Where Windows names a path on Ubuntu's own disk.
@@ -174,10 +175,17 @@ def load_project_config(project_path: Path) -> dict:
     """Load project.json from the project's .claude directory."""
     project_json = project_path / ".claude" / "project.json"
     if not project_json.exists():
-        print(f"ERROR: No project.json found at {project_json}")
-        print("Create one based on .claude/project.json.example")
+        cause = f"No project.json found at {project_json}"
+        print(f"ERROR: {cause}", file=sys.stderr)
+        print("Create one based on .claude/project.json.example", file=sys.stderr)
+        alert.alert_operator(
+            what="assemblyzero-generate missing project.json",
+            where="tools/assemblyzero-generate.py:load_project_config",
+            cause=cause,
+            consequence="config generation aborted with exit 1",
+        )
         sys.exit(1)
-    return json.loads(project_json.read_text())
+    return json.loads(project_json.read_text(encoding="utf-8"))
 
 
 def substitute(content: str, variables: dict) -> str:
@@ -276,10 +284,12 @@ def generate_configs(project_path: Path, templates_path: Path, variables: dict):
         content = template.read_text(encoding='utf-8')
         concrete = substitute(content, variables)
 
-        # Check for unsubstituted placeholders
+        # Check for unsubstituted placeholders (#4644: refuse before writing)
         remaining = find_unsubstituted(concrete)
         if remaining:
-            warnings.append(f"  {output_path}: Unsubstituted placeholders: {remaining}")
+            raise ValueError(
+                f"{output_path}: unsubstituted placeholders remain: {remaining}"
+            )
 
         # Write output
         output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -329,92 +339,150 @@ Examples:
 
     args = parser.parse_args()
 
-    # Resolve project path. A name is looked up under every Projects root
-    # (#4773, #4775): one copy is used, a name under two roots is refused, and a
-    # name under none is the first root's path, which the check below reports.
-    project_path = Path(args.project)
-    if not project_path.is_absolute():
-        try:
-            project_path = locate_repo(args.project)
-        except RuntimeError as e:
-            print(f"ERROR: {e}")
+    try:
+        # Resolve project path. A name is looked up under every Projects root
+        # (#4773, #4775): one copy is used, a name under two roots is refused, and a
+        # name under none is the first root's path, which the check below reports.
+        project_path = Path(args.project)
+        if not project_path.is_absolute():
+            try:
+                project_path = locate_repo(args.project)
+            except RuntimeError as e:
+                print(f"ERROR: {e}", file=sys.stderr)
+                alert.alert_operator(
+                    what="assemblyzero-generate could not locate project",
+                    where="tools/assemblyzero-generate.py:main",
+                    cause=str(e),
+                    consequence="config generation aborted with exit 1",
+                )
+                sys.exit(1)
+
+        if not project_path.exists():
+            cause = f"Project directory not found: {project_path}"
+            print(f"ERROR: {cause}", file=sys.stderr)
+            alert.alert_operator(
+                what="assemblyzero-generate missing project directory",
+                where="tools/assemblyzero-generate.py:main",
+                cause=cause,
+                consequence="config generation aborted with exit 1",
+            )
             sys.exit(1)
 
-    if not project_path.exists():
-        print(f"ERROR: Project directory not found: {project_path}")
-        sys.exit(1)
+        # Handle --ideas standalone (no project.json required)
+        if args.ideas:
+            print(f"Project: {project_path}")
+            setup_ideas_folder(project_path, encrypt=not args.no_encrypt)
+            if not (project_path / ".claude" / "project.json").exists():
+                # No project.json, just created ideas folder, we're done
+                return
 
-    # Handle --ideas standalone (no project.json required)
-    if args.ideas:
-        print(f"Project: {project_path}")
-        setup_ideas_folder(project_path, encrypt=not args.no_encrypt)
-        if not (project_path / ".claude" / "project.json").exists():
-            # No project.json, just created ideas folder, we're done
+        # Load project configuration (required for template generation)
+        config = load_project_config(project_path)
+        variables = dict(config.get("variables", {}))
+
+        # AssemblyZero's root, from inherit_from: logical name resolved from the
+        # per-machine setting (#4806), or a legacy path in whatever spelling the
+        # file holds (#4775).
+        windows = os.name == "nt"
+        if "inherit_from" in config:
+            try:
+                assemblyzero_root = resolve_inherit_from(
+                    config["inherit_from"], windows=windows,
+                )
+            except RuntimeError as e:
+                print(f"ERROR: {e}", file=sys.stderr)
+                alert.alert_operator(
+                    what="assemblyzero-generate failed resolving inherit_from",
+                    where="tools/assemblyzero-generate.py:main",
+                    cause=str(e),
+                    consequence="config generation aborted with exit 1",
+                )
+                sys.exit(1)
+            default_templates = assemblyzero_root / ".claude" / "templates"
+        else:
+            # Default: parent directory's templates
+            default_templates = project_path.parent / ".claude" / "templates"
+
+        # Resolve templates path
+        templates_path = Path(args.templates) if args.templates else default_templates
+        if "inherit_from" not in config:
+            # The AssemblyZero whose .claude/templates these are.
+            assemblyzero_root = templates_path.resolve().parent.parent
+
+        # Templates reach AssemblyZero through this, never as a sibling of the
+        # project (#4776). project.json does not hold it: inherit_from is its one source.
+        variables["ASSEMBLYZERO_ROOT"] = root_variable(str(assemblyzero_root), windows=windows)
+
+        if not templates_path.exists():
+            cause = f"Templates directory not found: {templates_path}"
+            print(f"ERROR: {cause}", file=sys.stderr)
+            alert.alert_operator(
+                what="assemblyzero-generate missing templates directory",
+                where="tools/assemblyzero-generate.py:main",
+                cause=cause,
+                consequence="config generation aborted with exit 1",
+            )
+            sys.exit(1)
+
+        print(f"Project:   {project_path}")
+        print(f"Templates: {templates_path}")
+        print(f"Variables: {list(variables.keys())}")
+        print()
+
+        if args.dry_run:
+            print("DRY RUN - would generate:")
+            templates = list(templates_path.rglob("*.template"))
+            if not templates:
+                cause = f"No *.template files found under {templates_path}"
+                print(f"ERROR: {cause}", file=sys.stderr)
+                alert.alert_operator(
+                    what="assemblyzero-generate found no templates",
+                    where="tools/assemblyzero-generate.py:main",
+                    cause=cause,
+                    consequence="dry-run aborted with exit 1",
+                )
+                sys.exit(1)
+            for template in templates:
+                rel_path = template.relative_to(templates_path)
+                output_name = str(rel_path)[:-9]
+                print(f"  {project_path / '.claude' / output_name}")
             return
 
-    # Load project configuration (required for template generation)
-    config = load_project_config(project_path)
-    variables = dict(config.get("variables", {}))
-
-    # AssemblyZero's root, from inherit_from: logical name resolved from the
-    # per-machine setting (#4806), or a legacy path in whatever spelling the
-    # file holds (#4775).
-    windows = os.name == "nt"
-    if "inherit_from" in config:
-        try:
-            assemblyzero_root = resolve_inherit_from(
-                config["inherit_from"], windows=windows,
+        # Generate configs
+        generated, warnings = generate_configs(project_path, templates_path, variables)
+        if not generated:
+            cause = f"No *.template files found under {templates_path}; nothing generated"
+            print(f"ERROR: {cause}", file=sys.stderr)
+            alert.alert_operator(
+                what="assemblyzero-generate generated zero files",
+                where="tools/assemblyzero-generate.py:main",
+                cause=cause,
+                consequence="config generation failed with exit 1",
             )
-        except RuntimeError as e:
-            print(f"ERROR: {e}", file=sys.stderr)
             sys.exit(1)
-        default_templates = assemblyzero_root / ".claude" / "templates"
-    else:
-        # Default: parent directory's templates
-        default_templates = project_path.parent / ".claude" / "templates"
 
-    # Resolve templates path
-    templates_path = Path(args.templates) if args.templates else default_templates
-    if "inherit_from" not in config:
-        # The AssemblyZero whose .claude/templates these are.
-        assemblyzero_root = templates_path.resolve().parent.parent
+        print("Generated files:")
+        for f in generated:
+            print(f"  {f}")
 
-    # Templates reach AssemblyZero through this, never as a sibling of the
-    # project (#4776). project.json does not hold it: inherit_from is its one source.
-    variables["ASSEMBLYZERO_ROOT"] = root_variable(str(assemblyzero_root), windows=windows)
+        if warnings:
+            print()
+            print("WARNINGS:")
+            for w in warnings:
+                print(w)
 
-    if not templates_path.exists():
-        print(f"ERROR: Templates directory not found: {templates_path}")
-        sys.exit(1)
-
-    print(f"Project:   {project_path}")
-    print(f"Templates: {templates_path}")
-    print(f"Variables: {list(variables.keys())}")
-    print()
-
-    if args.dry_run:
-        print("DRY RUN - would generate:")
-        for template in templates_path.rglob("*.template"):
-            rel_path = template.relative_to(templates_path)
-            output_name = str(rel_path)[:-9]
-            print(f"  {project_path / '.claude' / output_name}")
-        return
-
-    # Generate configs
-    generated, warnings = generate_configs(project_path, templates_path, variables)
-
-    print("Generated files:")
-    for f in generated:
-        print(f"  {f}")
-
-    if warnings:
         print()
-        print("WARNINGS:")
-        for w in warnings:
-            print(w)
-
-    print()
-    print(f"Done! Generated {len(generated)} files.")
+        print(f"Done! Generated {len(generated)} files.")
+    except Exception as exc:  # noqa: BLE001
+        cause = f"{type(exc).__name__}: {exc}"
+        print(f"ERROR: assemblyzero-generate failed: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="assemblyzero-generate failed",
+            where="tools/assemblyzero-generate.py:main",
+            cause=cause,
+            consequence="config generation aborted with exit 1",
+        )
+        sys.exit(1)
 
 
 if __name__ == "__main__":
