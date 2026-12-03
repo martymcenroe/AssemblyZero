@@ -7,26 +7,33 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 from pathlib import Path
+from unittest.mock import MagicMock
 
+import pytest
 
-from assemblyzero.workflows.janitor.probes.inventory_drift import (
-    probe_inventory_drift,
+from assemblyzero.workflows.janitor.probes.adr_collision import (
+    probe_adr_collision,
 )
 from assemblyzero.workflows.janitor.probes.dead_references import (
     probe_dead_references,
 )
-from assemblyzero.workflows.janitor.probes.adr_collision import (
-    probe_adr_collision,
-)
-from assemblyzero.workflows.janitor.probes.stale_timestamps import (
-    probe_stale_timestamps,
-)
-from assemblyzero.workflows.janitor.probes.readme_claims import (
-    probe_readme_claims,
+from assemblyzero.workflows.janitor.probes.inventory_drift import (
+    probe_inventory_drift,
 )
 from assemblyzero.workflows.janitor.probes.persona_status import (
     probe_persona_status,
 )
+from assemblyzero.workflows.janitor.probes.readme_claims import (
+    probe_readme_claims,
+)
+from assemblyzero.workflows.janitor.probes.stale_timestamps import (
+    probe_stale_timestamps,
+)
+
+
+@pytest.fixture(autouse=True)
+def _fake_ses_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("assemblyzero.core.alert._ses_client", lambda: MagicMock())
 
 
 class TestInventoryDriftProbe:
@@ -62,21 +69,23 @@ class TestInventoryDriftProbe:
         assert result.passed is True
 
     def test_missing_inventory(self, tmp_path: Path) -> None:
-        """Missing inventory file -> passed=True, skipping."""
-        result = probe_inventory_drift(tmp_path)
-
-        assert result.passed is True
-        assert "not found" in result.summary.lower() or "skipping" in result.summary.lower()
+        """Missing inventory file raises FileNotFoundError loudly."""
+        with pytest.raises(FileNotFoundError, match="Inventory file not found"):
+            probe_inventory_drift(tmp_path)
 
     def test_probe_name(self, tmp_path: Path) -> None:
         """Probe result has correct probe_name."""
-        result = probe_inventory_drift(tmp_path)
+        inventory = tmp_path / "inventory.md"
+        inventory.write_text("# Inventory\n")
+        result = probe_inventory_drift(tmp_path, inventory_path=inventory)
 
         assert result.probe_name == "inventory_drift"
 
     def test_execution_time_measured(self, tmp_path: Path) -> None:
         """Execution time is a positive number."""
-        result = probe_inventory_drift(tmp_path)
+        inventory = tmp_path / "inventory.md"
+        inventory.write_text("# Inventory\n")
+        result = probe_inventory_drift(tmp_path, inventory_path=inventory)
 
         assert result.execution_time_ms >= 0
 
@@ -198,12 +207,11 @@ class TestDeadReferencesProbe:
         assert result.execution_time_ms >= 0
 
     def test_nonexistent_doc_dir(self, tmp_path: Path) -> None:
-        """Nonexistent doc directory is handled gracefully."""
-        result = probe_dead_references(
-            tmp_path, doc_dirs=[tmp_path / "nonexistent"]
-        )
-
-        assert result.passed is True
+        """Nonexistent doc directory raises FileNotFoundError loudly."""
+        with pytest.raises(FileNotFoundError, match="Requested docs directory not found"):
+            probe_dead_references(
+                tmp_path, doc_dirs=[tmp_path / "nonexistent"]
+            )
 
 
 class TestAdrCollisionProbe:
@@ -234,16 +242,16 @@ class TestAdrCollisionProbe:
 
     def test_probe_name(self, tmp_path: Path) -> None:
         """Probe result has correct probe_name."""
-        result = probe_adr_collision(tmp_path)
+        adrs = tmp_path / "adrs"
+        adrs.mkdir()
+        result = probe_adr_collision(tmp_path, adr_dir=adrs)
 
         assert result.probe_name == "adr_collision"
 
     def test_missing_adr_dir(self, tmp_path: Path) -> None:
-        """Missing ADR directory -> passed=True, skipping."""
-        result = probe_adr_collision(tmp_path)
-
-        assert result.passed is True
-        assert "not found" in result.summary.lower() or "skipping" in result.summary.lower()
+        """Missing ADR directory raises FileNotFoundError loudly."""
+        with pytest.raises(FileNotFoundError, match="ADR directory not found"):
+            probe_adr_collision(tmp_path)
 
     def test_empty_adr_dir(self, tmp_path: Path) -> None:
         """Empty ADR directory -> passed=True."""
@@ -281,7 +289,9 @@ class TestAdrCollisionProbe:
 
     def test_execution_time_measured(self, tmp_path: Path) -> None:
         """Execution time is a positive number."""
-        result = probe_adr_collision(tmp_path)
+        adrs = tmp_path / "adrs"
+        adrs.mkdir()
+        result = probe_adr_collision(tmp_path, adr_dir=adrs)
 
         assert result.execution_time_ms >= 0
 
@@ -417,16 +427,16 @@ class TestReadmeClaimsProbe:
 
     def test_probe_name(self, tmp_path: Path) -> None:
         """Probe result has correct probe_name."""
-        result = probe_readme_claims(tmp_path)
+        readme = tmp_path / "README.md"
+        readme.write_text("# Project\n")
+        result = probe_readme_claims(tmp_path, readme_path=readme)
 
         assert result.probe_name == "readme_claims"
 
     def test_missing_readme(self, tmp_path: Path) -> None:
-        """Missing README -> passed=True, skipping."""
-        result = probe_readme_claims(tmp_path)
-
-        assert result.passed is True
-        assert "not found" in result.summary.lower() or "skipping" in result.summary.lower()
+        """Missing README raises FileNotFoundError loudly."""
+        with pytest.raises(FileNotFoundError, match="README file not found"):
+            probe_readme_claims(tmp_path)
 
     def test_no_negation_claims(self, tmp_path: Path) -> None:
         """README with no negation claims -> passed=True."""
@@ -452,7 +462,9 @@ class TestReadmeClaimsProbe:
 
     def test_execution_time_measured(self, tmp_path: Path) -> None:
         """Execution time is a positive number."""
-        result = probe_readme_claims(tmp_path)
+        readme = tmp_path / "README.md"
+        readme.write_text("# Project\n")
+        result = probe_readme_claims(tmp_path, readme_path=readme)
 
         assert result.execution_time_ms >= 0
 
@@ -492,16 +504,16 @@ class TestPersonaStatusProbe:
 
     def test_probe_name(self, tmp_path: Path) -> None:
         """Probe result has correct probe_name."""
-        result = probe_persona_status(tmp_path)
+        persona = tmp_path / "Dramatis-Personae.md"
+        persona.write_text("# Dramatis Personae\n")
+        result = probe_persona_status(tmp_path, persona_file=persona)
 
         assert result.probe_name == "persona_status"
 
     def test_missing_persona_file(self, tmp_path: Path) -> None:
-        """Missing persona file -> passed=True, skipping."""
-        result = probe_persona_status(tmp_path)
-
-        assert result.passed is True
-        assert "not found" in result.summary.lower() or "skipping" in result.summary.lower()
+        """Missing persona file raises FileNotFoundError loudly."""
+        with pytest.raises(FileNotFoundError, match="Persona file not found"):
+            probe_persona_status(tmp_path)
 
     def test_summary_counts_gaps(self, tmp_path: Path) -> None:
         """Summary reports how many personas are missing status."""
@@ -535,7 +547,9 @@ class TestPersonaStatusProbe:
 
     def test_execution_time_measured(self, tmp_path: Path) -> None:
         """Execution time is a positive number."""
-        result = probe_persona_status(tmp_path)
+        persona = tmp_path / "Dramatis-Personae.md"
+        persona.write_text("# Dramatis Personae\n")
+        result = probe_persona_status(tmp_path, persona_file=persona)
 
         assert result.execution_time_ms >= 0
 

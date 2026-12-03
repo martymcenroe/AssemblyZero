@@ -5,10 +5,13 @@ Issue #534: Spelunking Audits
 
 from __future__ import annotations
 
+import logging
 import re
+import sys
 import time
 from pathlib import Path
 
+from assemblyzero.core.alert import alert_operator
 from assemblyzero.spelunking.models import (
     Claim,
     ClaimType,
@@ -17,6 +20,7 @@ from assemblyzero.spelunking.models import (
     VerificationStatus,
 )
 
+logger = logging.getLogger(__name__)
 
 _PERSONA_HEADER_PATTERN = re.compile(r"^##\s+(.+)", re.MULTILINE)
 _STATUS_PATTERN = re.compile(
@@ -38,14 +42,16 @@ def probe_persona_status(
             persona_file = repo_root / "Dramatis-Personae.md"
 
     if not persona_file.exists():
-        elapsed_ms = (time.monotonic() - start) * 1000
-        return ProbeResult(
-            probe_name="persona_status",
-            findings=[],
-            passed=True,
-            summary="Persona file not found, skipping",
-            execution_time_ms=round(elapsed_ms, 1),
+        cause = f"Persona file not found: {persona_file}"
+        logger.error("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert_operator(
+            what="verify Dramatis-Personae status markers",
+            where="assemblyzero/workflows/janitor/probes/persona_status.py probe_persona_status",
+            cause=cause,
+            consequence="persona status probe could not run; refusing to pass silently",
         )
+        raise FileNotFoundError(cause)
 
     content = persona_file.read_text(encoding="utf-8")
 
