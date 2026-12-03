@@ -42,8 +42,14 @@ from typing import Any
 
 import requests
 
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _pat_session import classic_pat_session  # noqa: E402
+
+from _pat_session import classic_pat_session
+
+from assemblyzero.core import alert
 
 REPO_OWNER = "martymcenroe"
 GH_API = "https://api.github.com"
@@ -101,12 +107,11 @@ def _request_with_retry(
                 print(f"    primary rate limit hit; sleeping {wait}s until reset")
                 time.sleep(wait)
                 continue
-        if 500 <= r.status_code < 600:
-            if attempt < MAX_RETRIES:
-                print(f"    HTTP {r.status_code}; retry in {backoff}s")
-                time.sleep(backoff)
-                backoff *= 2
-                continue
+        if 500 <= r.status_code < 600 and attempt < MAX_RETRIES:
+            print(f"    HTTP {r.status_code}; retry in {backoff}s")
+            time.sleep(backoff)
+            backoff *= 2
+            continue
 
         # All other responses: return as-is (caller decides 4xx handling)
         return r
@@ -187,9 +192,27 @@ def process_repo(
         try:
             current = get_setting(full_name, pat)
         except requests.HTTPError as e:
-            return ("error", f"{full_name}: GET failed: {e}")
+            detail = f"{full_name}: GET failed: {e}"
+            print(f"ERROR: {detail}", file=sys.stderr)
+            alert.alert_operator(
+                what=f"read delete_branch_on_merge setting for {full_name}",
+                where="tools/fleet_set_delete_branch_on_merge.py process_repo",
+                cause=detail,
+                consequence="setting could not be inspected; repo counted as error",
+                repo=full_name,
+            )
+            return ("error", detail)
         if current is None:
-            return ("not_found", f"{full_name}: GET returned 404")
+            detail = f"{full_name}: GET returned 404"
+            print(f"ERROR: {detail}", file=sys.stderr)
+            alert.alert_operator(
+                what=f"find repository {full_name}",
+                where="tools/fleet_set_delete_branch_on_merge.py process_repo",
+                cause=detail,
+                consequence="named repo not found; counted as failure",
+                repo=full_name,
+            )
+            return ("not_found", detail)
         if current is True:
             return ("already_on", f"{full_name}: already true (post-GET), skipped")
     if dry_run:
@@ -198,12 +221,30 @@ def process_repo(
         set_setting(full_name, True, pat)
     except requests.HTTPError as e:
         if e.response is not None and e.response.status_code == 403:
-            return ("permission_denied", f"{full_name}: 403 -- PAT lacks scope")
-        return ("error", f"{full_name}: PATCH failed: {e}")
+            detail = f"{full_name}: 403 -- PAT lacks scope"
+            print(f"ERROR: {detail}", file=sys.stderr)
+            alert.alert_operator(
+                what=f"set delete_branch_on_merge=true on {full_name}",
+                where="tools/fleet_set_delete_branch_on_merge.py process_repo",
+                cause=detail,
+                consequence="setting update denied; run will exit 3",
+                repo=full_name,
+            )
+            return ("permission_denied", detail)
+        detail = f"{full_name}: PATCH failed: {e}"
+        print(f"ERROR: {detail}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"set delete_branch_on_merge=true on {full_name}",
+            where="tools/fleet_set_delete_branch_on_merge.py process_repo",
+            cause=detail,
+            consequence="setting update failed; run will exit 3",
+            repo=full_name,
+        )
+        return ("error", detail)
     return ("flipped", f"{full_name}: flipped false -> true")
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--dry-run", action="store_true",
                         help="List what would change; take no action.")
@@ -212,14 +253,21 @@ def main() -> int:
                              "Defaults to all owned, non-archived repos.")
     parser.add_argument("--include-archived", action="store_true",
                         help="Include archived repos (default: skip).")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     with classic_pat_session() as pat:
         # Pre-flight: one cheap call to confirm PAT auth works before we
         # start iterating. Fail fast if scope is wrong.
         r = _request_with_retry("GET", f"{GH_API}/user", pat)
         if r.status_code != 200:
-            print(f"ERROR: pre-flight /user check failed: {r.status_code} {r.text[:200]}")
+            msg = f"pre-flight /user check failed: {r.status_code} {r.text[:200]}"
+            print(f"ERROR: {msg}", file=sys.stderr)
+            alert.alert_operator(
+                what="authenticate classic PAT before flipping delete_branch_on_merge",
+                where="tools/fleet_set_delete_branch_on_merge.py main",
+                cause=msg,
+                consequence="fleet update aborted with exit code 1",
+            )
             return 1
         whoami = r.json().get("login", "?")
         print(f"Authenticated as: {whoami}")
@@ -234,7 +282,13 @@ def main() -> int:
             try:
                 repos = list_owned_repos(pat, include_archived=args.include_archived)
             except Exception as e:  # noqa: BLE001
-                print(f"ERROR: discovery failed: {e}")
+                print(f"ERROR: discovery failed: {type(e).__name__}: {e}", file=sys.stderr)
+                alert.alert_operator(
+                    what="discover owned repositories for delete_branch_on_merge update",
+                    where="tools/fleet_set_delete_branch_on_merge.py main",
+                    cause=f"{type(e).__name__}: {e}",
+                    consequence="fleet update aborted with exit code 2",
+                )
                 return 2
 
         print(f"Processing {len(repos)} repo(s){' (DRY-RUN)' if args.dry_run else ''}")
@@ -245,7 +299,17 @@ def main() -> int:
             try:
                 status, detail = process_repo(repo, pat, args.dry_run)
             except Exception as e:  # noqa: BLE001
-                status, detail = "error", f"{repo.get('full_name','?')}: UNEXPECTED {type(e).__name__}: {e}"
+                repo_label = repo.get("full_name", "?")
+                status = "error"
+                detail = f"{repo_label}: UNEXPECTED {type(e).__name__}: {e}"
+                print(f"ERROR: {detail}", file=sys.stderr)
+                alert.alert_operator(
+                    what=f"process delete_branch_on_merge for {repo_label}",
+                    where="tools/fleet_set_delete_branch_on_merge.py main",
+                    cause=f"{type(e).__name__}: {e}",
+                    consequence="repo errored unexpectedly; run will exit 3",
+                    repo=repo_label,
+                )
             counts[status] = counts.get(status, 0) + 1
             print(f"  [{status:18s}] {detail}")
 
@@ -257,12 +321,35 @@ def main() -> int:
             if n:
                 print(f"  {status}: {n}")
 
-        # Non-zero exit if any repo errored or hit permission denied.
-        if counts.get("error", 0) or counts.get("permission_denied", 0):
+        # Non-zero exit if any repo errored, was not found, or hit permission denied.
+        if (
+            counts.get("error", 0)
+            or counts.get("permission_denied", 0)
+            or counts.get("not_found", 0)
+        ):
             return 3
 
     return 0
 
 
+def _cli_entry(argv: list[str] | None = None) -> int:
+    """Entry-point wrapper that alerts the operator on unhandled exceptions."""
+    try:
+        return main(argv)
+    except Exception as exc:  # noqa: BLE001
+        print(
+            f"ERROR: Unhandled exception in fleet_set_delete_branch_on_merge: "
+            f"{type(exc).__name__}: {exc}",
+            file=sys.stderr,
+        )
+        alert.alert_operator(
+            what="run fleet_set_delete_branch_on_merge CLI",
+            where="tools/fleet_set_delete_branch_on_merge.py _cli_entry",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence="fleet update aborted with exit code 1",
+        )
+        return 1
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(_cli_entry())

@@ -30,13 +30,19 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import requests
 
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _pat_session import classic_pat_session  # noqa: E402
+
+from _pat_session import classic_pat_session
+
+from assemblyzero.core import alert
 
 GITHUB_USER = "martymcenroe"
 GH_API = "https://api.github.com"
@@ -62,6 +68,9 @@ class MergeResult:
     errors: list[str] = field(default_factory=list)
 
 
+SEARCH_LIMIT = 100
+
+
 def find_open_prs() -> list[dict]:
     """Find all open PRs matching the sentinel permissions title pattern."""
     result = subprocess.run(
@@ -70,20 +79,48 @@ def find_open_prs() -> list[dict]:
             "--author", GITHUB_USER,
             "--state", "open",
             PR_TITLE_PATTERN,
-            "--limit", "100",
+            "--limit", str(SEARCH_LIMIT),
             "--json", "repository,number,title,url",
         ],
-        capture_output=True, text=True, timeout=60,
+        capture_output=True, text=True, timeout=60, check=False,
     )
     if result.returncode != 0:
         output = (result.stdout + result.stderr).strip()
-        print(f"  ERROR searching for PRs: {output[:200]}")
-        return []
+        cause = f"gh search prs failed (rc={result.returncode}): {output[:200]}"
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="search for open sentinel permissions PRs",
+            where="tools/merge_sentinel_permissions_prs.py find_open_prs",
+            cause=cause,
+            consequence="merge batch aborted rather than treating failure as zero PRs",
+        )
+        raise RuntimeError(cause)
     try:
-        return json.loads(result.stdout)
-    except json.JSONDecodeError:
-        print(f"  ERROR parsing search results: {result.stdout[:200]}")
-        return []
+        prs = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        cause = f"gh search prs returned invalid JSON: {result.stdout[:200]} ({exc})"
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="parse gh search prs JSON output",
+            where="tools/merge_sentinel_permissions_prs.py find_open_prs",
+            cause=cause,
+            consequence="merge batch aborted rather than treating parse failure as zero PRs",
+        )
+        raise RuntimeError(cause) from exc
+    if len(prs) >= SEARCH_LIMIT:
+        cause = (
+            f"gh search prs returned {len(prs)} PRs (limit={SEARCH_LIMIT}); "
+            f"list may be truncated"
+        )
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="list all matching sentinel permissions PRs",
+            where="tools/merge_sentinel_permissions_prs.py find_open_prs",
+            cause=cause,
+            consequence="refusing to run on a truncated PR list",
+        )
+        raise RuntimeError(cause)
+    return prs
 
 
 def _disable_enforce_admins(repo_full_name: str, pat: str) -> tuple[bool, str]:
@@ -147,6 +184,14 @@ def merge_pr(repo_full_name: str, pr_number: int, pat: str) -> MergeResult:
     if not ok:
         result.detail = f"Failed to disable enforce_admins: {detail}"
         result.protection_restored = True  # never changed it
+        print(f"ERROR: {repo_full_name} #{pr_number}: {result.detail}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"disable enforce_admins for {repo_full_name} #{pr_number}",
+            where="tools/merge_sentinel_permissions_prs.py merge_pr",
+            cause=result.detail,
+            consequence="PR not merged; enforce_admins remains enabled",
+            repo=repo_full_name,
+        )
         return result
 
     # Steps (b) + (c) — try/finally guarantees (c) always runs
@@ -158,13 +203,28 @@ def merge_pr(repo_full_name: str, pr_number: int, pat: str) -> MergeResult:
             result.detail = detail
         else:
             result.detail = f"Merge failed: {detail}"
+            print(f"ERROR: {repo_full_name} #{pr_number}: {result.detail}", file=sys.stderr)
+            alert.alert_operator(
+                what=f"merge PR #{pr_number} in {repo_full_name}",
+                where="tools/merge_sentinel_permissions_prs.py merge_pr",
+                cause=result.detail,
+                consequence="PR was not merged; restoring enforce_admins",
+                repo=repo_full_name,
+            )
     finally:
         # Step (c): re-enable enforce_admins — unconditional
         ok_restore, restore_detail = _enable_enforce_admins(repo_full_name, pat)
         result.protection_restored = ok_restore
         if not ok_restore:
-            result.errors.append(
-                f"CRITICAL: enforce_admins NOT restored: {restore_detail}"
+            crit = f"CRITICAL: enforce_admins NOT restored for {repo_full_name}: {restore_detail}"
+            result.errors.append(crit)
+            print(f"ERROR: {crit}", file=sys.stderr)
+            alert.alert_operator(
+                what=f"restore enforce_admins on {repo_full_name}",
+                where="tools/merge_sentinel_permissions_prs.py merge_pr",
+                cause=restore_detail,
+                consequence="enforce_admins left DISABLED; stopping batch immediately",
+                repo=repo_full_name,
             )
 
     return result
@@ -172,7 +232,7 @@ def merge_pr(repo_full_name: str, pr_number: int, pat: str) -> MergeResult:
 
 def write_report(results: list[MergeResult]) -> Path:
     """Write results to a markdown audit file."""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     timestamp = now.strftime("%Y%m%d-%H%M%S")
     output_dir = (
         Path(__file__).parent.parent / "docs" / "audits" / "github-protection"
@@ -190,8 +250,10 @@ def write_report(results: list[MergeResult]) -> Path:
         f"**Date:** {now.isoformat()}",
         "**Script:** `tools/merge_sentinel_permissions_prs.py`",
         f"**PR title pattern:** `{PR_TITLE_PATTERN}`",
-        "**Method:** in-process classic-PAT (ADR-0216): disable enforce_admins → "
-        "REST squash-merge → re-enable enforce_admins (try/finally)",
+        (
+            "**Method:** in-process classic-PAT (ADR-0216): disable enforce_admins → "
+            "REST squash-merge → re-enable enforce_admins (try/finally)"
+        ),
         "",
         "## Summary",
         "",
@@ -243,21 +305,48 @@ def write_report(results: list[MergeResult]) -> Path:
         "",
         "---",
         "",
-        f"*Generated by tools/merge_sentinel_permissions_prs.py on "
-        f"{now.strftime('%Y-%m-%d')}*",
+        (
+            f"*Generated by tools/merge_sentinel_permissions_prs.py on "
+            f"{now.strftime('%Y-%m-%d')}*"
+        ),
     ])
 
     output_file.write_text("\n".join(lines), encoding="utf-8")
     return output_file
 
 
-def main() -> int:
+def _extract_pr_target(pr: dict) -> tuple[str, int]:
+    """Validate search record has repository.nameWithOwner and positive int number."""
+    repo_info = pr.get("repository")
+    repo_name = (
+        repo_info.get("nameWithOwner") if isinstance(repo_info, dict) else None
+    )
+    pr_number = pr.get("number")
+    if (
+        not isinstance(repo_name, str)
+        or not repo_name.strip()
+        or not isinstance(pr_number, int)
+        or isinstance(pr_number, bool)
+        or pr_number <= 0
+    ):
+        cause = f"malformed PR search record (missing repository or number): {pr!r}"
+        alert.alert_operator(
+            what="validate PR search record before merging",
+            where="tools/merge_sentinel_permissions_prs.py _extract_pr_target",
+            cause=cause,
+            consequence="refusing to call API with invalid repository or PR number",
+        )
+        raise ValueError(cause)
+    return repo_name.strip(), pr_number
+
+
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument(
         "--apply", action="store_true",
         help="Actually merge PRs (default: dry-run preview).",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     print("=" * 60)
     print("Merge Sentinel Permissions PRs")
@@ -265,7 +354,10 @@ def main() -> int:
 
     # Find open PRs (read-only — fine-grained PAT via gh CLI is sufficient)
     print(f"\nSearching for open PRs matching: {PR_TITLE_PATTERN}")
-    prs = find_open_prs()
+    try:
+        prs = find_open_prs()
+    except RuntimeError:
+        return 1
     print(f"  Found {len(prs)} open PRs")
 
     if not prs:
@@ -277,8 +369,7 @@ def main() -> int:
             f"\nDRY-RUN (pass --apply to merge). Would process {len(prs)} PR(s):\n"
         )
         for pr in prs:
-            repo = pr.get("repository", {}).get("nameWithOwner", "unknown")
-            num = pr.get("number", "?")
+            repo, num = _extract_pr_target(pr)
             title = pr.get("title", "")[:60]
             print(f"  - {repo} #{num}  {title}")
         print(
@@ -293,8 +384,7 @@ def main() -> int:
 
     with classic_pat_session() as pat:
         for i, pr in enumerate(prs, 1):
-            repo_name = pr.get("repository", {}).get("nameWithOwner", "unknown")
-            pr_number = pr.get("number", 0)
+            repo_name, pr_number = _extract_pr_target(pr)
             print(f"  [{i}/{len(prs)}] {repo_name} #{pr_number}")
 
             result = merge_pr(repo_name, pr_number, pat)
@@ -307,6 +397,14 @@ def main() -> int:
             print(f"    -> {status}{restored}")
             for err in result.errors:
                 print(f"    !! {err}")
+
+            if not result.protection_restored:
+                print(
+                    f"ERROR: Stopping batch immediately because enforce_admins "
+                    f"was not restored on {repo_name}.",
+                    file=sys.stderr,
+                )
+                break
 
             if i < len(prs):
                 time.sleep(1)
@@ -330,5 +428,24 @@ def main() -> int:
     return 0
 
 
+def _cli_entry(argv: list[str] | None = None) -> int:
+    """Entry-point wrapper that alerts the operator on unhandled exceptions."""
+    try:
+        return main(argv)
+    except Exception as exc:  # noqa: BLE001
+        print(
+            f"ERROR: Unhandled exception in merge_sentinel_permissions_prs: "
+            f"{type(exc).__name__}: {exc}",
+            file=sys.stderr,
+        )
+        alert.alert_operator(
+            what="run merge_sentinel_permissions_prs CLI",
+            where="tools/merge_sentinel_permissions_prs.py _cli_entry",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence="sentinel PR merge batch aborted with exit code 1",
+        )
+        return 1
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(_cli_entry())

@@ -15,7 +15,7 @@ import requests
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent.parent / "tools"))
 
-import fleet_delete_pr_sentinel as fdps  # noqa: E402
+import fleet_delete_pr_sentinel as fdps
 
 FAKE_PAT = "ghp_fake_classic_pat_for_testing"
 
@@ -176,7 +176,6 @@ class TestProcessRepo:
 
         fdps.process_repo("X", FAKE_PAT, dry_run=False)
 
-        _, kwargs = create_branch_mock.call_args[0], create_branch_mock.call_args[1]
         # signature: create_branch(repo, branch, source_sha, pat)
         assert "42-fix" in create_branch_mock.call_args[0]
 
@@ -279,7 +278,7 @@ class TestMain:
 
         rc = fdps.main()
         out = capsys.readouterr().out
-        assert rc == 0
+        assert rc == 1
         assert "A: ok" in out
         assert "B: ERROR" in out
         assert "C: ok" in out, "Queue must continue after a per-repo error"
@@ -301,7 +300,7 @@ class TestMain:
 
         rc = fdps.main()
         out = capsys.readouterr().out
-        assert rc == 0
+        assert rc == 1
         assert "merged: 1" in out
         assert "skipped: 1" in out
         assert "errored: 1" in out

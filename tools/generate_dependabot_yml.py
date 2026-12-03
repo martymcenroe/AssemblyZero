@@ -62,19 +62,23 @@ import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
 
 import requests
 
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
 # tools/ on path for sibling imports (matches enable_dependabot.py pattern).
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _pat_session import classic_pat_session  # noqa: E402
-from new_repo import (  # noqa: E402
+
+from _pat_session import classic_pat_session
+from new_repo import (
     _DEPENDABOT_ECOSYSTEMS,
     ecosystems_for_markers,
     render_dependabot_yml,
 )
 
+from assemblyzero.core import alert
 
 GITHUB_USER = "martymcenroe"
 GH_API = "https://api.github.com"
@@ -167,7 +171,7 @@ def detect_ecosystems_via_api(
     return ecosystems_for_markers(present)
 
 
-def find_existing_backfill_pr(repo: str, pat: str) -> Optional[int]:
+def find_existing_backfill_pr(repo: str, pat: str) -> int | None:
     """Return the number of an open backfill PR if one exists (idempotency)."""
     r = requests.get(
         f"{GH_API}/repos/{GITHUB_USER}/{repo}/pulls",
@@ -244,7 +248,7 @@ def create_pr(
     return r.json()["number"]
 
 
-def get_mergeable_state(repo: str, pr_number: int, pat: str) -> Optional[str]:
+def get_mergeable_state(repo: str, pr_number: int, pat: str) -> str | None:
     r = requests.get(
         f"{GH_API}/repos/{GITHUB_USER}/{repo}/pulls/{pr_number}",
         headers=_gh_headers(pat), timeout=HTTP_TIMEOUT_S,
@@ -303,11 +307,28 @@ def list_fleet_repos(user: str = GITHUB_USER) -> list[str]:
         ["gh", "repo", "list", user,
          "--limit", str(FLEET_REPO_LIMIT),
          "--json", "name,isArchived,isFork"],
-        capture_output=True, text=True, timeout=60,
+        capture_output=True, text=True, timeout=60, check=False,
     )
     if result.returncode != 0:
-        sys.exit(f"Failed to list fleet repos: {result.stderr}")
-    repos = json.loads(result.stdout or "[]")
+        msg = f"Failed to list fleet repos: {result.stderr.strip()}"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"list fleet repositories for {user}",
+            where="tools/generate_dependabot_yml.py list_fleet_repos",
+            cause=msg,
+            consequence="dependabot.yml backfill aborted with exit code 1",
+        )
+        sys.exit(msg)
+    if not (result.stdout or "").strip():
+        cause = f"gh repo list {user} returned empty stdout"
+        alert.alert_operator(
+            what=f"parse fleet repository listing for {user}",
+            where="tools/generate_dependabot_yml.py list_fleet_repos",
+            cause=cause,
+            consequence="refusing to treat empty output as zero targets",
+        )
+        raise RuntimeError(cause)
+    repos = json.loads(result.stdout)
     return sorted(
         r["name"] for r in repos
         if not r.get("isArchived") and not r.get("isFork")
@@ -382,20 +403,40 @@ def process_repo(
 
     final_state = wait_for_mergeable(repo, pr_number, pat, timeout_s=mergeable_timeout)
     if final_state not in ("clean", "unstable"):
+        status_msg = (
+            f"PR #{pr_number} did not become mergeable "
+            f"(final state: {final_state}). Branch + issue retained "
+            f"for human review."
+        )
+        print(f"ERROR: {repo}: {status_msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"wait for dependabot.yml PR #{pr_number} in {repo}",
+            where="tools/generate_dependabot_yml.py process_repo",
+            cause=status_msg,
+            consequence="PR left unmerged; repo counted as errored",
+            repo=repo,
+        )
         return BackfillResult(
             repo=repo,
-            status=(f"PR #{pr_number} did not become mergeable "
-                    f"(final state: {final_state}). Branch + issue retained "
-                    f"for human review."),
+            status=status_msg,
             ok=False, ecosystems=eco_names,
         )
 
     try:
         merge_sha = merge_pr(repo, pr_number, pat)
     except requests.RequestException as e:
+        status_msg = f"PR #{pr_number} mergeable but merge failed: {e}"
+        print(f"ERROR: {repo}: {status_msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"merge dependabot.yml PR #{pr_number} in {repo}",
+            where="tools/generate_dependabot_yml.py process_repo",
+            cause=status_msg,
+            consequence="PR merge failed; repo counted as errored",
+            repo=repo,
+        )
         return BackfillResult(
             repo=repo,
-            status=f"PR #{pr_number} mergeable but merge failed: {e}",
+            status=status_msg,
             ok=False, ecosystems=eco_names,
         )
     return BackfillResult(
@@ -411,7 +452,7 @@ def process_repo(
 # ────────────────────────────────────────────────────────────────────
 
 
-def main(argv: Optional[list[str]] = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Backfill .github/dependabot.yml across existing fleet "
                     "repos (#1569). Per ADR-0216 — operator runs, not the agent.",
@@ -447,11 +488,21 @@ def main(argv: Optional[list[str]] = None) -> int:
     else:
         targets = list_fleet_repos(args.user)
 
+    deferred = 0
     if len(targets) > MAX_REPOS_PER_RUN:
-        print(f"NOTE: {len(targets)} targets exceeds MAX_REPOS_PER_RUN "
-              f"({MAX_REPOS_PER_RUN}); processing the first {MAX_REPOS_PER_RUN}, "
-              f"deferring {len(targets) - MAX_REPOS_PER_RUN}. Re-run to continue "
-              f"(idempotent skip handles already-done repos).")
+        deferred = len(targets) - MAX_REPOS_PER_RUN
+        cap_msg = (
+            f"{len(targets)} targets exceeds MAX_REPOS_PER_RUN "
+            f"({MAX_REPOS_PER_RUN}); processing the first {MAX_REPOS_PER_RUN}, "
+            f"deferring {deferred}. Re-run to continue."
+        )
+        print(f"ERROR: {cap_msg}", file=sys.stderr)
+        alert.alert_operator(
+            what="process all dependabot.yml backfill targets within cap",
+            where="tools/generate_dependabot_yml.py main",
+            cause=cap_msg,
+            consequence="remaining targets deferred; exiting non-zero",
+        )
         targets = targets[:MAX_REPOS_PER_RUN]
 
     print(f"Targets: {len(targets)} repo(s)")
@@ -467,6 +518,14 @@ def main(argv: Optional[list[str]] = None) -> int:
             try:
                 result = process_repo(name, pat, args.apply, args.mergeable_timeout)
             except requests.RequestException as e:
+                print(f"ERROR: {name}: {type(e).__name__}: {e}", file=sys.stderr)
+                alert.alert_operator(
+                    what=f"backfill {DEPENDABOT_PATH} in {name}",
+                    where="tools/generate_dependabot_yml.py main",
+                    cause=f"{type(e).__name__}: {e}",
+                    consequence="repo failed during backfill; run will exit 2",
+                    repo=name,
+                )
                 result = BackfillResult(repo=name, status=f"ERROR: {e}", ok=False)
             print(f"=== {result.repo} ===")
             print(f"  {result.status}")
@@ -482,9 +541,40 @@ def main(argv: Optional[list[str]] = None) -> int:
     print(f"Summary: {n_changed} {verb}, {n_skipped} skipped, {n_errored} errored "
           f"of {len(targets)} target(s).")
     if n_errored:
+        print(
+            f"ERROR: generate_dependabot_yml finished with {n_errored} errored repo(s)",
+            file=sys.stderr,
+        )
+        alert.alert_operator(
+            what="complete dependabot.yml fleet backfill",
+            where="tools/generate_dependabot_yml.py main",
+            cause=f"{n_errored} of {len(targets)} target(s) errored",
+            consequence="fleet backfill completed with errors; exiting with code 2",
+        )
+        return 2
+    if deferred:
         return 2
     return 0
 
 
+def _cli_entry(argv: list[str] | None = None) -> int:
+    """Entry-point wrapper that alerts the operator on unhandled exceptions."""
+    try:
+        return main(argv)
+    except Exception as exc:  # noqa: BLE001
+        print(
+            f"ERROR: Unhandled exception in generate_dependabot_yml: "
+            f"{type(exc).__name__}: {exc}",
+            file=sys.stderr,
+        )
+        alert.alert_operator(
+            what="run generate_dependabot_yml CLI",
+            where="tools/generate_dependabot_yml.py _cli_entry",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence="dependabot.yml backfill aborted with exit code 1",
+        )
+        return 1
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(_cli_entry())

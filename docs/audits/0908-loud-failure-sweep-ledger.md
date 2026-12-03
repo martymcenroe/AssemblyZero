@@ -1973,14 +1973,14 @@ A file is marked read only after every line of it has been read. Each finding is
 | `tools/enable_wikis.py:70` | network exception mid-fleet | unhandled, loop aborts, partial run, no summary | logged, alerts | FIXED (#4047): catch per repo, ERROR, alert, exit non-zero (`test_70_network_exception_caught_per_repo_alerts_and_exits_1`) |
 | `tools/enable_wikis.py:78` | PATCH non-200 | (False, detail) printed FAILED on stdout | loud, alerts | FIXED (#4047): ERROR to stderr and alert_operator (`test_78_patch_non_200_logs_stderr_and_alerts`) |
 | `tools/enable_wikis.py:119` | any repo failed | exit 1, no alert | alerts | FIXED (#4047): call alert_operator (`test_119_any_repo_failure_alerts_and_exits_1`) |
-| `tools/fix_gemini_ack.py:72` | gh auth token fails | CalledProcessError traceback, stderr hidden | logged, alerts | log stderr at ERROR and alert |
-| `tools/fix_gemini_ack.py:104` | GEMINI.md GET fails | HTTPError aborts discovery or fix | alerts | entry handler calls alert_operator |
-| `tools/fix_gemini_ack.py:120` | repo listing page fails | HTTPError traceback | alerts | entry handler calls alert_operator |
-| `tools/fix_gemini_ack.py:145` | mergeable poll fails | HTTPError, caught per repo | alerts | call alert_operator |
-| `tools/fix_gemini_ack.py:150` | mergeable wait times out | returns last state as a value | loud, stops, alerts | raise on timeout |
-| `tools/fix_gemini_ack.py:192` | PR never became mergeable | stdout status, not counted as failure, exit 0 | loud, stops, alerts | count as failure and exit non-zero |
-| `tools/fix_gemini_ack.py:228` | any per-repo failure | stdout ERROR, continues | loud, alerts | ERROR to stderr and alert_operator |
-| `tools/fix_gemini_ack.py:235` | failures occurred | exit 1, no alert | alerts | call alert_operator |
+| `tools/fix_gemini_ack.py:72` | gh auth token fails | fixed (#4051): logs stderr ERROR and calls alert_operator | compliant | done (#4051) |
+| `tools/fix_gemini_ack.py:104` | GEMINI.md GET fails | fixed (#4051): entry handler logs ERROR and calls alert_operator | compliant | done (#4051) |
+| `tools/fix_gemini_ack.py:120` | repo listing page fails | fixed (#4051): entry handler logs ERROR and calls alert_operator | compliant | done (#4051) |
+| `tools/fix_gemini_ack.py:145` | mergeable poll fails | fixed (#4051): logs stderr ERROR and calls alert_operator | compliant | done (#4051) |
+| `tools/fix_gemini_ack.py:150` | mergeable wait times out | fixed (#4051): raises RuntimeError on timeout with stderr ERROR and alert | compliant | done (#4051) |
+| `tools/fix_gemini_ack.py:192` | PR never became mergeable | fixed (#4051): counts as failure and exits non-zero with stderr ERROR and alert | compliant | done (#4051) |
+| `tools/fix_gemini_ack.py:228` | any per-repo failure | fixed (#4051): writes ERROR to stderr and calls alert_operator directly in handler | compliant | done (#4051) |
+| `tools/fix_gemini_ack.py:235` | failures occurred | fixed (#4051): calls alert_operator before exit 1 | compliant | done (#4051) |
 | `tools/fix_requires_python.py:64` | gh auth token fails | CalledProcessError traceback, stderr hidden | logged, alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
 | `tools/fix_requires_python.py:98` | pyproject GET fails | HTTPError aborts discovery | alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
 | `tools/fix_requires_python.py:114` | normalizer output has no requires-python | silently returns the invalid original spec | loud, logged, stops, alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
@@ -1990,24 +1990,24 @@ A file is marked read only after every line of it has been read. Each finding is
 | `tools/fix_requires_python.py:207` | PR never mergeable | not counted as failure, exit 0 | loud, stops, alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
 | `tools/fix_requires_python.py:245` | any per-repo failure | stdout ERROR, continues | loud, alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
 | `tools/fix_requires_python.py:252` | failures occurred | exit 1, no alert | alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
-| `tools/fleet_set_permission_mode.py:130` | code search fails | HTTPError traceback | alerts | entry handler calls alert_operator |
-| `tools/fleet_set_permission_mode.py:131` | search results exceed one page or are incomplete | silently truncated to first page | loud, logged, stops | paginate and raise on incomplete_results |
-| `tools/fleet_set_permission_mode.py:171` | .unleashed.json malformed | returns False (not set) | loud, logged, stops | raise |
-| `tools/fleet_set_permission_mode.py:312` | malformed file at compute time | reported as "skipping", counted skipped | loud, stops, alerts | count as error |
-| `tools/fleet_set_permission_mode.py:347` | PR never mergeable | status string, not counted as error | loud, stops, alerts | count as error |
-| `tools/fleet_set_permission_mode.py:355` | merge fails | status string lacks "ERROR", not counted as error | loud, stops, alerts | count as error |
-| `tools/fleet_set_permission_mode.py:384` | repo count exceeds safety cap | stdout refusal, exit 1 | loud, alerts | ERROR to stderr and alert |
-| `tools/fleet_set_permission_mode.py:391` | per-repo HTTP error | stdout line, continues | loud, alerts | ERROR to stderr and alert_operator |
-| `tools/fleet_set_permission_mode.py:393` | any per-repo exception | stdout line, continues | loud, alerts | ERROR to stderr and alert_operator |
-| `tools/fleet_set_permission_mode.py:405` | errors counted in summary | exit 0 regardless of errors | stops, alerts | exit non-zero when errors > 0 |
-| `tools/generate_dependabot_yml.py:309` | gh repo list fails | stderr message, exit 1 | alerts | call alert_operator |
-| `tools/generate_dependabot_yml.py:310` | empty gh output | zero targets, exit 0 | loud, logged, stops, alerts | raise on empty output |
-| `tools/generate_dependabot_yml.py:384` | PR never mergeable | ok=False, stdout, exit 2 | loud, alerts | ERROR to stderr and alert_operator |
-| `tools/generate_dependabot_yml.py:395` | merge fails | ok=False, stdout | loud, alerts | ERROR to stderr and alert_operator |
-| `tools/generate_dependabot_yml.py:450` | more targets than the cap | NOTE on stdout, remainder deferred, exit 0 | loud, stops | exit non-zero when work is deferred |
-| `tools/generate_dependabot_yml.py:469` | per-repo HTTP failure | stdout ERROR, continues | loud, alerts | ERROR to stderr and alert_operator |
-| `tools/generate_dependabot_yml.py:485` | errors occurred | exit 2, no alert | alerts | call alert_operator |
-| `tools/generate_dependabot_yml.py:490` | non-RequestException errors (KeyError etc.) | abort mid-fleet, traceback, no alert | alerts | wrap main with an alert_operator handler |
+| `tools/fleet_set_permission_mode.py:130` | code search fails | fixed (#4056): entry handler logs ERROR and calls alert_operator | compliant | done (#4056) |
+| `tools/fleet_set_permission_mode.py:131` | search results exceed one page or are incomplete | fixed (#4056): paginates all pages and raises on incomplete_results | compliant | done (#4056) |
+| `tools/fleet_set_permission_mode.py:171` | .unleashed.json malformed | fixed (#4056): raises ValueError instead of returning False | compliant | done (#4056) |
+| `tools/fleet_set_permission_mode.py:312` | malformed file at compute time | fixed (#4056): counted as error with stderr ERROR and alert | compliant | done (#4056) |
+| `tools/fleet_set_permission_mode.py:347` | PR never mergeable | fixed (#4056): counted as error with stderr ERROR and alert | compliant | done (#4056) |
+| `tools/fleet_set_permission_mode.py:355` | merge fails | fixed (#4056): counted as error with stderr ERROR and alert | compliant | done (#4056) |
+| `tools/fleet_set_permission_mode.py:384` | repo count exceeds safety cap | fixed (#4056): writes ERROR to stderr and calls alert_operator before exit 1 | compliant | done (#4056) |
+| `tools/fleet_set_permission_mode.py:391` | per-repo HTTP error | fixed (#4056): writes ERROR to stderr and calls alert_operator | compliant | done (#4056) |
+| `tools/fleet_set_permission_mode.py:393` | any per-repo exception | fixed (#4056): writes ERROR to stderr and calls alert_operator directly in handler | compliant | done (#4056) |
+| `tools/fleet_set_permission_mode.py:405` | errors counted in summary | fixed (#4056): exits non-zero and alerts when errors > 0 | compliant | done (#4056) |
+| `tools/generate_dependabot_yml.py:309` | gh repo list fails | fixed (#4057): writes ERROR to stderr and calls alert_operator before exit 1 | compliant | done (#4057) |
+| `tools/generate_dependabot_yml.py:310` | empty gh output | fixed (#4057): raises RuntimeError on empty output with alert | compliant | done (#4057) |
+| `tools/generate_dependabot_yml.py:384` | PR never mergeable | fixed (#4057): writes ERROR to stderr and calls alert_operator | compliant | done (#4057) |
+| `tools/generate_dependabot_yml.py:395` | merge fails | fixed (#4057): writes ERROR to stderr and calls alert_operator | compliant | done (#4057) |
+| `tools/generate_dependabot_yml.py:450` | more targets than the cap | fixed (#4057): emits stderr ERROR, alerts, and exits non-zero when work is deferred | compliant | done (#4057) |
+| `tools/generate_dependabot_yml.py:469` | per-repo HTTP failure | fixed (#4057): writes ERROR to stderr and calls alert_operator | compliant | done (#4057) |
+| `tools/generate_dependabot_yml.py:485` | errors occurred | fixed (#4057): calls alert_operator before exit 2 | compliant | done (#4057) |
+| `tools/generate_dependabot_yml.py:490` | non-RequestException errors (KeyError etc.) | fixed (#4057): _cli_entry wraps main with stderr ERROR and alert_operator | compliant | done (#4057) |
 | `tools/harvest_reviewer_idioms.py:44` | corpus file missing | fixed (#4060): logs ERROR, alerts operator, and raises FileNotFoundError | compliant | done (#4060) |
 | `tools/harvest_reviewer_idioms.py:67` | lineage directory missing | fixed (#4060): emits stderr ERROR, alerts operator, and exits 2 | compliant | done (#4060) |
 | `tools/harvest_reviewer_idioms.py:72` | no readiness verdicts | fixed (#4060): emits stderr ERROR, alerts operator, and exits 2 | compliant | done (#4060) |
@@ -2288,25 +2288,25 @@ A file is marked read only after every line of it has been read. Each finding is
 | `tools/land_polybolos_ci_workflow.py:247` | no protection on main | stdout, exit 1 | loud, alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
 | `tools/land_polybolos_ci_workflow.py:252` | required status checks off | stdout, exit 1 | loud, alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
 | `tools/land_staged_workflow.py:112` | file absent | returns None; every caller handles None explicitly | compliant | none |
-| `tools/land_staged_workflow.py:137` | staged file not on main | message to stderr, exit 1 | alerts | Call alert_operator before exiting. |
-| `tools/land_staged_workflow.py:181` | branch exists | reused without checking its base | logged, stops, alerts | Verify the branch head before reuse. |
-| `tools/land_staged_workflow.py:294` | no top-level name in the workflow, found after the PR is already open | stderr, exit 1, PR left open | alerts | Parse the name before any write and alert. |
-| `tools/land_staged_workflow.py:330` | no workflow run appears | caller prints to stderr, exit 1 | alerts | Call alert_operator. |
-| `tools/land_staged_workflow.py:351` | PR never mergeable | caller prints to stderr, exit 1 | alerts | Call alert_operator. |
-| `tools/land_staged_workflow.py:371` | branch delete returns 422 | reported as cleaned up | loud, logged, stops, alerts | Treat only 204 (and 404) as success. |
-| `tools/land_staged_workflow.py:466` | installed workflow concludes red | stderr, exit 1 | alerts | Call alert_operator. |
+| `tools/land_staged_workflow.py:137` | staged file not on main | fixed (#4073): stderr ERROR and alert_operator before exit 1 | compliant | done (#4073) |
+| `tools/land_staged_workflow.py:181` | branch exists | fixed (#4073): verifies branch head matches base before reuse, raises and alerts on mismatch | compliant | done (#4073) |
+| `tools/land_staged_workflow.py:294` | no top-level name in the workflow, found after the PR is already open | fixed (#4073): parses workflow name before any branch/PR write, alerts, and exits 1 | compliant | done (#4073) |
+| `tools/land_staged_workflow.py:330` | no workflow run appears | fixed (#4073): stderr ERROR and alert_operator before exit 1 | compliant | done (#4073) |
+| `tools/land_staged_workflow.py:351` | PR never mergeable | fixed (#4073): stderr ERROR and alert_operator before exit 1 | compliant | done (#4073) |
+| `tools/land_staged_workflow.py:371` | branch delete returns 422 | fixed (#4073): treats only 204/404 as success; raises and alerts on 422/other | compliant | done (#4073) |
+| `tools/land_staged_workflow.py:466` | installed workflow concludes red | fixed (#4073): stderr ERROR and alert_operator before exit 1 | compliant | done (#4073) |
 | `tools/merge_aletheia_603_audit_gate.py:239` | branch delete returns 422 | reported as already deleted | loud, logged, stops, alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
 | `tools/merge_aletheia_603_audit_gate.py:306` | PR creation fails | prints cleanup note to stdout, re-raises | loud, alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
 | `tools/merge_aletheia_603_audit_gate.py:342` | local file missing | stdout, exit 1 | loud, alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
 | `tools/merge_aletheia_603_audit_gate.py:357` | any landing step fails | stdout FATAL without exception type, exit 2 | loud, logged, alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
 | `tools/merge_aletheia_603_audit_gate.py:367` | PR #584 nudge fails | WARNING on stdout, exit 0 | loud, logged, stops, alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
-| `tools/merge_sentinel_permissions_prs.py:73` | more than 100 matching PRs | list silently truncated | logged, stops, alerts | Fail when the count equals the limit. |
-| `tools/merge_sentinel_permissions_prs.py:81` | gh search fails | stdout ERROR, empty list; main prints "No PRs to merge. Done." and exits 0 | loud, stops, alerts | Raise, alert, exit 1. |
-| `tools/merge_sentinel_permissions_prs.py:86` | search output not JSON | stdout ERROR, empty list, exit 0 | loud, stops, alerts | Raise, alert, exit 1. |
-| `tools/merge_sentinel_permissions_prs.py:150` | disabling enforce_admins fails | recorded, next PR processed, exit 2 | loud, alerts | ERROR to stderr and alert. |
-| `tools/merge_sentinel_permissions_prs.py:160` | merge fails | recorded, next PR processed, exit 2 | loud, alerts | ERROR to stderr and alert. |
-| `tools/merge_sentinel_permissions_prs.py:165` | enforce_admins NOT restored | error appended, printed to stdout, batch continues to other repos | loud, stops, alerts | ERROR to stderr, alert immediately, stop the batch. |
-| `tools/merge_sentinel_permissions_prs.py:297` | search record lacks repository or number | defaults to unknown/0 and calls the API on them | loud, logged, stops, alerts | Raise on a malformed record. |
+| `tools/merge_sentinel_permissions_prs.py:73` | more than 100 matching PRs | fixed (#4077): raises RuntimeError and alerts when count equals limit | compliant | done (#4077) |
+| `tools/merge_sentinel_permissions_prs.py:81` | gh search fails | fixed (#4077): raises RuntimeError, alerts, and exits 1 | compliant | done (#4077) |
+| `tools/merge_sentinel_permissions_prs.py:86` | search output not JSON | fixed (#4077): raises RuntimeError, alerts, and exits 1 | compliant | done (#4077) |
+| `tools/merge_sentinel_permissions_prs.py:150` | disabling enforce_admins fails | fixed (#4077): writes ERROR to stderr and alerts operator | compliant | done (#4077) |
+| `tools/merge_sentinel_permissions_prs.py:160` | merge fails | fixed (#4077): writes ERROR to stderr and alerts operator | compliant | done (#4077) |
+| `tools/merge_sentinel_permissions_prs.py:165` | enforce_admins NOT restored | fixed (#4077): writes ERROR to stderr, alerts immediately, and stops the batch | compliant | done (#4077) |
+| `tools/merge_sentinel_permissions_prs.py:297` | search record lacks repository or number | fixed (#4077): raises ValueError on malformed record | compliant | done (#4077) |
 | `tools/migrate_lineage_flat_to_run_scoped.py:67` | repo has no docs/lineage (wrong path) | reported "[OK] no migration needed", exit 0 | loud, logged, stops, alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
 | `tools/migrate_lineage_flat_to_run_scoped.py:86` | a move fails partway | unhandled, partial migration, no alert | alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
 | `tools/migrate_lineage_flat_to_run_scoped.py:114` | bad --repo | stdout, exit 2 | loud, alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
@@ -2586,14 +2586,14 @@ A file is marked read only after every line of it has been read. Each finding is
 | `tools/deploy_cerberus_secrets.py:212` | listing secrets returns non-2xx | read as missing; cause discarded | loud, logged, alerts | log ERROR with status and raise |
 | `tools/deploy_cerberus_secrets.py:340` | gpg decrypt fails | ERROR on stderr, exit 1 | alerts | call alert_operator |
 | `tools/deploy_cerberus_secrets.py:405` | the deploy to a repo fails | stdout; continues; exit 1 at the end | loud, alerts | ERROR to stderr and alert |
-| `tools/fleet_delete_pr_sentinel.py:147` | code-search discovery fails | HTTPError traceback | loud, logged, alerts | catch, ERROR, alert, exit 1 |
-| `tools/fleet_delete_pr_sentinel.py:362` | the PR never becomes mergeable | returns a status line not counted as an error; exit 0 | loud, stops, alerts | count as errored, ERROR, alert, exit non-zero |
-| `tools/fleet_delete_pr_sentinel.py:369` | the merge fails | returns "merge failed" text without "ERROR", so it is not counted; exit 0 | loud, logged, stops, alerts | raise or count errored and exit non-zero with an alert |
-| `tools/fleet_delete_pr_sentinel.py:395` | invalid argument | stdout, exit 1 | loud, alerts | stderr ERROR |
-| `tools/fleet_delete_pr_sentinel.py:414` | over the safety cap | stdout, exit 1 | loud, alerts | stderr ERROR and alert |
-| `tools/fleet_delete_pr_sentinel.py:428` | processing a repo fails | stdout line; continues | loud, stops, alerts | stderr ERROR, alert, exit non-zero at the end |
-| `tools/fleet_delete_pr_sentinel.py:430` | an unexpected error processing a repo | stdout line; continues | loud, stops, alerts | stderr ERROR with traceback, alert, exit non-zero |
-| `tools/fleet_delete_pr_sentinel.py:441` | repos errored or were not merged | always exits 0 | stops, alerts | return 1 when errors > 0 |
+| `tools/fleet_delete_pr_sentinel.py:147` | code-search discovery fails | fixed (#4053): catches, writes stderr ERROR, alerts operator, exits 1 | compliant | done (#4053) |
+| `tools/fleet_delete_pr_sentinel.py:362` | the PR never becomes mergeable | fixed (#4053): counts as errored, writes stderr ERROR, alerts, exits non-zero | compliant | done (#4053) |
+| `tools/fleet_delete_pr_sentinel.py:369` | the merge fails | fixed (#4053): counts as errored, writes stderr ERROR, alerts, exits non-zero | compliant | done (#4053) |
+| `tools/fleet_delete_pr_sentinel.py:395` | invalid argument | fixed (#4053): writes stderr ERROR and alerts before exit 1 | compliant | done (#4053) |
+| `tools/fleet_delete_pr_sentinel.py:414` | over the safety cap | fixed (#4053): writes stderr ERROR and alerts before exit 1 | compliant | done (#4053) |
+| `tools/fleet_delete_pr_sentinel.py:428` | processing a repo fails | fixed (#4053): writes stderr ERROR, alerts, and exits non-zero | compliant | done (#4053) |
+| `tools/fleet_delete_pr_sentinel.py:430` | an unexpected error processing a repo | fixed (#4053): writes stderr ERROR with traceback, alerts directly in handler, exits non-zero | compliant | done (#4053) |
+| `tools/fleet_delete_pr_sentinel.py:441` | repos errored or were not merged | fixed (#4053): returns 1 and alerts when errors > 0 | compliant | done (#4053) |
 | `tools/github_protection_audit.py:95` | the gh api call times out | status 0, classified ERROR; the run continues and exits 0 | loud, stops, alerts | count ERROR verdicts and exit non-zero with an alert |
 | `tools/github_protection_audit.py:112` | the HTTP status line cannot be parsed | pass; status inferred later | loud, logged, stops, alerts | raise with the raw line |
 | `tools/github_protection_audit.py:142` | an unclassified gh failure | 999 falls through classify_verdict to "INFORMATIONAL" | loud, logged, stops, alerts | classify unknown statuses as ERROR and fail the run |
@@ -2821,20 +2821,20 @@ A file is marked read only after every line of it has been read. Each finding is
 | `tools/fix_branch_protections.py:355` | wiki PATCH fails | fixed (#4050): writes ERROR to stderr and alerts operator | compliant | done (#4050) |
 | `tools/fix_branch_protections.py:378` | requests exception mid-batch (183, 209); no report written | fixed (#4050): entry-point handler writes partial report, logs ERROR to stderr, alerts operator, exits 1 | compliant | done (#4050) |
 | `tools/fleet_remove_claude_key.py:147` | 404 on an ok_404 call | returns None by documented contract (docstring steps 1-2); callers at 204 and 213 treat it as a skip | compliant | none |
-| `tools/fleet_remove_claude_key.py:196` | mergeable poll runs out | returns a value; the caller reports STUCK on stdout, exit 1 | loud, alerts | Raise or ERROR on stderr plus alert_operator. |
-| `tools/fleet_remove_claude_key.py:205` | a repo the operator named does not exist | reported as a skip; exit 0 | loud, stops, alerts | Treat it as an error. |
-| `tools/fleet_remove_claude_key.py:206` | default_branch absent from the response | silently defaults to main | loud, logged, alerts | Raise when the field is missing. |
-| `tools/fleet_remove_claude_key.py:285` | merge did not land | stdout, exit 1 | loud, alerts | ERROR on stderr plus alert_operator. |
-| `tools/fleet_remove_claude_key.py:303` | no repos | stderr, return 2, no alert | alerts | Call alert_operator. |
-| `tools/fleet_remove_claude_key.py:314` | gh failure mid-cycle (issue or branch may already exist) | converted to an ERROR string on stdout; next repo; exit 1 | loud, alerts | ERROR on stderr with the step reached, plus alert_operator. |
-| `tools/fleet_remove_claude_key.py:328` | unhandled (subprocess.TimeoutExpired) | traceback, no alert | alerts | Entry-point handler that calls alert_operator. |
-| `tools/fleet_set_delete_branch_on_merge.py:189` | GET setting fails | ("error", ...) on stdout; exit 3 at end | loud, alerts | ERROR on stderr plus alert_operator. |
-| `tools/fleet_set_delete_branch_on_merge.py:192` | a named repo returns 404 | not counted as an error; exit 0 | loud, stops, alerts | Count not_found as a failure. |
-| `tools/fleet_set_delete_branch_on_merge.py:199` | PATCH fails | status tuple on stdout; exit 3 | loud, alerts | ERROR on stderr plus alert_operator. |
-| `tools/fleet_set_delete_branch_on_merge.py:222` | auth preflight fails | stdout, return 1 | loud, alerts | stderr plus alert_operator. |
-| `tools/fleet_set_delete_branch_on_merge.py:236` | repo discovery fails | stdout, return 2 | loud, alerts | stderr plus alert_operator. |
-| `tools/fleet_set_delete_branch_on_merge.py:247` | unexpected per-repo error | converted to an error tuple, continues, exit 3 | loud, alerts | ERROR on stderr plus alert_operator. |
-| `tools/fleet_set_delete_branch_on_merge.py:268` | unhandled (PAT session, retry exhaustion at 115-116) | traceback, no alert | alerts | Entry-point handler that calls alert_operator. |
+| `tools/fleet_remove_claude_key.py:196` | mergeable poll runs out | fixed (#4054): writes stderr ERROR and alerts operator | compliant | done (#4054) |
+| `tools/fleet_remove_claude_key.py:205` | a repo the operator named does not exist | fixed (#4054): treated as error with stderr ERROR, alert, and non-zero exit | compliant | done (#4054) |
+| `tools/fleet_remove_claude_key.py:206` | default_branch absent from the response | fixed (#4054): raises ValueError instead of defaulting to main | compliant | done (#4054) |
+| `tools/fleet_remove_claude_key.py:285` | merge did not land | fixed (#4054): writes stderr ERROR and alerts before exit 1 | compliant | done (#4054) |
+| `tools/fleet_remove_claude_key.py:303` | no repos | fixed (#4054): writes stderr ERROR and alerts before exit 2 | compliant | done (#4054) |
+| `tools/fleet_remove_claude_key.py:314` | gh failure mid-cycle (issue or branch may already exist) | fixed (#4054): writes stderr ERROR naming step reached and alerts | compliant | done (#4054) |
+| `tools/fleet_remove_claude_key.py:328` | unhandled (subprocess.TimeoutExpired) | fixed (#4054): _cli_entry catches unhandled exceptions, writes stderr ERROR, alerts | compliant | done (#4054) |
+| `tools/fleet_set_delete_branch_on_merge.py:189` | GET setting fails | fixed (#4055): writes stderr ERROR and alerts operator | compliant | done (#4055) |
+| `tools/fleet_set_delete_branch_on_merge.py:192` | a named repo returns 404 | fixed (#4055): counts not_found as failure with stderr ERROR, alert, and non-zero exit | compliant | done (#4055) |
+| `tools/fleet_set_delete_branch_on_merge.py:199` | PATCH fails | fixed (#4055): writes stderr ERROR and alerts operator | compliant | done (#4055) |
+| `tools/fleet_set_delete_branch_on_merge.py:222` | auth preflight fails | fixed (#4055): writes stderr ERROR and alerts before return 1 | compliant | done (#4055) |
+| `tools/fleet_set_delete_branch_on_merge.py:236` | repo discovery fails | fixed (#4055): writes stderr ERROR and alerts directly in handler before return 2 | compliant | done (#4055) |
+| `tools/fleet_set_delete_branch_on_merge.py:247` | unexpected per-repo error | fixed (#4055): writes stderr ERROR and alerts directly in handler | compliant | done (#4055) |
+| `tools/fleet_set_delete_branch_on_merge.py:268` | unhandled (PAT session, retry exhaustion at 115-116) | fixed (#4055): _cli_entry catches unhandled exceptions, writes stderr ERROR, alerts | compliant | done (#4055) |
 | `tools/land_aletheia_ci_pipestatus.py:177` | GET branch ref fails (401/5xx) | treated as branch absent; tries to create it | loud, logged, alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
 | `tools/land_aletheia_ci_pipestatus.py:254` | mergeable poll times out | returns the last state; the caller prints stdout and returns 1 | loud, alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
 | `tools/land_aletheia_ci_pipestatus.py:278` | local file missing | stdout, return 1 | loud, alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
