@@ -23,14 +23,16 @@ import re
 import subprocess
 import sys
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 # Add parent directory to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 # Issue #424: Telemetry instrumentation
+from assemblyzero.core import alert
 from assemblyzero.telemetry import flush, track_tool
+
 atexit.register(flush)
 
 
@@ -127,12 +129,25 @@ def check_0832_cost_optimization(repo_root: Path) -> AuditResult:
             line_count = len(cmd_file.read_text(encoding="utf-8").splitlines())
             if size > 4096:
                 oversized.append((cmd_file.name, size, line_count))
-        except OSError:
+        except OSError as exc:
+            msg = f"Cannot read {cmd_file.name}: {exc}"
+            print(f"ERROR: [0832] {msg}", file=sys.stderr)
+            alert.alert_operator(
+                what=f"read command file {cmd_file.name} during audit 0832",
+                where="tools/run_audit.py check_0832_cost_optimization",
+                cause=f"{type(exc).__name__}: {exc}",
+                consequence="audit 0832 marked ERROR; run will fail",
+                repo=str(repo_root),
+            )
+            result.status = "ERROR"
             result.findings.append(AuditFinding(
-                severity="LOW",
+                severity="HIGH",
                 audit_id="0832",
-                message=f"Cannot read {cmd_file.name}",
+                message=msg,
             ))
+
+    if result.status == "ERROR":
+        return result
 
     if oversized:
         result.status = "WARN"
@@ -169,27 +184,57 @@ def check_0834_worktree_hygiene(repo_root: Path) -> AuditResult:
             capture_output=True,
             text=True,
             timeout=30,
+            check=False,
         )
-    except (subprocess.TimeoutExpired, FileNotFoundError):
+    except (subprocess.TimeoutExpired, FileNotFoundError) as exc:
+        msg = f"Cannot run git worktree list: {type(exc).__name__}: {exc}"
+        print(f"ERROR: [0834] {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what="run git worktree list during audit 0834",
+            where="tools/run_audit.py check_0834_worktree_hygiene",
+            cause=msg,
+            consequence="audit 0834 marked ERROR; run will exit non-zero",
+            repo=str(repo_root),
+        )
         result.status = "ERROR"
         result.findings.append(AuditFinding(
             severity="HIGH",
             audit_id="0834",
-            message="Cannot run git worktree list",
+            message=msg,
         ))
         return result
 
     if proc.returncode != 0:
+        msg = f"git worktree list failed: {proc.stderr.strip()}"
+        print(f"ERROR: [0834] {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what="list git worktrees during audit 0834",
+            where="tools/run_audit.py check_0834_worktree_hygiene",
+            cause=msg,
+            consequence="audit 0834 marked ERROR; run will exit non-zero",
+            repo=str(repo_root),
+        )
         result.status = "ERROR"
         result.findings.append(AuditFinding(
             severity="HIGH",
             audit_id="0834",
-            message=f"git worktree list failed: {proc.stderr.strip()}",
+            message=msg,
         ))
         return result
 
     # Parse porcelain output
     worktrees = _parse_worktree_porcelain(proc.stdout)
+    if not worktrees:
+        cause = f"git worktree list --porcelain returned no worktrees for {repo_root}"
+        print(f"ERROR: [0834] {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="parse git worktree list output during audit 0834",
+            where="tools/run_audit.py check_0834_worktree_hygiene",
+            cause=cause,
+            consequence="raising RuntimeError rather than crashing on IndexError",
+            repo=str(repo_root),
+        )
+        raise RuntimeError(cause)
 
     # Filter out main worktree (bare = False, first entry is main)
     non_main = [wt for wt in worktrees if not wt.get("bare") and wt != worktrees[0]]
@@ -225,9 +270,30 @@ def check_0834_worktree_hygiene(repo_root: Path) -> AuditResult:
                 capture_output=True,
                 text=True,
                 timeout=15,
+                check=False,
             )
-            if status_proc.stdout.strip():
-                result.status = "FAIL"
+            if status_proc.returncode != 0:
+                msg = (
+                    f"git status failed in worktree {wt_path.name} "
+                    f"(rc={status_proc.returncode}): {status_proc.stderr.strip()}"
+                )
+                print(f"ERROR: [0834] {msg}", file=sys.stderr)
+                alert.alert_operator(
+                    what=f"check uncommitted changes in worktree {wt_path.name}",
+                    where="tools/run_audit.py check_0834_worktree_hygiene",
+                    cause=msg,
+                    consequence="audit 0834 marked ERROR rather than reading as clean",
+                    repo=str(repo_root),
+                )
+                result.status = "ERROR"
+                result.findings.append(AuditFinding(
+                    severity="HIGH",
+                    audit_id="0834",
+                    message=msg,
+                ))
+            elif status_proc.stdout.strip():
+                if result.status != "ERROR":
+                    result.status = "FAIL"
                 change_count = len(status_proc.stdout.strip().splitlines())
                 result.findings.append(AuditFinding(
                     severity="HIGH",
@@ -235,8 +301,22 @@ def check_0834_worktree_hygiene(repo_root: Path) -> AuditResult:
                     message=f"Uncommitted changes in {wt_path.name} ({change_count} files)",
                     details="Work may be lost. Commit or stash changes.",
                 ))
-        except (subprocess.TimeoutExpired, OSError):
-            pass
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            msg = f"git status failed/timed out in worktree {wt_path.name}: {type(exc).__name__}: {exc}"
+            print(f"ERROR: [0834] {msg}", file=sys.stderr)
+            alert.alert_operator(
+                what=f"check uncommitted changes in worktree {wt_path.name}",
+                where="tools/run_audit.py check_0834_worktree_hygiene",
+                cause=msg,
+                consequence="audit 0834 marked ERROR rather than skipping check",
+                repo=str(repo_root),
+            )
+            result.status = "ERROR"
+            result.findings.append(AuditFinding(
+                severity="HIGH",
+                audit_id="0834",
+                message=msg,
+            ))
 
         # Check branch info
         branch = wt.get("branch", "")
@@ -268,14 +348,44 @@ def check_0836_gitignore_consistency(repo_root: Path) -> AuditResult:
     if gitignore_path.exists():
         try:
             gitignore_content += gitignore_path.read_text(encoding="utf-8")
-        except OSError:
-            pass
+        except OSError as exc:
+            msg = f"Cannot read .gitignore ({gitignore_path}): {exc}"
+            print(f"ERROR: [0836] {msg}", file=sys.stderr)
+            alert.alert_operator(
+                what=f"read .gitignore in {repo_root.name}",
+                where="tools/run_audit.py check_0836_gitignore_consistency",
+                cause=msg,
+                consequence="audit 0836 marked ERROR rather than reporting missing patterns",
+                repo=str(repo_root),
+            )
+            result.status = "ERROR"
+            result.findings.append(AuditFinding(
+                severity="HIGH",
+                audit_id="0836",
+                message=msg,
+            ))
+            return result
 
     if parent_gitignore.exists():
         try:
             gitignore_content += "\n" + parent_gitignore.read_text(encoding="utf-8")
-        except OSError:
-            pass
+        except OSError as exc:
+            msg = f"Cannot read parent .gitignore ({parent_gitignore}): {exc}"
+            print(f"ERROR: [0836] {msg}", file=sys.stderr)
+            alert.alert_operator(
+                what=f"read parent .gitignore ({parent_gitignore})",
+                where="tools/run_audit.py check_0836_gitignore_consistency",
+                cause=msg,
+                consequence="audit 0836 marked ERROR rather than ignoring unreadable parent .gitignore",
+                repo=str(repo_root),
+            )
+            result.status = "ERROR"
+            result.findings.append(AuditFinding(
+                severity="HIGH",
+                audit_id="0836",
+                message=msg,
+            ))
+            return result
 
     if not gitignore_content:
         result.status = "FAIL"
@@ -313,10 +423,32 @@ def check_0836_gitignore_consistency(repo_root: Path) -> AuditResult:
                 capture_output=True,
                 text=True,
                 timeout=10,
+                check=False,
             )
+            if proc.returncode != 0:
+                msg = (
+                    f"git ls-files {glob_pattern} failed (rc={proc.returncode}): "
+                    f"{proc.stderr.strip()}"
+                )
+                print(f"ERROR: [0836] {msg}", file=sys.stderr)
+                alert.alert_operator(
+                    what=f"check tracked secrets via git ls-files ({glob_pattern})",
+                    where="tools/run_audit.py check_0836_gitignore_consistency",
+                    cause=msg,
+                    consequence="audit 0836 marked ERROR rather than reporting no tracked secrets",
+                    repo=str(repo_root),
+                )
+                result.status = "ERROR"
+                result.findings.append(AuditFinding(
+                    severity="HIGH",
+                    audit_id="0836",
+                    message=msg,
+                ))
+                continue
             tracked = proc.stdout.strip()
             if tracked:
-                result.status = "FAIL"
+                if result.status != "ERROR":
+                    result.status = "FAIL"
                 for tracked_file in tracked.splitlines():
                     result.findings.append(AuditFinding(
                         severity="CRITICAL",
@@ -325,8 +457,22 @@ def check_0836_gitignore_consistency(repo_root: Path) -> AuditResult:
                         details="This file matches a secret pattern and is tracked by git. "
                                 "Remove immediately: git rm --cached <file>",
                     ))
-        except (subprocess.TimeoutExpired, FileNotFoundError):
-            pass
+        except (subprocess.TimeoutExpired, FileNotFoundError) as exc:
+            msg = f"Cannot run git ls-files {glob_pattern}: {type(exc).__name__}: {exc}"
+            print(f"ERROR: [0836] {msg}", file=sys.stderr)
+            alert.alert_operator(
+                what=f"run git ls-files ({glob_pattern}) during audit 0836",
+                where="tools/run_audit.py check_0836_gitignore_consistency",
+                cause=msg,
+                consequence="audit 0836 marked ERROR rather than reporting no tracked secrets",
+                repo=str(repo_root),
+            )
+            result.status = "ERROR"
+            result.findings.append(AuditFinding(
+                severity="HIGH",
+                audit_id="0836",
+                message=msg,
+            ))
 
     if result.status == "PASS":
         result.findings.append(AuditFinding(
@@ -358,18 +504,27 @@ def check_0837_readme_compliance(repo_root: Path) -> AuditResult:
     try:
         content = readme_path.read_text(encoding="utf-8")
     except OSError as e:
+        msg = f"Cannot read README.md: {e}"
+        print(f"ERROR: [0837] {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"read README.md in {repo_root.name}",
+            where="tools/run_audit.py check_0837_readme_compliance",
+            cause=msg,
+            consequence="audit 0837 marked ERROR; run will fail",
+            repo=str(repo_root),
+        )
         result.status = "ERROR"
         result.findings.append(AuditFinding(
             severity="HIGH",
             audit_id="0837",
-            message=f"Cannot read README.md: {e}",
+            message=msg,
         ))
         return result
 
     # Extract headings
     headings = []
     for line in content.splitlines():
-        if line.startswith("# ") or line.startswith("## "):
+        if line.startswith(("# ", "## ")):
             heading_text = line.lstrip("#").strip().lower()
             headings.append(heading_text)
 
@@ -442,7 +597,22 @@ def check_0838_broken_references(repo_root: Path) -> AuditResult:
     for md_file in md_files:
         try:
             content = md_file.read_text(encoding="utf-8", errors="replace")
-        except OSError:
+        except OSError as exc:
+            msg = f"Cannot read markdown file {md_file.relative_to(repo_root)}: {exc}"
+            print(f"ERROR: [0838] {msg}", file=sys.stderr)
+            alert.alert_operator(
+                what=f"read markdown file {md_file.relative_to(repo_root)} during audit 0838",
+                where="tools/run_audit.py check_0838_broken_references",
+                cause=msg,
+                consequence="audit 0838 marked ERROR rather than skipping unreadable file",
+                repo=str(repo_root),
+            )
+            result.status = "ERROR"
+            result.findings.append(AuditFinding(
+                severity="HIGH",
+                audit_id="0838",
+                message=msg,
+            ))
             continue
 
         for match in link_pattern.finditer(content):
@@ -472,6 +642,9 @@ def check_0838_broken_references(repo_root: Path) -> AuditResult:
                     message=f"Broken link in {md_file.relative_to(repo_root)}",
                     details=f"Link target not found: {link_path}",
                 ))
+
+    if result.status == "ERROR":
+        return result
 
     if broken_count > 0:
         result.status = "FAIL" if broken_count > 5 else "WARN"
@@ -506,11 +679,20 @@ def check_0844_file_inventory_drift(repo_root: Path) -> AuditResult:
     try:
         content = inventory_path.read_text(encoding="utf-8")
     except OSError as e:
+        msg = f"Cannot read inventory file: {e}"
+        print(f"ERROR: [0844] {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"read docs/0003-file-inventory.md in {repo_root.name}",
+            where="tools/run_audit.py check_0844_file_inventory_drift",
+            cause=msg,
+            consequence="audit 0844 marked ERROR; run will fail",
+            repo=str(repo_root),
+        )
         result.status = "ERROR"
         result.findings.append(AuditFinding(
             severity="HIGH",
             audit_id="0844",
-            message=f"Cannot read inventory file: {e}",
+            message=msg,
         ))
         return result
 
@@ -519,11 +701,20 @@ def check_0844_file_inventory_drift(repo_root: Path) -> AuditResult:
     inventory_counts = _parse_inventory_counts(content)
 
     if not inventory_counts:
-        result.status = "WARN"
+        msg = "Could not parse summary statistics from inventory"
+        print(f"ERROR: [0844] {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"parse summary statistics table in {inventory_path}",
+            where="tools/run_audit.py check_0844_file_inventory_drift",
+            cause=msg,
+            consequence="audit 0844 marked ERROR rather than non-failing WARN",
+            repo=str(repo_root),
+        )
+        result.status = "ERROR"
         result.findings.append(AuditFinding(
-            severity="MEDIUM",
+            severity="HIGH",
             audit_id="0844",
-            message="Could not parse summary statistics from inventory",
+            message=msg,
         ))
         return result
 
@@ -651,7 +842,7 @@ def format_markdown_report(
     repo_root: Path,
 ) -> str:
     """Format audit results as a markdown report matching existing format."""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     date_str = now.strftime("%Y-%m-%d")
 
     lines = [
@@ -763,7 +954,14 @@ def main() -> int:
 
     repo_root = Path(args.repo).resolve()
     if not repo_root.exists():
-        print(f"Error: Repository path does not exist: {repo_root}", file=sys.stderr)
+        msg = f"Repository path does not exist: {repo_root}"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"locate target repository {repo_root}",
+            where="tools/run_audit.py main",
+            cause=msg,
+            consequence="audit run aborted with exit code 1",
+        )
         return 1
 
     # Determine which audits to run
@@ -787,7 +985,16 @@ def main() -> int:
         print(f"  [{audit_id}] {name}...", end=" ", flush=True)
         try:
             result = check_fn(repo_root)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
+            msg = f"Audit [{audit_id}] {name} crashed: {type(e).__name__}: {e}"
+            print(f"ERROR: {msg}", file=sys.stderr)
+            alert.alert_operator(
+                what=f"run audit [{audit_id}] {name} on {repo_root.name}",
+                where="tools/run_audit.py main",
+                cause=f"{type(e).__name__}: {e}",
+                consequence="audit marked ERROR; run will exit non-zero",
+                repo=str(repo_root),
+            )
             result = AuditResult(
                 audit_id=audit_id,
                 name=name,
@@ -814,7 +1021,7 @@ def main() -> int:
         if not output_path:
             output_dir = repo_root / "docs" / "audit-results"
             output_dir.mkdir(parents=True, exist_ok=True)
-            date_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            date_str = datetime.now(UTC).strftime("%Y-%m-%d")
             output_path = str(output_dir / f"{date_str}-cli.md")
 
         output_path = Path(output_path)
@@ -826,16 +1033,51 @@ def main() -> int:
     critical = sum(1 for r in results for f in r.findings if f.severity == "CRITICAL")
 
     if critical:
-        print(f"\nCRITICAL: {critical} critical finding(s) require immediate attention!")
+        msg = f"CRITICAL: {critical} critical finding(s) require immediate attention!"
+        print(f"\n{msg}")
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"complete mechanical audits on {repo_root.name}",
+            where="tools/run_audit.py main",
+            cause=msg,
+            consequence="audit run exiting with code 2",
+            repo=str(repo_root),
+        )
         return 2
-    elif failed:
-        print(f"\nFAILED: {failed} audit(s) need attention.")
+    if failed:
+        msg = f"FAILED: {failed} audit(s) need attention."
+        print(f"\n{msg}")
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"complete mechanical audits on {repo_root.name}",
+            where="tools/run_audit.py main",
+            cause=msg,
+            consequence="audit run exiting with code 1",
+            repo=str(repo_root),
+        )
         return 1
-    else:
-        print("\nAll audits passed.")
-        return 0
+    print("\nAll audits passed.")
+    return 0
+
+
+def _cli_entry() -> int:
+    """Entry-point wrapper that alerts the operator on unhandled exceptions."""
+    try:
+        return main()
+    except Exception as exc:  # noqa: BLE001
+        print(
+            f"ERROR: Unhandled exception in run_audit: {type(exc).__name__}: {exc}",
+            file=sys.stderr,
+        )
+        alert.alert_operator(
+            what="run standalone CLI audit runner",
+            where="tools/run_audit.py _cli_entry",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence="audit runner aborted with exit code 1",
+        )
+        return 1
 
 
 if __name__ == "__main__":
     with track_tool("run_audit", repo="AssemblyZero"):
-        sys.exit(main())
+        sys.exit(_cli_entry())
