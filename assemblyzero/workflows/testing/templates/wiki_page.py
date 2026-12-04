@@ -125,6 +125,12 @@ def generate_wiki_page(
     # Sanitize feature name for filename
     filename = feature_name.replace(" ", "-").replace("/", "-")
     filename = re.sub(r"[^a-zA-Z0-9-]", "", filename)
+    # #3069: collapse runs of hyphens and strip them from the ends; a name
+    # with nothing left (a non-Latin or punctuation-only title) takes
+    # extract_feature_name's own fallback instead of writing wiki/.md.
+    filename = re.sub(r"-{2,}", "-", filename).strip("-")
+    if not filename:
+        filename = f"Feature-{issue_number}"
     wiki_path = wiki_dir / f"{filename}.md"
 
     # Build wiki page content
