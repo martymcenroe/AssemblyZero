@@ -119,10 +119,13 @@ def get_default_branch(repo: str) -> str:
     raise RuntimeError(cause)
 
 
-def verify_branch_protection(repo: str) -> FixResult:
-    """Read back protection and verify key fields (read-only, gh CLI)."""
+def verify_branch_protection(repo: str, branch: str) -> FixResult:
+    """Read back protection on ``branch`` and verify key fields (read-only, gh CLI).
+
+    ``branch`` is the one ``main`` resolved for the write, so the read-back
+    cannot look at a different branch from the one the PUT protected (#3164).
+    """
     full_repo = f"{GITHUB_USER}/{repo}"
-    branch = get_default_branch(repo)
     endpoint = f"/repos/{full_repo}/branches/{branch}/protection"
 
     result = subprocess.run(
@@ -195,10 +198,13 @@ def verify_branch_protection(repo: str) -> FixResult:
 # ---------------------------------------------------------------------------
 
 
-def set_branch_protection(repo: str, pat: str) -> FixResult:
-    """PUT branch protection via the classic PAT.  Returns (FixResult)."""
+def set_branch_protection(repo: str, branch: str, pat: str) -> FixResult:
+    """PUT branch protection on ``branch`` via the classic PAT.  Returns (FixResult).
+
+    ``branch`` is resolved once by ``main`` and passed to both this write and
+    ``verify_branch_protection``; neither looks it up itself (#3164).
+    """
     full_repo = f"{GITHUB_USER}/{repo}"
-    branch = get_default_branch(repo)
     url = f"{GH_API}/repos/{full_repo}/branches/{branch}/protection"
 
     payload = {
@@ -364,8 +370,10 @@ def main(argv: list[str] | None = None) -> int:
         else:
             with classic_pat_session() as pat:
                 for repo in REPOS_NO_PROTECTION:
-                    print(f"\n  [{repo}]")
-                    result = set_branch_protection(repo, pat)
+                    # Resolved once, for both the write and the read-back (#3164).
+                    branch = get_default_branch(repo)
+                    print(f"\n  [{repo}] default branch: {branch}")
+                    result = set_branch_protection(repo, branch, pat)
                     results.append(result)
                     status = "OK" if result.success else f"FAIL: {result.detail[:80]}"
                     print(f"    set_branch_protection: {status}")
@@ -384,7 +392,7 @@ def main(argv: list[str] | None = None) -> int:
                         )
 
                     if result.success:
-                        verify = verify_branch_protection(repo)
+                        verify = verify_branch_protection(repo, branch)
                         results.append(verify)
                         vstatus = "OK" if verify.success else f"FAIL: {verify.detail[:80]}"
                         print(f"    verify: {vstatus}")

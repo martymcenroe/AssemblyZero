@@ -582,7 +582,7 @@ class TestFixBranchProtections4050:
                 return_value=MagicMock(returncode=1, stdout="", stderr="403 forbidden"),
             ),
         ):
-            res = mod.verify_branch_protection("sample-repo")
+            res = mod.verify_branch_protection("sample-repo", "main")
         assert res.success is False
         assert "ERROR:" in capsys.readouterr().err
         assert len(operator_alerts) == 1
@@ -599,7 +599,7 @@ class TestFixBranchProtections4050:
                 return_value=MagicMock(returncode=0, stdout="{bad json", stderr=""),
             ),
         ):
-            res = mod.verify_branch_protection("sample-repo")
+            res = mod.verify_branch_protection("sample-repo", "main")
         assert res.success is False
         assert "ERROR:" in capsys.readouterr().err
         assert len(operator_alerts) == 1
@@ -623,6 +623,7 @@ class TestFixBranchProtections4050:
         )
         with (
             patch.object(mod, "classic_pat_session") as mock_ctx,
+            patch.object(mod, "get_default_branch", return_value="main"),
             patch.object(mod, "set_branch_protection", return_value=fail_res),
             patch.object(mod, "write_report", return_value=tmp_path / "r.md"),
         ):
@@ -686,6 +687,7 @@ class TestFixBranchProtections4050:
         )
         with (
             patch.object(mod, "classic_pat_session") as mock_ctx,
+            patch.object(mod, "get_default_branch", return_value="main"),
             patch.object(
                 mod,
                 "set_branch_protection",
