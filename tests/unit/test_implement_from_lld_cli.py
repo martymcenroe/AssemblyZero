@@ -701,7 +701,7 @@ class TestSpecRequired:
         assert "run_implementation_spec_workflow.py" in result["error_message"]
         assert "--issue 305" in result["error_message"]
 
-    def test_load_lld_accepts_spec(self, tmp_path):
+    def test_load_lld_accepts_spec(self, tmp_path, target_can_run_pytest):
         """load_lld successfully loads a spec file."""
         from assemblyzero.workflows.testing.nodes.load_lld import load_lld
 

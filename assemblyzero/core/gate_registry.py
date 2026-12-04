@@ -792,12 +792,18 @@ GATE_REGISTRY: tuple[Gate, ...] = (
     Gate(
         "impl.framework_cannot_run", "impl", JUDGES_INFRASTRUCTURE, ACTION_HALT,
         "The phase stops here: every framework of the run",
-        _s(f"{_TS}/nodes/verify_phases.py::_halt_legs_cannot_run::return", 0),
-        decided_in=f"{_TS}/nodes/verify_phases.py::_framework_legs and ::_preflight_legs",
+        _s(f"{_TS}/nodes/verify_phases.py::_halt_legs_cannot_run::return", 0)
+        + _s(f"{_TS}/nodes/load_lld.py::_target_environment_failed::return", 0),
+        decided_in=(
+            f"{_TS}/nodes/verify_phases.py::_framework_legs, ::_preflight_legs "
+            f"and {_TS}/nodes/load_lld.py::_require_target_python_environments"
+        ),
         created_by="#4236 (operator ruling 2026-10-06: ADR 0236 accepted, every failure stops)",
         notes="a multi-framework red or green phase where a test file belongs to "
               "no framework or to two, or a framework's runner or packages are "
-              "missing; no suite runs, so no framework is graded alone",
+              "missing (checked at N0 before the first model call for Python "
+              "projects, pytest, and pytest-cov when Python coverage will be "
+              "measured, #4496); no suite runs, so no framework is graded alone",
     ),
     Gate(
         "impl.full_suite_cannot_run", "impl", JUDGES_INFRASTRUCTURE, ACTION_HALT,

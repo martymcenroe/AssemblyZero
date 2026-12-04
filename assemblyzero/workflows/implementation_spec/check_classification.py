@@ -256,6 +256,22 @@ CLASSIFICATIONS: dict[str, Classification] = {
             "cannot gain the property during the run (#4519)."
         ),
     ),
+    "spec_test_fixtures_match_target_schema": Classification(
+        check="spec_test_fixtures_match_target_schema",
+        kind=FACT,
+        reads=(
+            "each module-level Python fixture function in Section 10 whose "
+            "value is passed to a target validator or jsonschema.validate, "
+            "called in isolation without target code and validated against "
+            "the target's schema on the run's base branch"
+        ),
+        reason=(
+            "the fixture either satisfies the target's JSON Schema or fails "
+            "it with concrete validation errors, and a fixture that fails the "
+            "target's schema cannot pass the green phase where the emitted "
+            "test file may not be changed (#4691)."
+        ),
+    ),
     "visual_baselines_not_self_referential": Classification(
         check="visual_baselines_not_self_referential",
         kind=FACT,

@@ -23,6 +23,8 @@ from assemblyzero.workflows.testing import framework_detector as fd
 from assemblyzero.workflows.testing.graph import route_after_load
 from assemblyzero.workflows.testing.nodes.load_lld import _load_from_issue
 
+pytestmark = pytest.mark.usefixtures("target_can_run_pytest")  # #4496: synthetic tmp_path targets
+
 #: The module itself: `nodes/__init__` exports the `load_lld` function under
 #: the same name.
 load_lld_module = importlib.import_module("assemblyzero.workflows.testing.nodes.load_lld")
