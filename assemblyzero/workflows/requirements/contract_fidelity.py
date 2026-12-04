@@ -545,24 +545,27 @@ def binding_ledger(
     scoping is what makes the ledger true. Unscoped, §Bezel / Width and
     §Bezel / Highlights -- two thirds of boostgauge #375 -- were both reported
     as named by a row, by ticks and by nothing.
+
+    **Attribution is per row (#2966):** a sub-binding is credited only to the
+    referencing rows whose own text names it, never to every referencing row
+    because one of them does.
     """
     ledger: list[tuple[str, str, list[str]]] = []
     for section in sections:
         if not section.sub_bindings:
             continue
         referencing = rows_referencing(section, rows)
-        scoped = _norm(
-            " ".join(
-                cell
-                for row in rows
-                if row and row[0].strip() in referencing
-                for cell in row
-            )
-        )
         for binding in section.sub_bindings:
             name = _norm(binding.name)
+            if not name:
+                ledger.append((section.name, binding.name, []))
+                continue
             named_by = [
-                row_id for row_id in referencing if name and name in scoped
+                row[0].strip()
+                for row in rows
+                if row
+                and row[0].strip() in referencing
+                and name in _norm(" ".join(row))
             ]
             ledger.append((section.name, binding.name, named_by))
     return ledger

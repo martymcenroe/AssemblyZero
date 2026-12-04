@@ -224,9 +224,11 @@ def analyze_codebase(state: dict) -> dict:
             setup_lld_worktree,
         )
 
+        report: list[str] = []
         try:
             worktree_path, _branch = setup_lld_worktree(
                 repo_path, int(issue_number), base_branch=base_branch,
+                report=report,
             )
         except GitOperationError as exc:
             logger.error("LLD analysis cannot read the arc: %s", exc)
@@ -238,7 +240,12 @@ def analyze_codebase(state: dict) -> dict:
                     f"the checkout ({repo_path}) in its place (#2684)."
                 ),
             }
-        print(f"    [BASE] LLD analysis reads origin/{base_branch} via {worktree_path}")
+        # #2972: the cut sentence only when it cut; an adoption says so.
+        if report and report[0].startswith("cut from "):
+            print(f"    [BASE] LLD analysis reads origin/{base_branch} via {worktree_path}")
+        else:
+            how = "; ".join(report) or "did not report how its worktree was made"
+            print(f"    [BASE] LLD analysis {how}, reading {worktree_path}")
         repo_path = Path(worktree_path).resolve()
 
     # Extract issue text – try several state keys

@@ -20,7 +20,9 @@ logger = logging.getLogger(__name__)
 def probe_harvest(repo_root: str) -> ProbeResult:
     """Run assemblyzero-harvest.py and parse output for cross-project drift.
 
-    Shells out to the harvest script and parses its stdout.
+    Shells out to the harvest script under the interpreter running the probe
+    (``sys.executable``, never a bare ``python`` resolved through PATH, #2947)
+    and parses its stdout.
     Raises loudly and alerts operator if the script is missing, exits non-zero,
     times out, or fails to execute.
     All findings from harvest are unfixable (require human judgment).
@@ -40,7 +42,7 @@ def probe_harvest(repo_root: str) -> ProbeResult:
 
     try:
         result = run_command(
-            ["python", script_path],
+            [sys.executable, script_path],
             cwd=repo_root,
             capture_output=True,
             text=True,
