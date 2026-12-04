@@ -109,8 +109,9 @@ def test_empty_and_notimplemented_bodies_are_stubs() -> None:
 def test_a_test_merely_mentioning_a_stub_phrase_is_real() -> None:
     """Why this is decided on the AST and not by regex.
 
-    The line-based STUB_PATTERNS match the words, not the behaviour. A test
-    asserting ON that text is a genuine test, and misreading it as a stub is
+    The line-based STUB_PATTERNS (deleted by #3080) matched the words, not
+    the behaviour. A test asserting ON that text is a genuine test, and
+    misreading it as a stub is
     the kind of false positive that got detection disabled wholesale.
     """
     source = '''
