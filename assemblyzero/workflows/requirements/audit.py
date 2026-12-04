@@ -757,19 +757,60 @@ def _rejected_context_reason(context_path: str, target_repo: Path) -> str:
 # =============================================================================
 
 
+GEMINI_REVIEW_HEADING = "### Gemini Review"
+
+
+def _fence_marker(line: str) -> str:
+    """The run of fence characters that opens or closes a code fence on
+    ``line`` (three or more backticks or tildes after at most three spaces of
+    indent), or "" when the line is not a fence line."""
+    stripped = line.lstrip(" ")
+    if len(line) - len(stripped) > 3 or not stripped:
+        return ""
+    char = stripped[0]
+    if char not in "`~":
+        return ""
+    run = len(stripped) - len(stripped.lstrip(char))
+    return char * run if run >= 3 else ""
+
+
 def detect_gemini_review(lld_content: str) -> bool:
     """Detect whether an LLD contains a Gemini review section.
 
-    Checks for the presence of the '### Gemini Review' heading that is added
-    when a Gemini model reviews an LLD document.
+    A review section is the heading '### Gemini Review' as a line of its own:
+    at the start of the line, outside any code fence, with nothing after it
+    but whitespace (#2965). A document that only mentions the heading, quotes
+    it in a fence, indents it into a code block or uses it as the start of a
+    longer heading was not reviewed.
+
+    This function has no production caller: the requirements workflow takes
+    the flag from its own state (``nodes/finalize.py``, ``verdict_count``).
 
     Args:
         lld_content: The LLD markdown content to inspect.
 
     Returns:
-        True if a '### Gemini Review' heading is found, False otherwise.
+        True if a '### Gemini Review' heading line is found outside a fence,
+        False otherwise.
     """
-    return "### Gemini Review" in lld_content
+    open_fence = ""
+    for line in lld_content.splitlines():
+        marker = _fence_marker(line)
+        if open_fence:
+            closes = (
+                marker[:1] == open_fence[:1]
+                and len(marker) >= len(open_fence)
+                and not line.strip()[len(marker):]
+            )
+            if closes:
+                open_fence = ""
+            continue
+        if marker:
+            open_fence = marker
+            continue
+        if line.rstrip() == GEMINI_REVIEW_HEADING:
+            return True
+    return False
 
 
 class LLDStatusEntry(TypedDict):
@@ -1034,10 +1075,19 @@ def save_lld_tracking(tracking: LLDStatusCache, target_repo: Path) -> None:
 
     status_file = lld_status_path(target_repo)
     status_file.parent.mkdir(parents=True, exist_ok=True)
-    status_file.write_text(
-        json.dumps(raw, indent=2) + "\n",
-        encoding="utf-8",
-    )
+    # #2964: write a sibling temp file and rename it over the live cache, so
+    # an interrupted write can never leave a partial cache for the next read.
+    staging = status_file.with_name(status_file.name + ".tmp")
+    try:
+        staging.write_text(
+            json.dumps(raw, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        os.replace(staging, status_file)
+    except OSError:
+        if staging.exists():
+            staging.unlink()
+        raise
 
 
 def update_lld_status(

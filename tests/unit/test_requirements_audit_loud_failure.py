@@ -276,6 +276,64 @@ class TestApprovalCache:
         assert audit.load_lld_tracking(tmp_path)["issues"] == {}
         assert operator_alerts == []
 
+    def _seed(self, repo: Path) -> tuple[Path, bytes]:
+        """A cache already holding one approval, and its bytes."""
+        audit.save_lld_tracking(
+            {"issues": {"7": {"issue_number": 7, "status": "approved"}}}, repo,
+        )
+        path = audit.lld_status_path(repo)
+        return path, path.read_bytes()
+
+    def test_2964_a_save_leaves_no_staging_file_and_a_parseable_cache(self, tmp_path):
+        path, _ = self._seed(tmp_path)
+        audit.save_lld_tracking(
+            {"issues": {"8": {"issue_number": 8, "status": "draft"}}}, tmp_path,
+        )
+
+        assert sorted(p.name for p in path.parent.iterdir()) == [path.name]
+        data = json.loads(path.read_text(encoding="utf-8"))
+        slice_ = data["repos"][audit._repo_key(tmp_path)]
+        assert slice_["issues"]["8"]["status"] == "draft"
+
+    def test_2964_a_failed_rename_leaves_the_live_cache_byte_for_byte(
+        self, tmp_path, monkeypatch
+    ):
+        path, before = self._seed(tmp_path)
+
+        def refuse(*_a, **_kw):
+            raise OSError(28, "No space left on device")
+
+        with monkeypatch.context() as m, pytest.raises(OSError, match="No space left"):
+            m.setattr(audit.os, "replace", refuse)
+            audit.save_lld_tracking(
+                {"issues": {"9": {"issue_number": 9, "status": "draft"}}}, tmp_path,
+            )
+
+        assert path.read_bytes() == before
+        assert sorted(p.name for p in path.parent.iterdir()) == [path.name]
+
+    def test_2964_a_write_interrupted_partway_leaves_the_live_cache_unchanged(
+        self, tmp_path, monkeypatch
+    ):
+        path, before = self._seed(tmp_path)
+        cache_dir = path.parent
+        real_write_text = Path.write_text
+
+        def write_half_then_fail(self, data, *args, **kwargs):
+            if self.parent == cache_dir:
+                real_write_text(self, data[: len(data) // 2], *args, **kwargs)
+                raise OSError(5, "Input/output error")
+            return real_write_text(self, data, *args, **kwargs)
+
+        with monkeypatch.context() as m, pytest.raises(OSError, match="Input/output error"):
+            m.setattr(Path, "write_text", write_half_then_fail)
+            audit.save_lld_tracking(
+                {"issues": {"9": {"issue_number": 9, "status": "draft"}}}, tmp_path,
+            )
+
+        assert path.read_bytes() == before
+        assert sorted(p.name for p in cache_dir.iterdir()) == [path.name]
+
     def test_816_an_lld_path_outside_the_repo_is_stored_as_given(self, tmp_path):
         """Compliant, pinned: the documented behaviour ("keep as-is"); every
         reader only stores or displays the path."""

@@ -126,6 +126,60 @@ class TestDetectGeminiReview:
         result = detect_gemini_review(multi_review_content)
         assert result is True
 
+    def test_returns_false_for_heading_inside_a_backtick_fence(self) -> None:
+        """#2965: a document that quotes the heading in a code block was not reviewed."""
+        content = (
+            "# 401 - Review pipeline\n\n"
+            "The reviewer appends this section:\n\n"
+            "```markdown\n"
+            "### Gemini Review\n"
+            "| Verdict | APPROVED |\n"
+            "```\n"
+        )
+        assert detect_gemini_review(content) is False
+
+    def test_returns_false_for_heading_inside_a_tilde_fence(self) -> None:
+        """#2965: a tilde fence hides the heading the same way, and a backtick
+        line inside it does not close it."""
+        content = (
+            "# 402 - Template\n\n"
+            "~~~\n"
+            "```\n"
+            "### Gemini Review\n"
+            "~~~\n"
+        )
+        assert detect_gemini_review(content) is False
+
+    def test_returns_false_for_heading_mentioned_mid_line(self) -> None:
+        """#2965: prose that names the section is not the section."""
+        content = "# 403 - Notes\n\nSee the ### Gemini Review section once it exists.\n"
+        assert detect_gemini_review(content) is False
+
+    def test_returns_false_for_indented_heading(self) -> None:
+        """#2965: four spaces of indent make a code block, not a heading."""
+        content = "# 404 - Notes\n\n    ### Gemini Review\n"
+        assert detect_gemini_review(content) is False
+
+    def test_returns_false_for_heading_text_with_trailing_words(self) -> None:
+        """#2965: a different heading that starts with the same words is not it."""
+        content = "# 405 - Plan\n\n### Gemini Review process (to be designed)\n"
+        assert detect_gemini_review(content) is False
+
+    def test_returns_true_for_heading_after_a_closed_fence(self) -> None:
+        """#2965: a fence that closes does not hide the real heading after it."""
+        content = (
+            "# 406 - Reviewed\n\n"
+            "```\n### Gemini Review\n```\n\n"
+            "### Gemini Review  \n\n"
+            "| Verdict | APPROVED |\n"
+        )
+        assert detect_gemini_review(content) is True
+
+    def test_returns_true_for_heading_with_crlf_line_endings(self) -> None:
+        """#2965: a file saved on Windows keeps its real heading."""
+        content = "# 407 - Reviewed\r\n\r\n### Gemini Review\r\n\r\n| Verdict | APPROVED |\r\n"
+        assert detect_gemini_review(content) is True
+
 
 # ---------------------------------------------------------------------------
 # T060-T110: TestEmbedReviewEvidence

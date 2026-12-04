@@ -17,7 +17,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 from typing import NamedTuple
@@ -507,8 +506,13 @@ def _fetch_issue_body_to_temp_brief(
     issue_number: int,
     target_repo: str,
 ) -> tuple[str, str]:
-    """Closes #1508: fetch the GitHub issue body and write it to a temp file
-    so the triage workflow has a `brief_file` to feed `_load_brief`.
+    """Fetch the GitHub issue body and write the brief the triage stage
+    records (#1508).
+
+    Since #2957 the brief is written straight to the target repo's
+    `docs/lineage/{N}/issue-brief.md`, staged through a sibling `.tmp` and
+    renamed into place; the OS temp directory is never used. The name keeps
+    its old `temp` wording because the fail-open baseline keys on it.
 
     The triage sub-workflow (workflow_type=\"issue\") requires `brief_file`
     in its state. When the operator pre-authored `docs/lineage/{N}/issue-brief.md`,
@@ -519,12 +523,13 @@ def _fetch_issue_body_to_temp_brief(
     \"No brief file specified\" and the stage halts in 0 seconds.
 
     This helper plugs the gap: synthesize a brief from the GitHub issue
-    body itself, write it to a temp file, and pass that file path as
-    `brief_file`. The operator-authored Michelle-voice brief still
-    overrides via `should_skip_stage` when present.
+    body itself and write it where the stage's skip check finds it. The
+    operator-authored Michelle-voice brief still overrides via
+    `should_skip_stage` when present.
 
     Returns:
-        (temp_path, error_message). Exactly one is non-empty.
+        (brief_path, error_message). Exactly one is non-empty. A brief that
+        cannot be written alerts the operator and returns the error.
     """
     if not target_repo:
         return ("", "target_repo not specified — cannot resolve issue from gh")
@@ -575,17 +580,30 @@ def _fetch_issue_body_to_temp_brief(
         f"## Issue detail\n{issue_body}\n"
     )
 
-    fd, temp_path = tempfile.mkstemp(
-        prefix=f"orchestrator-issue-{issue_number}-",
-        suffix=".md",
-    )
+    # #2957: the brief goes straight to its canonical address in the target
+    # repo, staged through a sibling ``.tmp`` and renamed into place, never
+    # the OS temp directory (a banned write location, swept without notice).
+    brief_path = Path(target_repo) / "docs" / "lineage" / str(issue_number) / "issue-brief.md"
+    staging = brief_path.with_name(brief_path.name + ".tmp")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(brief_content)
+        brief_path.parent.mkdir(parents=True, exist_ok=True)
+        staging.write_text(brief_content, encoding="utf-8")
+        os.replace(staging, brief_path)
     except OSError as exc:
-        return ("", f"failed to write temp brief: {exc}")
+        if staging.exists():
+            staging.unlink()
+        cause = f"failed to write brief {brief_path}: {exc}"
+        _stages_logger.error("%s", cause)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert_operator(
+            what=f"write triage brief for issue #{issue_number}",
+            where="assemblyzero/workflows/orchestrator/stages.py _fetch_issue_body_to_temp_brief",
+            cause=cause,
+            consequence="failing triage stage rather than passing without a brief",
+        )
+        return ("", cause)
 
-    return (temp_path, "")
+    return (str(brief_path), "")
 
 
 def run_triage_stage(state: OrchestrationState) -> OrchestrationState:
@@ -614,30 +632,12 @@ def run_triage_stage(state: OrchestrationState) -> OrchestrationState:
     # docs/lineage/{N}/issue-brief.md, synthesize one from the GitHub issue
     # body and pass it as `brief_file` so `_load_brief` doesn't halt with
     # "No brief file specified."
-    brief_file, brief_err = _fetch_issue_body_to_temp_brief(
+    # #2957: the helper writes the brief to its canonical address,
+    # docs/lineage/{N}/issue-brief.md in the target repo, and alerts and
+    # returns an error when it cannot; there is no temp copy to fall back on.
+    artifact_path, brief_err = _fetch_issue_body_to_temp_brief(
         issue_number, state.get("target_repo", ""),
     )
-    canonical_brief = (
-        Path(state.get("target_repo", "."))
-        / "docs" / "lineage" / str(issue_number) / "issue-brief.md"
-    )
-    artifact_path = brief_file
-    if not brief_err:
-        try:
-            canonical_brief.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(brief_file, canonical_brief)
-            artifact_path = str(canonical_brief)
-        except OSError as exc:
-            cause = f"could not persist brief to {canonical_brief}: {exc}"
-            _stages_logger.exception("Triage: %s", cause)
-            print(f"ERROR: Triage: {cause}", file=sys.stderr)
-            alert_operator(
-                what=f"persist triage brief to {canonical_brief}",
-                where="assemblyzero/workflows/orchestrator/stages.py run_triage_stage",
-                cause=cause,
-                consequence="failing triage stage rather than passing with temp brief only",
-            )
-            brief_err = cause
 
     if brief_err:
         result = _make_stage_result(

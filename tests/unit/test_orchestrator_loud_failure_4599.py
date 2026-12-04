@@ -261,17 +261,19 @@ class TestStagesLoudFailure4602:
             mock_alert.assert_called_once()
 
     def test_triage_persist_failure_fails_stage(self, tmp_path: Path) -> None:
-        temp_brief = tmp_path / "temp-brief.md"
-        temp_brief.write_text("# Brief\n", encoding="utf-8")
+        """#2957: the brief helper writes the canonical brief itself (no temp
+        copy), so it runs for real here with gh and the summary model faked,
+        and the persist step that fails is its rename into place."""
+        gh = MagicMock()
+        gh.returncode = 0
+        gh.stdout = json.dumps({"title": "Brief", "body": "Body."})
+        gh.stderr = ""
         state = create_initial_state(5, config.get_default_config(), target_repo=str(tmp_path))
         with (
             patch.object(stages, "detect_existing_artifacts", return_value={}),
-            patch.object(
-                stages,
-                "_fetch_issue_body_to_temp_brief",
-                return_value=(str(temp_brief), ""),
-            ),
-            patch.object(stages.shutil, "copyfile", side_effect=OSError("read-only")),
+            patch.object(stages.subprocess, "run", return_value=gh),
+            patch.object(stages, "_synthesize_brief_summary", return_value="Summary."),
+            patch.object(stages.os, "replace", side_effect=OSError("read-only")),
             patch("assemblyzero.workflows.orchestrator.stages.alert_operator") as mock_alert,
         ):
             out = stages.run_triage_stage(state)

@@ -52,13 +52,13 @@ def temp_files_stay_under_tmp_path(tmp_path, monkeypatch):
     """Every temporary file a test here makes lands under its own tmp_path
     (#4709).
 
-    ``_fetch_issue_body_to_temp_brief`` writes the triage brief with
-    ``tempfile.mkstemp`` and nothing removes it. Four tests here call it for
-    real, and each run left an ``orchestrator-issue-<N>-*.md`` in the system's
-    temporary directory: ``/tmp`` on Ubuntu, ``AppData\\Local\\Temp`` on
-    Windows. Pointing ``tempfile.tempdir`` at the test's own directory sends
-    the brief where pytest keeps and prunes it. Autouse for the whole module,
-    so a new test that reaches the writer is covered without asking.
+    ``_fetch_issue_body_to_temp_brief`` used to write the triage brief with
+    ``tempfile.mkstemp``, and each run left an ``orchestrator-issue-<N>-*.md``
+    in the system's temporary directory. Since #2957 it writes the target
+    repo's ``docs/lineage/{N}/issue-brief.md`` and never touches the system
+    temp (``TestTriageBriefIsWrittenUnderTheTargetRepo2957`` proves that
+    with this redirect undone). The redirect stays as a guard: a new test
+    that reaches some other temp writer is covered without asking.
     """
     temp = tmp_path / "system-temp"
     temp.mkdir()
@@ -160,26 +160,26 @@ class TestRunTriageStage:
         assert new_state["stage_results"]["triage"]["status"] == "skipped"
         assert new_state["current_stage"] == "lld"
 
-    @patch("assemblyzero.workflows.orchestrator.stages._fetch_issue_body_to_temp_brief")
+    @patch(
+        "assemblyzero.workflows.orchestrator.stages._synthesize_brief_summary",
+        return_value="A config file.",
+    )
+    @patch("assemblyzero.workflows.orchestrator.stages.subprocess.run")
     @patch("assemblyzero.workflows.orchestrator.stages.detect_existing_artifacts")
     def test_existing_issue_passes_without_authoring_workflow(
-        self, mock_detect, mock_fetch, tmp_path
+        self, mock_detect, mock_subprocess, _mock_synth, tmp_path
     ):
         """#1770: `--issue N` means the issue exists — triage persists the
         synthesized brief to the canonical location and passes. It must NOT
         invoke the issue-authoring workflow (which filed a duplicate GitHub
         issue per attempt) and must not depend on `issue_brief_path` (a key
-        nothing sets)."""
+        nothing sets). #2957: the brief helper runs for real (only gh and
+        the summary model are faked), since it now writes the canonical
+        file itself."""
         mock_detect.return_value = {
             "triage": None, "lld": None, "spec": None, "impl": None, "pr": None,
         }
-        temp_brief = tmp_path / "temp-brief.md"
-        temp_brief.write_text(
-            "# feat: config file\n\n## Summary\nA config file.\n\n"
-            "## Issue detail\nBody.\n",
-            encoding="utf-8",
-        )
-        mock_fetch.return_value = (str(temp_brief), "")
+        mock_subprocess.return_value = _gh_issue("feat: config file", "Body.")
 
         target = tmp_path / "boostgauge"
         target.mkdir()
@@ -1186,7 +1186,7 @@ class TestFetchIssueBriefWithSummary:
     @patch("assemblyzero.workflows.orchestrator.stages._synthesize_brief_summary")
     @patch("assemblyzero.workflows.orchestrator.stages.subprocess.run")
     def test_brief_contains_summary_section_when_synthesis_succeeds(
-        self, mock_subprocess, mock_synthesize,
+        self, mock_subprocess, mock_synthesize, tmp_path,
     ):
         """When synthesis returns text, the temp brief contains ## Summary and ## Issue detail."""
         from assemblyzero.workflows.orchestrator.stages import (
@@ -1198,7 +1198,7 @@ class TestFetchIssueBriefWithSummary:
         mock_subprocess.return_value = self._make_gh_result("My Issue Title", issue_body)
         mock_synthesize.return_value = generated_summary
 
-        temp_path, err = _fetch_issue_body_to_temp_brief(42, "/fake/repo")
+        temp_path, err = _fetch_issue_body_to_temp_brief(42, str(tmp_path))
         assert not err, f"unexpected error: {err}"
         assert temp_path
 
@@ -1228,7 +1228,7 @@ class TestFetchIssueBriefWithSummary:
     @patch("assemblyzero.workflows.orchestrator.stages._synthesize_brief_summary")
     @patch("assemblyzero.workflows.orchestrator.stages.subprocess.run")
     def test_issue_detail_section_labels_body_when_synthesis_succeeds(
-        self, mock_subprocess, mock_synthesize,
+        self, mock_subprocess, mock_synthesize, tmp_path,
     ):
         """The ## Issue detail section must immediately precede the original body text."""
         from assemblyzero.workflows.orchestrator.stages import (
@@ -1239,7 +1239,7 @@ class TestFetchIssueBriefWithSummary:
         mock_subprocess.return_value = self._make_gh_result("Title", issue_body)
         mock_synthesize.return_value = "A concise summary."
 
-        temp_path, err = _fetch_issue_body_to_temp_brief(1530, "/fake/repo")
+        temp_path, err = _fetch_issue_body_to_temp_brief(1530, str(tmp_path))
         assert not err
         content = Path(temp_path).read_text(encoding="utf-8")
         # ## Issue detail section must appear before the body
@@ -1251,7 +1251,7 @@ class TestFetchIssueBriefWithSummary:
 class TestTriageBriefStaysOutOfTheSystemTemp:
     """#4709 T1: the triage brief a test makes lands under its tmp_path, and
     the system's temporary directory gains no ``orchestrator-issue-*.md``.
-    Fails if the module's autouse redirect is removed."""
+    Since #2957 it holds with or without the module's autouse redirect."""
 
     @patch("assemblyzero.workflows.orchestrator.stages._synthesize_brief_summary")
     @patch("assemblyzero.workflows.orchestrator.stages.subprocess.run")
@@ -1277,5 +1277,148 @@ class TestTriageBriefStaysOutOfTheSystemTemp:
 
         assert not err, err
         assert Path(temp_path).is_relative_to(tmp_path), temp_path
-        assert Path(temp_path).name.startswith("orchestrator-issue-4709-")
+        # #2957: the brief's name is now its canonical address in the target
+        # repo, not a temp-file prefix.
+        assert Path(temp_path) == tmp_path / "docs" / "lineage" / "4709" / "issue-brief.md"
         assert set(SYSTEM_TEMP.glob(pattern)) == before
+
+
+def _gh_issue(title: str, body: str) -> MagicMock:
+    import json as _json
+
+    gh = MagicMock()
+    gh.returncode = 0
+    gh.stdout = _json.dumps({"title": title, "body": body})
+    gh.stderr = ""
+    return gh
+
+
+def _refuse_the_system_temp(monkeypatch) -> None:
+    """Undo the module's autouse redirect and make any use of the system's
+    temporary directory raise, so a test proves the code never reaches it
+    rather than having its writes sent somewhere harmless (#2957)."""
+
+    def refused(*_a, **_kw):
+        raise AssertionError("the triage brief must not use the system temp")
+
+    monkeypatch.setattr(tempfile, "tempdir", str(SYSTEM_TEMP))
+    monkeypatch.setattr(tempfile, "mkstemp", refused)
+    monkeypatch.setattr(tempfile, "NamedTemporaryFile", refused)
+    monkeypatch.setattr(tempfile, "gettempdir", refused)
+
+
+class TestTriageBriefIsWrittenUnderTheTargetRepo2957:
+    """#2957: the triage brief is written straight to the target repo's
+    ``docs/lineage/{N}/issue-brief.md``, never the OS temp directory, and a
+    write that cannot happen fails the stage loudly with no address in a
+    swept directory."""
+
+    @patch(
+        "assemblyzero.workflows.orchestrator.stages._synthesize_brief_summary",
+        return_value="A concise summary.",
+    )
+    @patch("assemblyzero.workflows.orchestrator.stages.subprocess.run")
+    def test_the_brief_is_written_to_the_canonical_path_without_the_system_temp(
+        self, mock_subprocess, _mock_synth, tmp_path, monkeypatch,
+    ):
+        from assemblyzero.workflows.orchestrator.stages import (
+            _fetch_issue_body_to_temp_brief,
+        )
+
+        mock_subprocess.return_value = _gh_issue("Title 2957", "Body 2957.")
+        pattern = "orchestrator-issue-2957-*"
+        before = set(SYSTEM_TEMP.glob(pattern))
+        _refuse_the_system_temp(monkeypatch)
+
+        brief_path, err = _fetch_issue_body_to_temp_brief(2957, str(tmp_path))
+
+        canonical = tmp_path / "docs" / "lineage" / "2957" / "issue-brief.md"
+        assert err == ""
+        assert brief_path == str(canonical)
+        content = canonical.read_text(encoding="utf-8")
+        assert "# Title 2957" in content
+        assert "## Summary\nA concise summary." in content
+        assert "Body 2957." in content
+        assert sorted(p.name for p in canonical.parent.iterdir()) == ["issue-brief.md"]
+        assert set(SYSTEM_TEMP.glob(pattern)) == before
+
+    @patch(
+        "assemblyzero.workflows.orchestrator.stages._synthesize_brief_summary",
+        return_value="A concise summary.",
+    )
+    @patch("assemblyzero.workflows.orchestrator.stages.subprocess.run")
+    def test_a_brief_that_cannot_be_written_is_an_error_and_an_alert(
+        self, mock_subprocess, _mock_synth, tmp_path, monkeypatch,
+    ):
+        from assemblyzero.workflows.orchestrator.stages import (
+            _fetch_issue_body_to_temp_brief,
+        )
+
+        mock_subprocess.return_value = _gh_issue("Title", "Body.")
+        (tmp_path / "docs").write_text("a file where a directory belongs", encoding="utf-8")
+        _refuse_the_system_temp(monkeypatch)
+
+        with patch("assemblyzero.workflows.orchestrator.stages.alert_operator") as mock_alert:
+            brief_path, err = _fetch_issue_body_to_temp_brief(2957, str(tmp_path))
+
+        canonical = tmp_path / "docs" / "lineage" / "2957" / "issue-brief.md"
+        assert brief_path == ""
+        assert str(canonical) in err
+        mock_alert.assert_called_once()
+
+    @patch(
+        "assemblyzero.workflows.orchestrator.stages._synthesize_brief_summary",
+        return_value="A concise summary.",
+    )
+    @patch("assemblyzero.workflows.orchestrator.stages.subprocess.run")
+    def test_an_interrupted_rename_leaves_no_staging_file(
+        self, mock_subprocess, _mock_synth, tmp_path, monkeypatch,
+    ):
+        from assemblyzero.workflows.orchestrator import stages
+
+        mock_subprocess.return_value = _gh_issue("Title", "Body.")
+        _refuse_the_system_temp(monkeypatch)
+
+        with (
+            patch.object(stages.os, "replace", side_effect=OSError("rename refused")),
+            patch("assemblyzero.workflows.orchestrator.stages.alert_operator") as mock_alert,
+        ):
+            brief_path, err = stages._fetch_issue_body_to_temp_brief(2957, str(tmp_path))
+
+        lineage = tmp_path / "docs" / "lineage" / "2957"
+        assert brief_path == ""
+        assert "rename refused" in err
+        assert list(lineage.iterdir()) == []
+        mock_alert.assert_called_once()
+
+    @patch(
+        "assemblyzero.workflows.orchestrator.stages._synthesize_brief_summary",
+        return_value="A concise summary.",
+    )
+    @patch("assemblyzero.workflows.orchestrator.stages.subprocess.run")
+    @patch("assemblyzero.workflows.orchestrator.stages.detect_existing_artifacts")
+    def test_an_unwritable_target_fails_the_stage_with_no_temp_address(
+        self, mock_detect, mock_subprocess, _mock_synth, tmp_path,
+        temp_files_stay_under_tmp_path,
+    ):
+        """Already met before #2957's repair (run_triage_stage failed the
+        stage and alerted when the copy raised); pinned so it stays met."""
+        mock_detect.return_value = {k: None for k in ("triage", "lld", "spec", "impl", "pr")}
+        mock_subprocess.return_value = _gh_issue("Title", "Body.")
+        target = tmp_path / "target"
+        target.mkdir()
+        (target / "docs").write_text("a file where a directory belongs", encoding="utf-8")
+        state = create_initial_state(2957, get_default_config(), target_repo=str(target))
+
+        with patch("assemblyzero.workflows.orchestrator.stages.alert_operator") as mock_alert:
+            result = run_triage_stage(state)
+
+        triage = result["stage_results"]["triage"]
+        assert triage["status"] == "failed"
+        assert "docs/lineage/2957/issue-brief.md" in triage["error_message"]
+        artifact = triage.get("artifact_path") or ""
+        assert not artifact or not Path(artifact).is_relative_to(SYSTEM_TEMP), artifact
+        assert not artifact or not Path(artifact).is_relative_to(
+            temp_files_stay_under_tmp_path
+        ), artifact
+        mock_alert.assert_called_once()

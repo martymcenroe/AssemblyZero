@@ -12,9 +12,11 @@ the worktree is carved FROM the target repo (not merely named after it), and
 artifact detection is scoped to the target — i.e. no silent cwd fallback.
 """
 
+import json
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+from assemblyzero.workflows.orchestrator import stages
 from assemblyzero.workflows.orchestrator.artifacts import (
     detect_existing_artifacts,
     get_artifact_path,
@@ -80,17 +82,31 @@ def _external_state(target: Path):
 # --- stage threading -------------------------------------------------------
 
 
-@patch("assemblyzero.workflows.orchestrator.stages._fetch_issue_body_to_temp_brief")
+@patch(
+    "assemblyzero.workflows.orchestrator.stages._synthesize_brief_summary",
+    return_value="synthesized",
+)
+@patch("assemblyzero.workflows.orchestrator.stages.subprocess.run")
+@patch(
+    "assemblyzero.workflows.orchestrator.stages._fetch_issue_body_to_temp_brief",
+    wraps=stages._fetch_issue_body_to_temp_brief,
+)
 @patch("assemblyzero.workflows.orchestrator.stages.detect_existing_artifacts")
-def test_triage_threads_target_repo(mock_detect, mock_fetch, tmp_path):
+def test_triage_threads_target_repo(
+    mock_detect, mock_fetch, mock_subprocess, _mock_synth, tmp_path
+):
     """#1770: triage no longer invokes the issue-authoring sub-workflow.
     target_repo threading now shows up as (a) the repo handed to the gh
     fetch helper and (b) the canonical brief persisted under the TARGET
-    repo — never the orchestrator's own cwd."""
+    repo — never the orchestrator's own cwd. #2957: the helper runs for
+    real (wrapped, so its arguments are still read), since it now writes
+    the canonical brief itself; only gh and the summary model are faked."""
     mock_detect.return_value = {k: None for k in ("triage", "lld", "spec", "impl", "pr")}
-    temp_brief = tmp_path / "orchestrator-issue-5.md"
-    temp_brief.write_text("## Summary\nsynthesized\n", encoding="utf-8")
-    mock_fetch.return_value = (str(temp_brief), "")
+    gh = MagicMock()
+    gh.returncode = 0
+    gh.stdout = json.dumps({"title": "Title", "body": "Body."})
+    gh.stderr = ""
+    mock_subprocess.return_value = gh
 
     target = tmp_path / "external-target"
     target.mkdir()
