@@ -30,7 +30,7 @@ The tool applies the ADR-0217 four-step `git replace --graft` recipe to delete s
 ## Invocation
 
 ```bash
-cd /c/Users/mcwiz/Projects/unleashed
+cd /home/mcwiz/Projects/<repo>
 
 # Default: dry-run across the whole fleet
 poetry run python src/fleet_branch_cleanup.py

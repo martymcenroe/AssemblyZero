@@ -59,8 +59,8 @@ The audit rotates through these projects (one per night):
 |-------|---------|------|
 | 0 | Aletheia | `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\Aletheia` |
 | 1 | AssemblyZero | `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\AssemblyZero` |
-| 2 | Talos | `C:\Users\mcwiz\Projects\Talos` |
-| 3 | maintenance | `C:\Users\mcwiz\Projects\maintenance` |
+| 2 | <repo> | `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\<repo>` |
+| 3 | <repo> | `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\<repo>` |
 
 ### Quota Gate
 
