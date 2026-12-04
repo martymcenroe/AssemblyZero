@@ -119,11 +119,7 @@ def count_stub_tests(test_content: str) -> tuple[int, int, list[str]]:
     total = 0
     stub_names: list[str] = []
 
-    for node in ast.walk(tree):
-        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            continue
-        if not node.name.startswith("test_"):
-            continue
+    for node in _test_function_nodes(tree):
         total += 1
 
         meaningful = []
@@ -213,6 +209,25 @@ def _is_raises_block(node: ast.AST) -> bool:
             if expr.func.attr == "raises":
                 return True
     return False
+
+
+def _test_function_nodes(
+    tree: ast.AST,
+) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:
+    """Every test function in ``tree``, plain or async, in `ast.walk` order.
+
+    #3078: `ast.AsyncFunctionDef` is a sibling of `ast.FunctionDef`, not a
+    subclass, and `validate_scenario_coverage` checked for the first alone, so
+    every scenario mapped to an `async def test_*` read as missing and the run
+    halted calling correct tests the wrong side. Every walk over test functions
+    in this module goes through here, so a further one cannot see one kind and
+    miss the other. A test function is one whose name starts with `test_`.
+    """
+    return [
+        node for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and node.name.startswith("test_")
+    ]
 
 
 def _module_functions(tree: ast.AST) -> dict[str, ast.AST]:
@@ -451,45 +466,44 @@ def validate_test_structure(
     targets = _code_under_test_names(tree) - set(functions)
 
     # Check each test function
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith('test_'):
-            if _carries_an_assertion(node, functions, imported_sources):
-                continue
+    for node in _test_function_nodes(tree):
+        if _carries_an_assertion(node, functions, imported_sources):
+            continue
 
-            # #2754, operator ruling 2026-09-04: no assertion, but it calls
-            # into the code under test -- the assertion is "does not raise",
-            # and boostgauge's shipped `test_V4_equal_timestamp_is_accepted`
-            # says so in a trailing comment. A stub is the other case: no
-            # assertion AND no call into the code under test, which is what
-            # the checks below still refuse.
-            if _exercises_code_under_test(node, targets, functions):
-                continue
+        # #2754, operator ruling 2026-09-04: no assertion, but it calls
+        # into the code under test -- the assertion is "does not raise",
+        # and boostgauge's shipped `test_V4_equal_timestamp_is_accepted`
+        # says so in a trailing comment. A stub is the other case: no
+        # assertion AND no call into the code under test, which is what
+        # the checks below still refuse.
+        if _exercises_code_under_test(node, targets, functions):
+            continue
 
-            # Check if function only has pass
-            func_has_only_pass = (
-                len(node.body) == 1 and
-                isinstance(node.body[0], (ast.Pass, ast.Expr)) and
-                (isinstance(node.body[0], ast.Pass) or
-                 (isinstance(node.body[0], ast.Expr) and
-                  isinstance(node.body[0].value, ast.Constant)))
+        # Check if function only has pass
+        func_has_only_pass = (
+            len(node.body) == 1 and
+            isinstance(node.body[0], (ast.Pass, ast.Expr)) and
+            (isinstance(node.body[0], ast.Pass) or
+             (isinstance(node.body[0], ast.Expr) and
+              isinstance(node.body[0].value, ast.Constant)))
+        )
+
+        if func_has_only_pass:
+            errors.append(
+                f"Function '{node.name}' has no assertions - only pass/docstring"
             )
-
-            if func_has_only_pass:
+        else:
+            # Check if any assert exists (even assert False)
+            any_assert = any(
+                isinstance(child, ast.Assert)
+                for child in ast.walk(node)
+            )
+            if not any_assert:
                 errors.append(
-                    f"Function '{node.name}' has no assertions - only pass/docstring"
+                    f"Function '{node.name}' has no assertion the checker can "
+                    f"see, in its body or one level down; assert in the body "
+                    f"or call a helper that does"
                 )
-            else:
-                # Check if any assert exists (even assert False)
-                any_assert = any(
-                    isinstance(child, ast.Assert)
-                    for child in ast.walk(node)
-                )
-                if not any_assert:
-                    errors.append(
-                        f"Function '{node.name}' has no assertion the checker can "
-                        f"see, in its body or one level down; assert in the body "
-                        f"or call a helper that does"
-                    )
 
     return errors
 
@@ -593,10 +607,7 @@ def validate_scenario_coverage(
     except SyntaxError:
         return []
 
-    test_functions = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef) and node.name.startswith('test_'):
-            test_functions.add(node.name.lower())
+    test_functions = {node.name.lower() for node in _test_function_nodes(tree)}
 
     # Check each scenario
     for scenario in scenarios:
