@@ -2,7 +2,7 @@
 
 Base: origin/main at `eb091942` (PR #5003). Branch
 `3033-d37-n7-archival-guard-and-e2e-verdict`, worktree `../AssemblyZero-3033`.
-Full unit suite: SUITE_PENDING.
+Full unit suite: 17499 passed, 66 skipped, 7 deselected, 6 xfailed in 608.35s (exit 0).
 
 ## 3033: N7 archives only a run that succeeded
 

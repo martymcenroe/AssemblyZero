@@ -11,7 +11,7 @@ is written to make a test pass.
 Logs are kept in the batch's scratch folder (`data/scratch-2026-12-04-d37/`
 in the primary checkout).
 
-Full unit suite: SUITE_PENDING.
+Full unit suite: 17499 passed, 66 skipped, 7 deselected, 6 xfailed in 608.35s (exit 0).
 
 ## Against the untouched code
 
