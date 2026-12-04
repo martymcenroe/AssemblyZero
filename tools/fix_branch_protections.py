@@ -2,9 +2,10 @@
 """Fix branch protections on repos identified by the GitHub Protection Audit.
 
 Sets branch protection on repos with NO protection (A01 FAIL) and disables
-wikis on repos where it is an attack surface.  The protection payload matches
-the existing fleet standard: block force-push, block deletion, enforce_admins,
-require pr-sentinel / issue-reference status check.
+wikis on repos where it is an attack surface.  The protection payload
+(``PROTECTION_PAYLOAD``) matches the fleet standard, standard 0016 section 3:
+block force-push, block deletion, enforce_admins, require pr-sentinel /
+issue-reference status check, and require one approving review.
 
 Both operations are privileged writes that 403 on the fleet's fine-grained
 PAT; they are sent via requests + the in-process classic-PAT pattern
@@ -33,6 +34,7 @@ import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import requests
 
@@ -71,6 +73,27 @@ REPOS_WIKI_CONTENT = [
     "collectibricks",
     "Hermes",
 ]
+
+# The protection body every PUT sends, and the read-back compares against.
+# Standard 0016 section 3 is the fleet's canonical configuration: every repo
+# MUST require one approving review (`required_approving_review_count` 1),
+# the value the governance audit's CANONICAL also holds (#3163).
+PROTECTION_PAYLOAD: dict[str, Any] = {
+    "required_pull_request_reviews": {
+        "dismiss_stale_reviews": False,
+        "require_code_owner_reviews": False,
+        "required_approving_review_count": 1,
+    },
+    "enforce_admins": True,
+    "restrictions": None,
+    "required_status_checks": {
+        # Standard 0016's value, shared with every protection writer (#3222).
+        "strict": REQUIRED_STATUS_CHECKS_STRICT,
+        "contexts": ["pr-sentinel / issue-reference"],
+    },
+    "allow_force_pushes": False,
+    "allow_deletions": False,
+}
 
 
 def _gh_headers(pat: str) -> dict[str, str]:
@@ -119,10 +142,88 @@ def get_default_branch(repo: str) -> str:
     raise RuntimeError(cause)
 
 
-def verify_branch_protection(repo: str) -> FixResult:
-    """Read back protection and verify key fields (read-only, gh CLI)."""
+class _Missing:
+    """Stands for a key the read-back does not carry."""
+
+    def __repr__(self) -> str:
+        return "<missing>"
+
+
+_MISSING = _Missing()
+
+
+def _same(sent: object, read: object) -> bool:
+    """Equal value of the same type, so ``True`` never passes for ``1``."""
+    return type(sent) is type(read) and sent == read
+
+
+def _field_checks(sent: dict[str, Any], read: dict[str, Any]) -> list[tuple[str, str | None]]:
+    """One ``(path, mismatch or None)`` pair per field of ``sent``, by value type."""
+    checks: list[tuple[str, str | None]] = []
+    for key, value in sent.items():
+        got = read.get(key, _MISSING)
+        if isinstance(value, bool):
+            # GitHub reads these back as {"enabled": <bool>}.
+            path = f"{key}.enabled"
+            enabled = got.get("enabled", _MISSING) if isinstance(got, dict) else _MISSING
+            ok = _same(value, enabled)
+            checks.append((path, None if ok else f"{path}: sent {value!r}, read {enabled!r}"))
+        elif value is None:
+            ok = got is _MISSING or got is None
+            checks.append((key, None if ok else f"{key}: sent None, read {got!r}"))
+        elif isinstance(value, dict):
+            if not isinstance(got, dict):
+                checks.append((key, f"{key}: sent {value!r}, read {got!r}"))
+                continue
+            for sub_key, sub_value in value.items():
+                path = f"{key}.{sub_key}"
+                sub_got = got.get(sub_key, _MISSING)
+                if isinstance(sub_value, list):
+                    ok = isinstance(sub_got, list) and all(item in sub_got for item in sub_value)
+                else:
+                    ok = _same(sub_value, sub_got)
+                checks.append(
+                    (path, None if ok else f"{path}: sent {sub_value!r}, read {sub_got!r}")
+                )
+        else:
+            checks.append((key, f"{key}: no read-back rule"))
+    return checks
+
+
+def protection_mismatches(sent: dict[str, Any], read: object) -> list[str]:
+    """Every field of ``sent`` the read-back does not carry, one line each (#3165).
+
+    Walks the payload the PUT sent and compares it with GitHub's read-back by
+    one rule per value type:
+
+    - a bool at the top level against ``read[key]["enabled"]``, GitHub's shape
+      for ``enforce_admins``, ``allow_force_pushes`` and ``allow_deletions``;
+    - ``None`` requires the key absent or null in the read-back
+      (``restrictions``);
+    - a dict compares each of its keys with the same key of ``read[key]``: a
+      list there requires every sent element in the read list, any other value
+      the same type and value;
+    - any other type is a mismatch, ``"<path>: no read-back rule"``, so a
+      field added to the payload is either compared or fails the verification.
+
+    A read-back that is not a dict, or a key missing at any level, is a
+    mismatch, never an exception. Keys the read-back carries that were not
+    sent are ignored.
+    """
+    if not isinstance(read, dict):
+        return [f"(read-back): read {type(read).__name__}, not an object"]
+    return [mismatch for _, mismatch in _field_checks(sent, read) if mismatch is not None]
+
+
+def verify_branch_protection(repo: str, branch: str) -> FixResult:
+    """Read back protection on ``branch`` and compare it with the payload sent.
+
+    Read-only, gh CLI. ``branch`` is the one ``main`` resolved for the write,
+    so the read-back cannot look at a different branch from the one the PUT
+    protected (#3164). Every field of ``PROTECTION_PAYLOAD`` is compared
+    (``protection_mismatches``); any difference is a loud failure (#3165).
+    """
     full_repo = f"{GITHUB_USER}/{repo}"
-    branch = get_default_branch(repo)
     endpoint = f"/repos/{full_repo}/branches/{branch}/protection"
 
     result = subprocess.run(
@@ -150,28 +251,6 @@ def verify_branch_protection(repo: str) -> FixResult:
 
     try:
         data = json.loads(output)
-        force_push = data.get("allow_force_pushes", {}).get("enabled", "?")
-        deletion = data.get("allow_deletions", {}).get("enabled", "?")
-        enforce = data.get("enforce_admins", {}).get("enabled", "?")
-        checks = data.get("required_status_checks", {})
-        contexts = checks.get("contexts", []) if checks else []
-
-        detail = (
-            f"force_push={force_push}, deletion={deletion}, "
-            f"enforce_admins={enforce}, checks={contexts}"
-        )
-        all_good = (
-            force_push is False
-            and deletion is False
-            and enforce is True
-        )
-        return FixResult(
-            repo=full_repo,
-            action="verify_branch_protection",
-            success=all_good,
-            detail=detail,
-            http_status=200,
-        )
     except json.JSONDecodeError as exc:
         detail = f"Invalid JSON response: {output[:200]}"
         print(f"ERROR: verify_branch_protection invalid JSON for {full_repo}: {exc}", file=sys.stderr)
@@ -189,44 +268,66 @@ def verify_branch_protection(repo: str) -> FixResult:
             detail=detail,
         )
 
+    # Compare every field the PUT sent, not a hand-picked subset (#3165).
+    mismatches = protection_mismatches(PROTECTION_PAYLOAD, data)
+    if mismatches:
+        detail = "; ".join(mismatches)
+        print(
+            f"ERROR: verify_branch_protection for {full_repo}@{branch}: "
+            f"the read-back differs from the payload sent: {detail}",
+            file=sys.stderr,
+        )
+        alert.alert_operator(
+            what=f"verify branch protection for {full_repo}@{branch}",
+            where="tools/fix_branch_protections.py verify_branch_protection",
+            cause=detail,
+            consequence="branch protection on GitHub differs from the payload the tool sent",
+            repo=repo,
+        )
+        return FixResult(
+            repo=full_repo,
+            action="verify_branch_protection",
+            success=False,
+            detail=detail,
+            http_status=200,
+        )
+    compared = ", ".join(path for path, _ in _field_checks(PROTECTION_PAYLOAD, data))
+    return FixResult(
+        repo=full_repo,
+        action="verify_branch_protection",
+        success=True,
+        detail=f"matches the sent payload: {compared}",
+        http_status=200,
+    )
+
 
 # ---------------------------------------------------------------------------
 # Privileged writes — classic PAT required; pat passed in explicitly
 # ---------------------------------------------------------------------------
 
 
-def set_branch_protection(repo: str, pat: str) -> FixResult:
-    """PUT branch protection via the classic PAT.  Returns (FixResult)."""
+def set_branch_protection(repo: str, branch: str, pat: str) -> FixResult:
+    """PUT branch protection on ``branch`` via the classic PAT.  Returns (FixResult).
+
+    ``branch`` is resolved once by ``main`` and passed to both this write and
+    ``verify_branch_protection``; neither looks it up itself (#3164).
+    """
     full_repo = f"{GITHUB_USER}/{repo}"
-    branch = get_default_branch(repo)
     url = f"{GH_API}/repos/{full_repo}/branches/{branch}/protection"
 
-    payload = {
-        "required_pull_request_reviews": {
-            "dismiss_stale_reviews": False,
-            "require_code_owner_reviews": False,
-            "required_approving_review_count": 0,
-        },
-        "enforce_admins": True,
-        "restrictions": None,
-        "required_status_checks": {
-            # Standard 0016's value, shared with every protection writer (#3222).
-            "strict": REQUIRED_STATUS_CHECKS_STRICT,
-            "contexts": ["pr-sentinel / issue-reference"],
-        },
-        "allow_force_pushes": False,
-        "allow_deletions": False,
-    }
-
-    resp = requests.put(url, headers=_gh_headers(pat), json=payload, timeout=HTTP_TIMEOUT_S)
+    resp = requests.put(
+        url, headers=_gh_headers(pat), json=PROTECTION_PAYLOAD, timeout=HTTP_TIMEOUT_S,
+    )
     if resp.status_code == 200:
+        reviews = PROTECTION_PAYLOAD["required_pull_request_reviews"]
         return FixResult(
             repo=full_repo,
             action="set_branch_protection",
             success=True,
             detail=(
                 f"Protection on '{branch}': force-push blocked, deletion blocked, "
-                "enforce_admins=true, required check=pr-sentinel / issue-reference"
+                "enforce_admins=true, required check=pr-sentinel / issue-reference, "
+                f"required approving reviews={reviews['required_approving_review_count']}"
             ),
             http_status=200,
         )
@@ -356,16 +457,15 @@ def main(argv: list[str] | None = None) -> int:
                 full_repo = f"{GITHUB_USER}/{repo}"
                 print(f"\n  [{repo}]")
                 print(f"    would PUT /repos/{full_repo}/branches/{branch}/protection")
-                print(
-                    "    payload: enforce_admins=true, allow_force_pushes=false, "
-                    "allow_deletions=false, required_status_checks=[pr-sentinel / issue-reference], "
-                    "required_approving_review_count=0, restrictions=null"
-                )
+                # The constant the PUT sends, so the preview cannot drift (#3163).
+                print(f"    payload: {json.dumps(PROTECTION_PAYLOAD, sort_keys=True)}")
         else:
             with classic_pat_session() as pat:
                 for repo in REPOS_NO_PROTECTION:
-                    print(f"\n  [{repo}]")
-                    result = set_branch_protection(repo, pat)
+                    # Resolved once, for both the write and the read-back (#3164).
+                    branch = get_default_branch(repo)
+                    print(f"\n  [{repo}] default branch: {branch}")
+                    result = set_branch_protection(repo, branch, pat)
                     results.append(result)
                     status = "OK" if result.success else f"FAIL: {result.detail[:80]}"
                     print(f"    set_branch_protection: {status}")
@@ -384,7 +484,7 @@ def main(argv: list[str] | None = None) -> int:
                         )
 
                     if result.success:
-                        verify = verify_branch_protection(repo)
+                        verify = verify_branch_protection(repo, branch)
                         results.append(verify)
                         vstatus = "OK" if verify.success else f"FAIL: {verify.detail[:80]}"
                         print(f"    verify: {vstatus}")

@@ -161,7 +161,7 @@ def test_fix_branch_protections_put_sends_standard_strict(github, gh_on_path, mo
     fix = _tool("fix_branch_protections")
     monkeypatch.setattr(fix, "GH_API", github.url)
 
-    result = fix.set_branch_protection("repo-3222", "not-a-token")
+    result = fix.set_branch_protection("repo-3222", "main", "not-a-token")
 
     assert result.success is True, result.detail
     assert _only_put_strict(github, "repo-3222") is _standard_strict_value()
