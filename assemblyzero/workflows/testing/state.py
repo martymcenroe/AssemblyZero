@@ -376,7 +376,7 @@ class TestingWorkflowState(TypedDict, total=False):
 
     # Issue #335: Scaffold validation
     generated_tests: str  # Generated test file content
-    parsed_scenarios: dict  # ParsedLLDTests from Section 10.0
+    parsed_scenarios: dict  # a "scenarios" list parsed from Section 10.0; read by the mechanical validator
     validation_result: dict  # TestValidationResult from mechanical validation
     scaffold_attempts: int  # Number of scaffold regeneration attempts
     scaffold_validation_errors: list[str]  # Issue #500: errors from last validation

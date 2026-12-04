@@ -171,3 +171,30 @@ def test_h_resolve_red_phase_imports_imports_from_latest_not_a_copied_helper():
     helper_text = "\n".join(helper_lines)
     assert "def make_values():" in helper_text
     assert "def latest_reading" not in helper_text
+
+
+# -----------------------------------------------------------------------------
+# #3083: the dead #335 generators are gone
+# -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "definition",
+    [
+        "def parse_lld_test_section",
+        "def infer_module_path",
+        "def generate_test_code",
+        "def _generate_assertion_from_expected",
+        "def _underived_assertion",
+        "class ParsedLLDTests",
+        "class ParsedTestScenario",
+    ],
+)
+def test_i_dead_generator_is_not_defined(definition):
+    """(i) Fails fast if a dead generator, or a copy of one, is added back."""
+    assert definition not in SCAFFOLD_SOURCE.read_text(encoding="utf-8")
+
+
+def test_ii_the_scaffolder_holds_no_assert_true():
+    """(ii) Nothing in the scaffolder emits, or names, a test that can never fail."""
+    assert "assert True" not in SCAFFOLD_SOURCE.read_text(encoding="utf-8")

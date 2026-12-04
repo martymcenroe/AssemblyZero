@@ -89,8 +89,12 @@ it (order decision 3). `_path_to_module`, between them, is live and stays.
   `parse_lld_test_section` and `test_scaffold_parse_lld_test_section`.
 - `tests/unit/test_scaffold_tests_loud_failure.py`: the two
   `parse_lld_test_section` cases, the three `generate_test_code` cases and
-  their helper `_code_for`; the docstring clause about a scenario emitted as
-  `assert True`, which no longer has a site.
+  their helpers `_code_for` and `_run_generated` (no surviving test used
+  either; `SCENARIO` and `_state` are used and stay). The module docstring
+  lost two clauses whose sites are gone: a scenario emitted as `assert True`
+  (as the order said) and an LLD with no Section 10 parsed as no scenarios
+  (the site was `parse_lld_test_section`; a departure from the order, which
+  named only the first, made for the same reason).
 
 No version bump (0.1.0, as earlier batches). No gate-registry row or baseline
 names a deleted function, and no return or `except` was added or removed in a

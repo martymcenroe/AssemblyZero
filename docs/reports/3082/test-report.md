@@ -56,12 +56,38 @@ files) and the three audit tests.
 ## After 3082
 
 `after-3082.txt`: 8 failed, 503 passed: the 8 failures are the 3083 tests,
-before the deletion; every 3082 test and every existing test passes.
+before the deletion; every 3082 test and every existing test passes. The
+3082 commit carries the new file without its 3083 section, so it is green
+on its own (`commit1-new-tests.txt`: 30 passed); the 3083 commit adds that
+section back with the deletion.
 
 ## After 3083
 
-AFTER_3083
+`after-3083.txt`: 497 passed, for the same files with the 14 deleted tests
+gone (511 less 14): 8 in `test_scaffold_tests.py` (3 parse, 2 module-path,
+3 generator), 1 in `test_lld_parsing_chain.py`, 5 in
+`test_scaffold_tests_loud_failure.py`. Every 3083 test in the new file passes.
+
+A fixed-string search of `assemblyzero`, `tools` and `tests` for the five
+function names and the two TypedDicts finds only the new test file.
 
 ## Audit tests and ruff
 
-AUDIT_RUFF
+`audit-tests.txt`: 108 passed (`test_fail_open_audit.py`,
+`test_gate_registry.py`, `test_audit_gate_hygiene_4248.py`, after the last
+code edit). No gate-registry row or baseline changed.
+
+`ruff check`, findings per file, branch against origin/main:
+
+| File | Branch | origin/main |
+|---|---|---|
+| `assemblyzero/workflows/testing/nodes/scaffold_tests.py` | 5 | 8 |
+| `assemblyzero/workflows/testing/state.py` | 0 | 0 |
+| `tests/unit/test_scaffold_tests.py` | 2 | 2 |
+| `tests/unit/test_lld_parsing_chain.py` | 0 | 0 |
+| `tests/unit/test_scaffold_tests_loud_failure.py` | 0 | 0 |
+| `tests/unit/test_scaffold_impl_module_test_paths_3082_3083.py` | 0 | new |
+
+No finding is added. The three that left `scaffold_tests.py` (two FURB188 and
+one F841) were in the deleted `infer_module_path` and `generate_test_code`.
+The rest were there before and are untouched.
