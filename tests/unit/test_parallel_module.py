@@ -327,23 +327,20 @@ class TestParallelCoordinatorExecution:
         assert stats.failed == 1
         assert "Failed to acquire credential" in results[0].error
 
-    def test_rate_limit_simulation(self):
-        """Test rate limit simulation via environment variable."""
+    def test_rate_limit_from_worker_error(self):
+        """A 429 raised by the worker releases the credential rate-limited (#2960)."""
+        from assemblyzero.core.errors import RateLimitError
+
         mock_cred_coord = MagicMock()
         mock_cred_coord.acquire.return_value = "test-credential"
 
-        with patch("signal.signal"):
-            coordinator = ParallelCoordinator(credential_coordinator=mock_cred_coord)
+        coordinator = ParallelCoordinator(credential_coordinator=mock_cred_coord)
 
         items = ["item-1"]
-        worker_func = MagicMock()
+        worker_func = MagicMock(side_effect=RateLimitError("429 Too Many Requests"))
         item_id_func = lambda x: x
 
-        # Simulate rate limit
-        with patch.dict("os.environ", {"ASSEMBLYZERO_SIMULATE_429": "true"}):
-            _stats, _results = coordinator.execute_parallel(
-                items, worker_func, item_id_func
-            )
+        _stats, _results = coordinator.execute_parallel(items, worker_func, item_id_func)
 
         # Release should be called with rate_limited=True
         mock_cred_coord.release.assert_called_once()

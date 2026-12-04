@@ -3,19 +3,42 @@
 from __future__ import annotations
 
 import logging
-import os
 import signal
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
 from assemblyzero.core.alert import alert_operator
+from assemblyzero.core.errors import APIError, classify_agy_error
 
 logger = logging.getLogger(__name__)
+
+# Cooldown for a credential whose rate-limit error names no retry_after (#2960).
+DEFAULT_RATE_LIMIT_BACKOFF_SECONDS = 60.0
+
+_SHUTDOWN_SIGNALS = (signal.SIGINT, signal.SIGTERM)
+
+
+def rate_limit_backoff(exc: BaseException) -> float | None:
+    """Seconds to cool a credential down for after ``exc``, or None (#2960).
+
+    The worker's own error decides. An ``APIError`` is read as raised; any
+    other exception is read through ``classify_agy_error``, the way a Gemini
+    failure's text is classified everywhere else. A 429 cools the credential
+    for the error's ``retry_after`` when it gives one, else for
+    ``DEFAULT_RATE_LIMIT_BACKOFF_SECONDS``. Nothing here reads the environment.
+    """
+    classified = exc if isinstance(exc, APIError) else classify_agy_error(exc)
+    if classified.status_code != 429:
+        return None
+    if classified.retry_after is not None and classified.retry_after > 0:
+        return float(classified.retry_after)
+    return DEFAULT_RATE_LIMIT_BACKOFF_SECONDS
 
 
 @dataclass
@@ -87,10 +110,45 @@ class ParallelCoordinator:
         self._shutdown_event = threading.Event()
         self._checkpoints: list[str] = []
         self._lock = threading.Lock()
+        # No signal handler is installed here: signal state belongs to the
+        # process's owner, who opts in with signal_handlers() (#2961).
 
-        # Register signal handlers
-        signal.signal(signal.SIGINT, self._handle_shutdown_signal)
-        signal.signal(signal.SIGTERM, self._handle_shutdown_signal)
+    @contextmanager
+    def signal_handlers(self) -> Iterator[bool]:
+        """Route SIGINT and SIGTERM to graceful shutdown inside a with-block (#2961).
+
+        On enter, on the main thread, the previous handlers are saved with
+        ``signal.getsignal`` and this coordinator's handler is installed; on
+        exit, however the block ends, the saved handlers are put back. Off the
+        main thread, or when a previous handler was not installed from Python
+        and so cannot be put back, nothing is installed and the block runs
+        without it: the reason goes to stderr and the log, and nothing raises.
+
+        Yields:
+            True when the handlers were installed, False when they were not.
+        """
+        if threading.current_thread() is not threading.main_thread():
+            reason = "signal handlers are only installed from the main thread"
+        else:
+            previous = {sig: signal.getsignal(sig) for sig in _SHUTDOWN_SIGNALS}
+            unrestorable = [sig for sig, handler in previous.items() if handler is None]
+            if not unrestorable:
+                for sig in _SHUTDOWN_SIGNALS:
+                    signal.signal(sig, self._handle_shutdown_signal)
+                try:
+                    yield True
+                finally:
+                    for sig, handler in previous.items():
+                        signal.signal(sig, handler)
+                return
+            reason = (
+                f"signals {unrestorable} have a handler not installed from Python, "
+                "which could not be restored"
+            )
+        msg = f"[COORDINATOR] Graceful-shutdown handlers not installed: {reason}"
+        logger.warning(msg)
+        print(f"WARNING: {msg}", file=sys.stderr)
+        yield False
 
     def _handle_shutdown_signal(self, signum, frame):
         """Handle shutdown signals gracefully."""
@@ -231,6 +289,7 @@ class ParallelCoordinator:
             return None
         start_time = time.time()
         credential = None
+        backoff: float | None = None
 
         try:
             # Acquire credential if coordinator available
@@ -251,6 +310,7 @@ class ParallelCoordinator:
 
         except Exception as e:
             duration = time.time() - start_time
+            backoff = rate_limit_backoff(e)
             logger.exception("Parallel worker failed for item %s", item_id)
             print(
                 f"ERROR: Parallel worker failed for item {item_id}: {type(e).__name__}: {e}",
@@ -270,12 +330,10 @@ class ParallelCoordinator:
             )
 
         finally:
-            # Release credential
+            # Release credential; the worker's own error decided the cooldown.
             if credential and self.credential_coordinator:
-                # Check for simulated rate limit
-                rate_limited = os.environ.get("ASSEMBLYZERO_SIMULATE_429") == "true"
                 self.credential_coordinator.release(
                     credential,
-                    rate_limited=rate_limited,
-                    backoff_seconds=60.0 if rate_limited else 0,
+                    rate_limited=backoff is not None,
+                    backoff_seconds=backoff if backoff is not None else 0,
                 )

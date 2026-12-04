@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import sys
 import threading
 import time
 
 logger = logging.getLogger(__name__)
+
+# Hex digits of sha256 that name a credential the pool does not hold (#2959).
+_DIGEST_LABEL_LENGTH = 12
 
 
 class CredentialCoordinator:
@@ -25,6 +29,18 @@ class CredentialCoordinator:
         self._cooldowns: dict[str, float] = {}  # credential -> expiry timestamp
         self._lock = threading.Lock()
         self._condition = threading.Condition(self._lock)
+
+    def _credential_label(self, credential: str) -> str:
+        """Name a credential in a log without any byte of it (#2959).
+
+        A pooled credential is named by its index in the pool; any other
+        string by a short sha256 prefix, which cannot be reversed toward it.
+        A truncation of the credential is never used: it is the secret's head.
+        """
+        if credential in self.credentials:
+            return f"pool entry #{self.credentials.index(credential)}"
+        digest = hashlib.sha256(str(credential).encode("utf-8")).hexdigest()
+        return f"unpooled credential sha256:{digest[:_DIGEST_LABEL_LENGTH]}"
 
     def _check_expired_cooldowns(self) -> None:
         """Move expired cooldowns back to available pool.
@@ -123,8 +139,8 @@ class CredentialCoordinator:
         """
         with self._condition:
             if credential not in self._in_use:
-                preview = f"{credential[:8]}..." if len(credential) > 8 else credential
-                msg = f"Cannot release credential {preview!r}: not currently in use"
+                label = self._credential_label(credential)
+                msg = f"Cannot release {label}: not currently in use"
                 logger.error(msg)
                 print(f"ERROR: {msg}", file=sys.stderr)
                 raise ValueError(msg)
@@ -132,7 +148,10 @@ class CredentialCoordinator:
             self._in_use.remove(credential)
 
             if rate_limited and backoff_seconds > 0:
-                print(f"[CREDENTIAL] Key {credential[:8]}... is rate-limited, backoff: {backoff_seconds}s")
+                print(
+                    f"[CREDENTIAL] {self._credential_label(credential)} is rate-limited, "
+                    f"backoff: {backoff_seconds}s"
+                )
                 # Put credential in cooldown until backoff expires
                 self._cooldowns[credential] = time.time() + backoff_seconds
             else:
