@@ -95,4 +95,4 @@ The five existing `TestBuildBatchFilePrompt` tests (f, 3046) pass unchanged.
 
 ## Full unit suite
 
-SUITE_PENDING
+17412 passed, 66 skipped, 7 deselected, 6 xfailed, 0 failed (full unit suite, 599.38s)

@@ -99,4 +99,4 @@ the touched files adds no finding and removes one (F841, the unused
 
 ## Full unit suite
 
-SUITE_PENDING
+17412 passed, 66 skipped, 7 deselected, 6 xfailed, 0 failed (full unit suite, 599.38s)
