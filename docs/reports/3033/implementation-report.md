@@ -59,3 +59,46 @@ key is ignored and those runs are clean.
 
 No new `except`, return, or `error_message` halt: the gate registry and the
 three baselines under `tests/fixtures/` are unchanged.
+
+## 3034: N6 carries the E2E verdict; N7 and the lessons file render it
+
+`assemblyzero/workflows/testing/nodes/e2e_validation.py` sets
+`e2e_verdict` from pytest's return code: `"passed"` for exit 0 and for the mock
+run, `"failed"` for exit 1 on each of its three branches (loop back to N4, the
+iteration cap, the circuit breaker), `"skipped"` for `skip_e2e`. The `"not_run"`
+value from #3030 is unchanged (exit 5 and the halt on named files that collect
+nothing).
+
+`assemblyzero/workflows/testing/state.py`: `e2e_verdict` is now
+`Literal["passed", "failed", "not_run", "skipped", ""]`.
+
+`assemblyzero/workflows/testing/audit.py`: `TestReportMetadata.e2e_passed:
+bool` is replaced by `e2e_verdict: str`. The one render helper is
+`_e2e_status_label(verdict)`, over the map `_E2E_STATUS_LABELS` ("Passed",
+"Failed", "Not Run", "Skipped"); a verdict no node wrote is "Unknown", never
+guessed from pytest's output. The test report's row
+`E2E Passed | Yes/No/Skipped` is now `E2E Status | <label>`.
+
+`assemblyzero/workflows/testing/nodes/finalize.py`: N7 reads the verdict from
+state (`"skipped"` when `skip_e2e` is set, because N5 routes that run past N6)
+and no longer searches the output for the words "passed" and "failed";
+`_generate_summary` uses `_e2e_status_label`.
+
+`assemblyzero/workflows/testing/templates/lessons.py`: the `E2E Validation` row
+uses the same helper, so N7's two documents and the lessons file cannot
+disagree.
+
+Existing tests edited: `tests/unit/test_issue_141.py` and
+`tests/unit/test_testing_workflow.py` build their metadata with
+`"e2e_verdict"` in place of `"e2e_passed"` (three lines, no assertion
+changed). The docstring line of `test_090` in `test_issue_141.py` also changed
+(under 3033, for the state key).
+
+Departures from the order, by the first builder: the new N7 tests run
+`generate_test_report` unpatched; the render helper is `_e2e_status_label`
+with `_E2E_STATUS_LABELS`; test (h) fails on the old code through the report
+half only; the skipped and unset cases of test (k) fail on the old code; eight
+more test files joined the targeted set.
+
+Gates: the three audit tests pass (108); no new `except`, return or
+`error_message` halt, so the gate registry and baselines are unchanged.
