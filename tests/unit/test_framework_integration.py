@@ -512,6 +512,7 @@ class TestN5GreenPhaseNonPytest:
                 "audit_dir": "",
                 "file_counter": 0,
                 "previous_passed": 2,  # Same as current
+                "count_plateau_strikes": 1,
                 "previous_coverage": 66.0,
                 "framework_config": {"framework": TestFramework.JEST, "coverage_type": CoverageType.LINE},
             }

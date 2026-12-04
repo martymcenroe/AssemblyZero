@@ -2959,6 +2959,36 @@ def _coverage_stagnant_message(
     )
 
 
+def count_plateau_verdict(
+    state: dict, passed_count: int, previous_passed: int,
+) -> tuple[int, bool]:
+    """(strikes after this iteration, advise now?) -- the test-count guard.
+
+    #2062: one strike for ZERO passing (the #457 import-death loop the guard
+    was built for), two for a nonzero plateau. A repeated count is a strike,
+    a changed one clears the count. #3086: both branches of verify_green_phase
+    call this; the non-pytest branch kept a strikeless copy that fired on the
+    first repeat.
+    """
+    strikes = state.get("count_plateau_strikes", 0)
+    repeated = previous_passed >= 0 and passed_count == previous_passed
+    if repeated:
+        strikes += 1
+    else:
+        strikes = 0
+    strikes_needed = 1 if passed_count == 0 else 2
+    return strikes, repeated and strikes >= strikes_needed
+
+
+def _count_stagnant_message(passed_count: int, failed_count: int, strikes: int) -> str:
+    # 'stagnant' is what the halt classifier matches (#1939); keep the word.
+    return (
+        f"Test count stagnant: "
+        f"{passed_count}/{passed_count + failed_count} passed "
+        f"(unchanged across {strikes + 1} iterations)."
+    )
+
+
 def _align_plan_files_with_the_spec(
     state: TestingWorkflowState, repo_root: Path, test_files: list[str],
 ) -> list[str]:
@@ -3345,24 +3375,19 @@ def _verify_green_pytest_single(state: TestingWorkflowState) -> dict[str, Any]:
         # revision was starving on a 2000-char feedback window (#2058). With
         # full-cause feedback now flowing, one identical count is one revision
         # that did not move the needle, not proof no revision can.
+        # #3086: the rule is count_plateau_verdict, which the non-pytest
+        # branch calls too.
         previous_passed = state.get("previous_passed", -1)
-        plateau_strikes = state.get("count_plateau_strikes", 0)
-        if previous_passed >= 0 and passed_count == previous_passed:
-            plateau_strikes += 1
-        else:
-            plateau_strikes = 0
-        strikes_needed = 1 if passed_count == 0 else 2
-        if previous_passed >= 0 and passed_count == previous_passed and (
-            plateau_strikes >= strikes_needed
-        ):
+        plateau_strikes, count_stagnant = count_plateau_verdict(
+            state, passed_count, previous_passed,
+        )
+        if count_stagnant:
             # #2723: advisory. It says what it sees and does not route. The
             # iteration cap checked above and the circuit breaker below are
             # what end this loop, and both are budgets.
             stagnant_msg = advised(
                 "impl.stagnation.test_count",
-                f"Test count stagnant: "
-                f"{passed_count}/{passed_count + failed_count} passed "
-                f"(unchanged across {plateau_strikes + 1} iterations).",
+                _count_stagnant_message(passed_count, failed_count, plateau_strikes),
             )
             print(f"    [STAGNANT] {stagnant_msg}")
 
@@ -4892,13 +4917,16 @@ def _verify_green_non_pytest(
                 "error_message": error_msg,
             }
 
-        # Stagnation: passed count unchanged
-        if previous_passed >= 0 and passed == previous_passed:
+        # Stagnation: passed count unchanged. #3086: the pytest branch's guard,
+        # strikes and all (#2062); it fired on the first repeat here.
+        count_strikes, count_stagnant = count_plateau_verdict(
+            state, passed, previous_passed,
+        )
+        if count_stagnant:
             # #2723: advisory, the non-pytest sibling of the guard above.
             print("    [STAGNANT] " + advised(
                 "impl.stagnation.test_count",
-                f"Test count stagnant: {passed}/{passed + failed} passed "
-                f"(unchanged from previous iteration).",
+                _count_stagnant_message(passed, failed, count_strikes),
             ))
 
         # Circuit breaker
@@ -4916,6 +4944,7 @@ def _verify_green_non_pytest(
                 "iteration_count": iteration_count + 1,
                 "next_node": "end",
                 "error_message": trip_reason,
+                "count_plateau_strikes": count_strikes,
             }
 
         tests_line = (
@@ -4937,6 +4966,8 @@ def _verify_green_non_pytest(
             "iteration_count": iteration_count + 1,
             "next_node": "N4_implement_code",
             "error_message": "",
+            # #3086: the strikes ride the state, or every repeat is the first.
+            "count_plateau_strikes": count_strikes,
         }
 
     # All tests pass — check coverage. #4436: of the lines the run changed, or
@@ -4969,14 +5000,27 @@ def _verify_green_non_pytest(
                 "error_message": error_msg,
             }
 
-        # Stagnation on coverage
-        if previous_coverage >= 0 and coverage_achieved <= previous_coverage + 1.0:
-            # #2723: advisory, the non-pytest sibling of the coverage guard.
-            print("    [STAGNANT] " + advised(
-                "impl.stagnation.coverage",
-                f"Coverage stagnant: {previous_coverage:.1f}% -> "
-                f"{coverage_achieved:.1f}% (< 1% improvement).",
-            ))
+        # Stagnation on coverage. #3086: the one shared decision, counted as
+        # strikes (#2029, #2030, #2711); this branch kept the old `<=` copy.
+        # Every test passed to get here and these returns carry no failure
+        # list, so test progress is the pass count alone. Zero passing makes
+        # coverage vacuous, as on the pytest branch.
+        coverage_strikes = int(state.get("coverage_plateau_strikes", 0) or 0)
+        if passed > 0:
+            coverage_strikes, coverage_halt = coverage_plateau_verdict(
+                state, coverage_achieved, previous_coverage, passed,
+                previous_passed, [], [],
+            )
+            if coverage_halt:
+                # #2723: advisory, the non-pytest sibling of the coverage guard.
+                print("    [STAGNANT] " + advised(
+                    "impl.stagnation.coverage",
+                    _coverage_stagnant_message(
+                        previous_coverage, coverage_achieved, coverage_strikes
+                    ),
+                ))
+        # All tests pass here; a count plateau is a failing-branch concept.
+        strike_keys = {"count_plateau_strikes": 0, "coverage_plateau_strikes": coverage_strikes}
 
         # Circuit breaker
         should_trip, trip_reason = check_circuit_breaker(state)
@@ -4984,6 +5028,7 @@ def _verify_green_non_pytest(
             print(f"    {trip_reason}")
             return {
                 **line_keys,
+                **strike_keys,
                 "green_phase_output": output,
                 "coverage_achieved": coverage_achieved,
                 "previous_coverage": coverage_achieved,
@@ -5007,6 +5052,7 @@ def _verify_green_non_pytest(
         )
         return {
             **line_keys,
+            **strike_keys,
             "green_phase_output": output,
             "coverage_achieved": coverage_achieved,
             "previous_coverage": coverage_achieved,
@@ -5023,6 +5069,8 @@ def _verify_green_non_pytest(
     print(f"    [N5] Green phase PASSED: {passed} tests, "
           f"{coverage_achieved:.1f}% coverage ({framework.value})")
     judged_keys = {"coverage_judged": coverage_judged, "uncovered_changed_lines": {}}
+    # #3086: a passing run ends both plateaus.
+    cleared_strikes = {"count_plateau_strikes": 0, "coverage_plateau_strikes": 0}
 
     # #3087: #842's full-suite regression gate, which this path never ran.
     skipped_projects: list[str] = list(state.get("full_suite_skipped_projects") or [])
@@ -5034,6 +5082,7 @@ def _verify_green_non_pytest(
         if gate is not None:
             out_gate: dict[str, Any] = {
                 **judged_keys,
+                **cleared_strikes,
                 "green_phase_output": output,
                 "coverage_achieved": coverage_achieved,
                 "previous_coverage": coverage_achieved,
@@ -5068,6 +5117,7 @@ def _verify_green_non_pytest(
     if state.get("skip_e2e"):
         return {
             **judged_keys,
+            **cleared_strikes,
             **skipped_update,
             "green_phase_output": output,
             "coverage_achieved": coverage_achieved,
@@ -5083,6 +5133,7 @@ def _verify_green_non_pytest(
 
     return {
         **judged_keys,
+        **cleared_strikes,
         **skipped_update,
         "green_phase_output": output,
         "coverage_achieved": coverage_achieved,

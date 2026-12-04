@@ -20,10 +20,25 @@ Default, named: the guard is `is_dir()`, not the issue's `exists()`. Since ADR 0
 
 Not measured (the issue says so): whether a lessons file was ever overwritten in a real run.
 
-## #3086
+## #3086: the non-pytest green phase runs the shared stagnation guards
 
-In progress.
+`assemblyzero/workflows/testing/nodes/verify_phases.py`:
+
+- New helper `count_plateau_verdict(state, passed_count, previous_passed) -> (strikes, advise)` beside `coverage_plateau_verdict`: the pytest branch's #2062 rule moved out whole (a repeat is a strike, a change clears the count, `strikes_needed = 1 if passed_count == 0 else 2`). New `_count_stagnant_message(passed, failed, strikes)` beside `_coverage_stagnant_message`, the pytest branch's text unchanged.
+- Pytest branch: its inline count rule is replaced by the helper call; its advisory text comes from the message helper. Its printed text and returned strikes are the same as before; `test_verify_green_stagnation_both_branches.py`, `test_verify_green_stagnation.py` and `test_green_loop_contract.py` pass unchanged.
+- `_verify_green_non_pytest`, tests-failing branch: the strikeless `passed == previous_passed` copy is replaced by `count_plateau_verdict`, advised through the shared message. Returns changed: the failing circuit-breaker return and the tests-failing routing return now carry `count_plateau_strikes`.
+- All-passing coverage-gap branch (inside the kept `if coverage_judged and coverage_achieved < coverage_target`): the `coverage_achieved <= previous_coverage + 1.0` copy is replaced by `coverage_plateau_verdict(state, coverage_achieved, previous_coverage, passed, previous_passed, [], [])`, gated by `passed > 0` as the pytest branch is, and advised through `_coverage_stagnant_message`. Returns changed: the coverage circuit-breaker return and the `N4c_augment_tests` return carry `coverage_plateau_strikes` and `count_plateau_strikes: 0`, as the pytest coverage-gap return does.
+- Success: the full-suite-gate return, the `N7_finalize` return and the `N6_e2e_validation` return carry both strikes as 0.
+- Returns left alone: the two iteration-cap returns and every return before the stagnation block (the zero-collected route, the crash and exit halts).
+
+Both sites stay advisory (#2723): `advised(...)` prints that route nowhere. `coverage_has_stagnated`, `coverage_plateau_verdict`, `_coverage_stagnant_message` and the plateau constants are unchanged. The fewer-failures leg of `coverage_has_stagnated` cannot apply at the all-passing coverage site, so the two failure lists are empty there. The `passed > 0` gate cannot be false at that site (a run with nothing passing and nothing failing returns earlier as zero collected, #3085), so no test drives it false. `state.py` was not edited: the audit tests did not ask for a `coverage_plateau_strikes` declaration.
+
+Not observed (the issue says so): a live framework run giving a false advisory.
 
 ## Departures from the order
 
-In progress.
+1. Expected text in #3086 cases (c) and (d): the order says the second comparison names "across 2 iterations". Both shared messages print `strikes + 1`, so the second comparison (strikes 2) reads "across 3 iterations", as `test_green_loop_contract.py` line 352 already pins for the pytest branch. The new tests assert "across 3 iterations"; the zero-passing first repeat (strikes 1) reads "across 2 iterations".
+2. The helper is named `count_plateau_verdict`, not the order's example `test_count_plateau_verdict`: a module-level name starting `test_` imported into a test file is collected by pytest as a test.
+3. A second small helper, `_count_stagnant_message`, was added beside `_coverage_stagnant_message`, so the count advisory's text has one home as well as its rule; without it the non-pytest branch would keep a second copy of the sentence.
+4. #3066 case (e): the `timedOut` test gives the test two attempts (passed, then timedOut), so it failed before the change ((errors, passed, total) was (1, 1, 2)) rather than passing before and after; the unknown-status case passes before and after as the order says.
+5. The coverage circuit-breaker and success returns are pinned by three tests the order did not list (`TestTheStrikesRideEveryLaterReturn`), and a count-reset case was added.
