@@ -18,8 +18,8 @@ TOOLS_DIR = Path(__file__).resolve().parents[2] / "tools"
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
-import _gate  # noqa: E402
-import batch_cleanup_security_hooks as security_cleanup  # noqa: E402
+import _gate
+import batch_cleanup_security_hooks as security_cleanup
 
 HOOKS = security_cleanup.HOOK_FILES_TO_REMOVE  # ["secret-guard.sh", "bash-gate.sh"]
 

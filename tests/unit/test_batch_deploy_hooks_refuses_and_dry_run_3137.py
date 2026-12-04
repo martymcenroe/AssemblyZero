@@ -12,7 +12,7 @@ TOOLS_DIR = Path(__file__).resolve().parents[2] / "tools"
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
-import batch_deploy_hooks as deploy_hooks  # noqa: E402
+import batch_deploy_hooks as deploy_hooks
 
 TOOL = TOOLS_DIR / "batch_deploy_hooks.py"
 
@@ -50,6 +50,7 @@ def test_script_entry_refuses_and_runs_no_git_or_gh(tmp_path) -> None:
         capture_output=True,
         text=True,
         timeout=60,
+        check=False,
     )
 
     assert result.returncode == 1, (result.stdout, result.stderr)

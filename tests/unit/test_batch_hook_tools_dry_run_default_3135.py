@@ -19,10 +19,10 @@ TOOLS_DIR = Path(__file__).resolve().parents[2] / "tools"
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
-import _gate  # noqa: E402
-import batch_cleanup_quality_hooks as quality_cleanup  # noqa: E402
-import batch_cleanup_security_hooks as security_cleanup  # noqa: E402
-import batch_deploy_hooks as deploy_hooks  # noqa: E402
+import _gate
+import batch_cleanup_quality_hooks as quality_cleanup
+import batch_cleanup_security_hooks as security_cleanup
+import batch_deploy_hooks as deploy_hooks
 
 TOOLS = {
     "quality": (quality_cleanup, "cleanup_repo", "clean-quality-hooks"),

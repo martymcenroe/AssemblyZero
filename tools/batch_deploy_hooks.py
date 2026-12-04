@@ -81,9 +81,7 @@ def stage_changed_paths(repo_path: Path, relpaths: list[str]) -> list[str]:
     """
     present = []
     for rel in relpaths:
-        if (repo_path / rel).exists():
-            present.append(rel)
-        elif run(["git", "ls-files", "--", rel], cwd=str(repo_path)).stdout.strip():
+        if (repo_path / rel).exists() or run(["git", "ls-files", "--", rel], cwd=str(repo_path)).stdout.strip():
             present.append(rel)
     if present:
         run(["git", "add", "-A", "--", *present], cwd=str(repo_path))
