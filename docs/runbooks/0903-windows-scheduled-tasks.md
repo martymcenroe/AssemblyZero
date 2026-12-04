@@ -35,7 +35,7 @@ When registering ANY new task — agent or operator:
 | Claude-Heartbeat | Hourly | Monitors usage quotas and Claude availability |
 | Claude-Capture | Hourly :58 | Quota scrape just before hour boundary |
 | Claude-AgyRulesNightly | Daily 5:45 AM | Keeps every repository's `.agents/rules/repo-claude-md.md` in step with its `CLAUDE.md`; opens and merges a PR per repository that drifted. Code lives in a private repository. (#4226) |
-| Claude-UniversalClaudeMdBackup | Daily 5:55 AM | Nightly versioned snapshot of `C:\Users\mcwiz\Projects\CLAUDE.md` into a private repository's canonical copy. Opens a PR on drift and merges it once checks pass. (#1262, #4226) |
+| Claude-UniversalClaudeMdBackup | Daily 5:55 AM | Nightly versioned snapshot of `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\CLAUDE.md` into a private repository's canonical copy. Opens a PR on drift and merges it once checks pass. (#1262, #4226) |
 | Claude-DependabotFleet | Daily 6:00 AM | Fleet-wide dependabot PR review + merge (#1091, #1092) |
 
 ---
@@ -142,7 +142,7 @@ Warnings appended when:
 
 ## Claude-UniversalClaudeMdBackup
 
-Nightly versioned snapshot of the universal CLAUDE.md (`C:\Users\mcwiz\Projects\CLAUDE.md`) into a canonical copy kept in a private repository. When the canonical copy on that repository's `main` has drifted from the live file, the task opens a PR and **merges it itself** once the checks pass and Cerberus approves (#4226).
+Nightly versioned snapshot of the universal CLAUDE.md (`\\wsl.localhost\Ubuntu\home\mcwiz\Projects\CLAUDE.md`) into a canonical copy kept in a private repository. When the canonical copy on that repository's `main` has drifted from the live file, the task opens a PR and **merges it itself** once the checks pass and Cerberus approves (#4226).
 
 ### Configuration
 
