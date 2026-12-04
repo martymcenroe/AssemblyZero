@@ -56,3 +56,18 @@ Counted on Python 3.14.4 on Linux by a script that reads the old literal from or
 | Typed remainder | 0 |
 
 `is_alive`, `join` and `value` (in the old literal) and `is_symlink`, `setLevel` and `timestamp` (not in it) are all allowed. For 2946, the old `_KNOWN_STDLIB_TOPS` held 66 names, all 66 in `sys.stdlib_module_names` (297 names on this interpreter).
+
+## Audit tests and ruff
+
+The three audit tests (`test_fail_open_audit.py`, `test_gate_registry.py`, `test_audit_gate_hygiene_4248.py`): 108 passed (`audit-tests.txt`). No frozen baseline changed.
+
+`ruff check` on the four source files, compared with the same files on origin/main:
+
+| File | origin/main | This branch |
+|---|---|---|
+| `implementation_spec/nodes/validate_completeness.py` | 5 (I001, UP035, SIM114, 2 PLW1510) | 5, the same rules |
+| `requirements/nodes/validate_mechanical.py` | 12 | 11: RUF059 (the unused `is_approach`) is gone, the rest unchanged |
+| `requirements/state.py` | 2 (I001, SIM102) | 2, the same rules |
+| `requirements/nodes/ponder.py` | 0 | 0 |
+
+The two new test files: 0 findings. The change adds no finding.
