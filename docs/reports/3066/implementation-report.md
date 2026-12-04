@@ -12,9 +12,13 @@ The fixture `tests/fixtures/playwright_json_report.json` gives each of its four 
 
 Not measured (the issue says so): whether a target repository configures retries.
 
-## #3073
+## #3073: the lessons file takes the audit directory's next number
 
-In progress.
+`assemblyzero/workflows/testing/templates/lessons.py`: the import at line 12 gains `next_file_number`, and the count over `*-lessons-learned.md` becomes `file_num = next_file_number(audit_dir) if audit_dir.is_dir() else 1`. The number is now the directory's shared sequence, the one `completeness_gate.py`, `e2e_validation.py`, `finalize.py` and `orchestrator.py` use, so deleting a file can no longer make the next run overwrite a survivor, and a lessons file no longer shares a numeric prefix with another node's file. Nothing else in the function changed; `nodes/document.py` was not edited (it creates the directory before it calls the generator).
+
+Default, named: the guard is `is_dir()`, not the issue's `exists()`. Since ADR 0236 `next_file_number` raises `FileNotFoundError` on a path that is not a directory, so the guard matches the helper's own test and the helper's raise is never reached from here. A missing directory keeps today's behaviour: the number is 1 and `write_text` fails where it failed before. No `raise`, no `except` and no halting `return` was added. The issue's second form, a per-kind sequence over lessons files only, was not built.
+
+Not measured (the issue says so): whether a lessons file was ever overwritten in a real run.
 
 ## #3086
 
