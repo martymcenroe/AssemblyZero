@@ -205,6 +205,36 @@ def _file_tokens(filepath: str) -> set[str]:
     }
 
 
+#: The characters a word is made of, in a lowercased haystack (#3052).
+_WORD_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789_")
+
+
+def _names(token: str, haystack: str) -> bool:
+    """Does `haystack` name this file token?
+
+    #3052: a path-shaped token (one holding `/` or `.`) is specific enough
+    that containment means something. The bare stem and `test_<stem>` are
+    not: in boostgauge the stem `gauge` sits inside every path under
+    `src/boostgauge/`, and `collector` inside every path under `collectors/`.
+    They match only as a whole word: the character before an occurrence and
+    the one after it must not be a letter, a digit or an underscore, and
+    every occurrence is tried, not only the first. A hyphen is a boundary, so
+    the stem `my-module` still matches; splitting the haystack on non-word
+    characters, as the issue sketched, would never find it.
+    """
+    if "/" in token or "." in token:
+        return token in haystack
+    start = haystack.find(token)
+    while start != -1:
+        end = start + len(token)
+        before = haystack[start - 1] if start else ""
+        after = haystack[end] if end < len(haystack) else ""
+        if before not in _WORD_CHARS and after not in _WORD_CHARS:
+            return True
+        start = haystack.find(token, start + 1)
+    return False
+
+
 def _attributed_blocks(
     failure_summary: str, filepath: str, repo_root: Path | None = None,
 ) -> list[str]:
@@ -233,7 +263,7 @@ def _attributed_blocks(
     kept: list[str] = []
     for block in _blocks(failure_summary):
         haystack = block.replace("\\", "/").lower()
-        if any(token in haystack for token in tokens):
+        if any(_names(token, haystack) for token in tokens):
             kept.append(block)
             continue
         if repo_root is None:
