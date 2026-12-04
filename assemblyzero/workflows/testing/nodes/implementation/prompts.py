@@ -99,25 +99,18 @@ Use these real paths — do NOT invent paths that don't exist.
 def build_single_file_prompt(
     filepath: str,
     file_spec: dict,
-    lld_content: str,
     completed_files: list[tuple[str, str]],
     repo_root: Path,
-    test_content: str = "",
     previous_error: str = "",
-    path_enforcement_section: str = "",
-    context_content: str = "",
-    repo_structure: str = "",
 ) -> str:
     """Build per-file user message prompt.
 
     Issue #643: Stable content (LLD, repo structure, path enforcement, tests,
-    context) has been moved to build_stable_system_prompt(). This function now
-    only builds per-file content. The old parameters are kept for backward
-    compatibility but ignored when a system prompt is used.
-
-    Issue #188: Added path_enforcement_section parameter to inject allowed paths.
-    Issue #288: Added context_content parameter for injected architectural context.
-    Issue #445: Added repo_structure parameter to ground Claude in actual layout.
+    context) lives in build_stable_system_prompt(), sent once and cached.
+    This function builds only per-file content. Issue #3047 removed the
+    lld_content, test_content, path_enforcement_section, context_content and
+    repo_structure parameters (#188, #288, #445) that #643 moved there: four
+    were ignored and context_content was written twice.
     """
 
     change_type = file_spec.get("change_type", "Add")
@@ -201,14 +194,6 @@ The previous implementation failed these tests:
 ```
 
 Read the error messages carefully and fix the root cause in your implementation.
-
-"""
-
-    # Issue #288: Inject architectural context if provided
-    if context_content:
-        prompt += f"""## Additional Context
-
-{context_content}
 
 """
 

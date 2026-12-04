@@ -97,7 +97,6 @@ class TestBuildSingleFilePromptFileType:
         return build_single_file_prompt(
             filepath=filepath,
             file_spec={"change_type": "Add", "description": "test"},
-            lld_content="# Test LLD",
             completed_files=[],
             repo_root=Path("/tmp/fake"),
         )

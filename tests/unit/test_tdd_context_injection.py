@@ -7,6 +7,9 @@ Tests the --context CLI flag, --issue-only flag, state propagation, and prompt i
 from assemblyzero.workflows.testing.nodes.implement_code import (
     build_single_file_prompt,
 )
+from assemblyzero.workflows.testing.nodes.implementation import (
+    build_stable_system_prompt,
+)
 
 
 class TestContextCLIFlag:
@@ -32,30 +35,35 @@ class TestContextCLIFlag:
 
 
 class TestContextInPrompt:
-    """Test that context_content appears in generated prompts."""
+    """context_content reaches the model once, in the cached system prompt
+    (#643), and never in the per-file message (#3047)."""
 
     def test_context_injected_into_prompt(self, tmp_path):
-        prompt = build_single_file_prompt(
+        ctx = "# Context: audit.py\n\ndef existing_function(): pass"
+        system = build_stable_system_prompt(
+            lld_content="# LLD\nImplement feature X", context_content=ctx,
+        )
+        user = build_single_file_prompt(
             filepath="src/module.py",
             file_spec={"change_type": "Add", "description": "New module"},
-            lld_content="# LLD\nImplement feature X",
             completed_files=[],
             repo_root=tmp_path,
-            context_content="# Context: audit.py\n\ndef existing_function(): pass",
         )
-        assert "Additional Context" in prompt
-        assert "existing_function" in prompt
+        assert system.count("existing_function") == 1
+        assert "existing_function" not in user
+        assert "Additional Context" not in user
 
     def test_no_context_section_when_empty(self, tmp_path):
-        prompt = build_single_file_prompt(
+        system = build_stable_system_prompt(
+            lld_content="# LLD\nImplement feature X", context_content="",
+        )
+        user = build_single_file_prompt(
             filepath="src/module.py",
             file_spec={"change_type": "Add", "description": "New module"},
-            lld_content="# LLD\nImplement feature X",
             completed_files=[],
             repo_root=tmp_path,
-            context_content="",
         )
-        assert "Additional Context" not in prompt
+        assert "Additional Context" not in system + user
 
 
 class TestIssueOnlyCLIFlag:

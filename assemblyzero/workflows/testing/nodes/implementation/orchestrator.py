@@ -1415,32 +1415,24 @@ def implement_code(state: TestingWorkflowState) -> dict[str, Any]:
         prompt = pruned_prompt = ""
         if not large:
             # Build prompt for this single file
+            # #3047: the LLD, tests, paths, context and repo tree ride in
+            # stable_system_prompt; the per-file prompt takes none of them.
             prompt = build_single_file_prompt(
                 filepath=filepath,
                 file_spec=file_spec,
-                lld_content=lld_content,
                 completed_files=completed_files,
                 repo_root=repo_root,
-                test_content=test_content,
                 # Issue #498: Use structured failure summary (targeted) over raw output (noisy)
                 previous_error=file_error_context,
-                path_enforcement_section=path_enforcement_section,
-                context_content=state.get("context_content", ""),
-                repo_structure=repo_structure,
             )
 
             # Issue #588: Pruned prompt for retries (no completed_files context)
             pruned_prompt = build_single_file_prompt(
                 filepath=filepath,
                 file_spec=file_spec,
-                lld_content=lld_content,
                 completed_files=[],  # <-- PRUNED
                 repo_root=repo_root,
-                test_content=test_content,
                 previous_error=file_error_context,
-                path_enforcement_section=path_enforcement_section,
-                context_content=state.get("context_content", ""),
-                repo_structure=repo_structure,
             )
 
             # Issue #644: Enforce prompt size cap — use pruned prompt if full exceeds cap

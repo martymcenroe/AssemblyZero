@@ -26,7 +26,6 @@ def _base(tmp_path: Path, completed: list[tuple[str, str]]) -> str:
     return build_single_file_prompt(
         filepath="src/pkg/mod.py",
         file_spec={"change_type": "Add", "description": "the module"},
-        lld_content="",
         completed_files=completed,
         repo_root=tmp_path,
     )
