@@ -33,7 +33,7 @@ Confirmed on main: the only flag was `--dry-run`, and the default was a live run
 
 `tools/sentinel_migrate.py`: `--apply` makes the PUT and the default is a dry run. `--dry-run` is kept as a no-op alias, so an existing invocation keeps its meaning. `--apply` and `--dry-run` together are refused by argparse with exit 2. A dry run ends with a line saying no PUT was made and naming `--apply`. The tool runs no banned command, so the opt-in flag is `--apply`, without a typed confirmation gate.
 
-The module docstring now describes the target set as whatever the audit CSV lists on the day of the run, instead of naming a fixed set of repositories, and lists the new checks.
+The module docstring now describes the target set as whatever the audit CSV lists on the day of the run, and lists the new checks.
 
 ## Existing tests changed
 
