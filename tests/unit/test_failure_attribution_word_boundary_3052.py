@@ -72,7 +72,7 @@ class TestGenuineMentionsStillAttribute:
 
 
 class TestAMixedCorpusIsScopedToItsOwnBlocks:
-    CORPUS = "\n\n".join([GAUGE_BLOCK, COLLECTOR_BLOCK, WINDOWS_BLOCK])
+    CORPUS = f"{GAUGE_BLOCK}\n\n{COLLECTOR_BLOCK}\n\n{WINDOWS_BLOCK}"
 
     def test_gauge_py_gets_its_frame_block_and_nothing_else(self):
         scoped = failures_for_file(self.CORPUS, GAUGE_PY)
