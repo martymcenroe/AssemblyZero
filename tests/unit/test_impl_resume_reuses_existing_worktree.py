@@ -45,13 +45,23 @@ def state(tmp_path):
     }
 
 
+class _PayloadCaptured(BaseException):
+    """The harness's one stop: `app.invoke` was reached and recorded (#3323).
+
+    BaseException, not Exception: `run_impl_stage` catches Exception and turns
+    it into a failed stage result, so a stop raised as Exception could not be
+    told apart from a crash before invoke. `pytest.raises` on this class alone
+    is the harness's catch; any other ending fails the test.
+    """
+
+
 def _payload(state, worktree_exists: bool):
     seen: dict = {}
 
     class _App:
         def invoke(self, payload, config=None):
             seen.update(payload)
-            raise RuntimeError("stop here: the payload is what is under test")
+            raise _PayloadCaptured("stop here: the payload is what is under test")
 
     class _Graph:
         def compile(self):
@@ -66,11 +76,8 @@ def _payload(state, worktree_exists: bool):
          patch(
              "assemblyzero.workflows.testing.graph.build_testing_workflow",
              return_value=_Graph(),
-         ):
-        try:
-            stages.run_impl_stage(state)
-        except Exception:
-            pass
+         ), pytest.raises(_PayloadCaptured):
+        stages.run_impl_stage(state)
     assert seen, "run_impl_stage never reached app.invoke"
     return seen
 

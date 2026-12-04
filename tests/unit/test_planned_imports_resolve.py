@@ -252,10 +252,7 @@ class TestImplementCode:
              patch.object(orchestrator, "call_claude_for_file", no_batch), \
              patch.object(orchestrator, "record_iteration_cost", return_value=0), \
              patch.object(orchestrator, "get_cumulative_cost", return_value=0.0):
-            try:
-                orchestrator.implement_code(state)
-            except Exception:
-                pass
+            orchestrator.implement_code(state)
 
         assert received, "the stage must reach generation"
         assert all(plan == PLANNED for plan in received), received

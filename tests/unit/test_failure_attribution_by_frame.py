@@ -180,12 +180,7 @@ class TestTheLoopLeavesUnattributedFilesAlone:
              patch.object(orchestrator, "validate_files_to_modify", return_value=[]), \
              patch.object(orchestrator, "record_iteration_cost", return_value=0), \
              patch.object(orchestrator, "get_cumulative_cost", return_value=0.0):
-            try:
-                orchestrator.implement_code(state)
-            except Exception:
-                # Later bookkeeping in the node is not under test; the per-file
-                # decisions have been made and recorded by the time it runs.
-                pass
+            orchestrator.implement_code(state)
         return called, capsys.readouterr().out
 
     def test_only_the_attributed_file_is_sent_for_a_fix(self, tmp_path, summary, capsys):

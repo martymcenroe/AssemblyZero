@@ -22,8 +22,10 @@ from unittest.mock import patch
 
 import pytest
 
-from assemblyzero.workflows.testing.nodes.implementation import edit_script_fix
-from assemblyzero.workflows.testing.nodes.implementation import orchestrator
+from assemblyzero.workflows.testing.nodes.implementation import (
+    edit_script_fix,
+    orchestrator,
+)
 
 BIG = "# " + ("x" * 450) + "\n# " + ("y" * 450) + "\n"  # over MIN_BYTES_FOR_EDIT_SCRIPT and >= 2 lines (#4299)
 
@@ -82,12 +84,7 @@ def _run(repo, capsys, patch_failed: bool):
          patch.object(orchestrator, "validate_files_to_modify", return_value=[]), \
          patch.object(orchestrator, "record_iteration_cost", return_value=0), \
          patch.object(orchestrator, "get_cumulative_cost", return_value=0.0):
-        try:
-            orchestrator.implement_code(state)
-        except Exception:
-            # Later bookkeeping is not under test; the per-file decisions
-            # have been made and recorded by the time it runs.
-            pass
+        orchestrator.implement_code(state)
     return regenerated, capsys.readouterr().out
 
 

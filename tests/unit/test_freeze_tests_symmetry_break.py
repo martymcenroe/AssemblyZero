@@ -114,7 +114,15 @@ class TestTheFirstRepeatBreaksSymmetryInsteadOfHalting:
 
 
 class TestN4HonorsTheFreeze:
-    def test_frozen_test_files_are_not_rewritten(self, tmp_path):
+    def test_frozen_test_files_are_not_rewritten(self, tmp_path, capsys):
+        """#3319: driven to completion, so the freeze skip is what is seen.
+
+        This used to stub `extract_paths_from_lld` to None and swallow every
+        exception. `implement_code` subscripts that result before its file
+        loop, so each run died on a TypeError before the freeze check, and
+        `calls == []` held because nothing ran at all. The LLD below is a real
+        files table, so the real parser runs and the loop is reached.
+        """
         from assemblyzero.workflows.testing.nodes.implementation import orchestrator
 
         repo = tmp_path / "wt"
@@ -129,23 +137,22 @@ class TestN4HonorsTheFreeze:
                  "description": "d"},
             ],
             "repo_root": str(repo),
-            "audit_dir": "",
+            # #2699: an empty audit_dir is Path(""), the working directory.
+            "audit_dir": str(tmp_path / "audit"),
             "issue_number": 2,
             "iteration_count": 1,
             "freeze_tests": True,
             "test_failure_summary": "2 test(s): AssertionError",
-            "lld_content": "x", "spec_path": "", "mock_mode": False,
+            "lld_content": "## 2.1 Files\n", "spec_path": "", "mock_mode": False,
         }
         with patch.object(orchestrator, "call_claude_for_file",
                           side_effect=lambda *a, **k: calls.append(1) or ("code", "")), \
-             patch.object(orchestrator, "get_repo_structure", return_value=""), \
-             patch.object(orchestrator, "extract_paths_from_lld",
-                          return_value=None):
-            try:
-                orchestrator.implement_code(state)
-            except Exception:
-                pass  # downstream needs more state; the freeze check runs first
+             patch.object(orchestrator, "get_repo_structure", return_value=""):
+            orchestrator.implement_code(state)
 
+        assert "tests/test_m.py — frozen (contract; not rewritten)" in (
+            capsys.readouterr().out
+        ), "the freeze skip never ran"
         assert test_file.read_text(encoding="utf-8") == "# the contract\n"
         assert calls == [], "no model call may target a frozen test file"
 

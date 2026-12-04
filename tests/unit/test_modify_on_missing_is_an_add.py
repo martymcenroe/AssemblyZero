@@ -109,10 +109,7 @@ class TestTheStageNoLongerHaltsOnIt:
         with patch.object(orchestrator, "generate_file_with_retry", fake_regen), \
              patch.object(orchestrator, "record_iteration_cost", return_value=0), \
              patch.object(orchestrator, "get_cumulative_cost", return_value=0.0):
-            try:
-                result = orchestrator.implement_code(state)
-            except Exception:
-                result = {}
+            result = orchestrator.implement_code(state)
 
         out = capsys.readouterr().out
         assert "GUARD:" not in str(result.get("error_message", ""))

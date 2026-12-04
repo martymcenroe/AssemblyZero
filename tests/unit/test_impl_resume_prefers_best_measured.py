@@ -25,7 +25,6 @@ is rather than that the code reads one.
 
 from __future__ import annotations
 
-import contextlib
 import subprocess
 from pathlib import Path
 from unittest.mock import patch
@@ -257,6 +256,18 @@ class TestSelection:
 # =============================================================================
 
 
+class _StoppedAtProvisioning(BaseException):
+    """The harness's one stop: provisioning was reached (#3322).
+
+    The worktree add and everything before it is what is under test; the
+    recording git cuts no worktree, so provisioning is where the harness ends.
+    BaseException, not Exception: `run_impl_stage` catches Exception and turns
+    it into a failed stage result, so a stop raised as Exception could not be
+    told apart from a crash before the add. `pytest.raises` on this class
+    alone is the harness's catch; any other ending fails the test.
+    """
+
+
 def _run_impl(state, repo):
     """Drive run_impl_stage far enough to see the worktree add it issues."""
     seen: list[list[str]] = []
@@ -273,8 +284,12 @@ def _run_impl(state, repo):
         return real(cmd, *args, **kwargs)
 
     with patch.object(stages, "run_command", recording), \
+         patch.object(
+             stages, "provision_worktree",
+             side_effect=_StoppedAtProvisioning("the worktree add is what is under test"),
+         ), \
          patch.object(Path, "is_dir", return_value=False), \
-         contextlib.suppress(Exception):
+         pytest.raises(_StoppedAtProvisioning):
         stages.run_impl_stage(state)
     for cmd in seen:
         if "worktree" in cmd and "add" in cmd:
