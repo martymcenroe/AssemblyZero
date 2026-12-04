@@ -102,7 +102,6 @@ class TestSingleFilePromptExcludesStableContent:
         prompt = build_single_file_prompt(
             filepath="src/foo.py",
             file_spec={"path": "src/foo.py", "change_type": "Add", "description": "foo"},
-            lld_content=lld,
             completed_files=[],
             repo_root=Path("/tmp/fake"),
         )
@@ -113,31 +112,28 @@ class TestSingleFilePromptExcludesStableContent:
         prompt = build_single_file_prompt(
             filepath="src/foo.py",
             file_spec={"path": "src/foo.py", "change_type": "Add", "description": "foo"},
-            lld_content="lld",
             completed_files=[],
             repo_root=Path("/tmp/fake"),
-            repo_structure=repo_tree,
         )
         assert "Repository Structure" not in prompt
+        assert repo_tree not in prompt
 
     def test_no_test_content_in_user_prompt(self):
         tests = "def test_something(): pass"
         prompt = build_single_file_prompt(
             filepath="src/foo.py",
             file_spec={"path": "src/foo.py", "change_type": "Add", "description": "foo"},
-            lld_content="lld",
             completed_files=[],
             repo_root=Path("/tmp/fake"),
-            test_content=tests,
         )
         assert "Tests That Must Pass" not in prompt
+        assert tests not in prompt
 
     def test_still_contains_per_file_content(self):
         """Per-file content like filepath, change type, output format must remain."""
         prompt = build_single_file_prompt(
             filepath="src/foo.py",
             file_spec={"path": "src/foo.py", "change_type": "Add", "description": "A new module"},
-            lld_content="lld",
             completed_files=[],
             repo_root=Path("/tmp/fake"),
         )
@@ -149,7 +145,6 @@ class TestSingleFilePromptExcludesStableContent:
         prompt = build_single_file_prompt(
             filepath="src/bar.py",
             file_spec={"path": "src/bar.py", "change_type": "Add", "description": "bar"},
-            lld_content="lld",
             completed_files=[("src/foo.py", "def foo(): pass")],
             repo_root=Path("/tmp/fake"),
         )
@@ -160,7 +155,6 @@ class TestSingleFilePromptExcludesStableContent:
         prompt = build_single_file_prompt(
             filepath="src/bar.py",
             file_spec={"path": "src/bar.py", "change_type": "Add", "description": "bar"},
-            lld_content="lld",
             completed_files=[],
             repo_root=Path("/tmp/fake"),
             previous_error="NameError: name 'x' is not defined",

@@ -29,7 +29,6 @@ def _prompt(repo: Path) -> str:
     return build_single_file_prompt(
         filepath="src/x.py",
         file_spec={"path": "src/x.py", "change_type": "Modify"},
-        lld_content="",
         completed_files=[],
         repo_root=repo,
     )

@@ -99,25 +99,18 @@ Use these real paths — do NOT invent paths that don't exist.
 def build_single_file_prompt(
     filepath: str,
     file_spec: dict,
-    lld_content: str,
     completed_files: list[tuple[str, str]],
     repo_root: Path,
-    test_content: str = "",
     previous_error: str = "",
-    path_enforcement_section: str = "",
-    context_content: str = "",
-    repo_structure: str = "",
 ) -> str:
     """Build per-file user message prompt.
 
     Issue #643: Stable content (LLD, repo structure, path enforcement, tests,
-    context) has been moved to build_stable_system_prompt(). This function now
-    only builds per-file content. The old parameters are kept for backward
-    compatibility but ignored when a system prompt is used.
-
-    Issue #188: Added path_enforcement_section parameter to inject allowed paths.
-    Issue #288: Added context_content parameter for injected architectural context.
-    Issue #445: Added repo_structure parameter to ground Claude in actual layout.
+    context) lives in build_stable_system_prompt(), sent once and cached.
+    This function builds only per-file content. Issue #3047 removed the
+    lld_content, test_content, path_enforcement_section, context_content and
+    repo_structure parameters (#188, #288, #445) that #643 moved there: four
+    were ignored and context_content was written twice.
     """
 
     change_type = file_spec.get("change_type", "Add")
@@ -201,14 +194,6 @@ The previous implementation failed these tests:
 ```
 
 Read the error messages carefully and fix the root cause in your implementation.
-
-"""
-
-    # Issue #288: Inject architectural context if provided
-    if context_content:
-        prompt += f"""## Additional Context
-
-{context_content}
 
 """
 
@@ -364,6 +349,11 @@ def build_batch_file_prompt(file_specs: list[dict]) -> str:
     Issue #647: Batch small/boilerplate files to reduce API call overhead.
     Each file is delimited by ``=== FILE: path ===`` markers.
 
+    Issue #3046: the fence follows each file. Batching takes the small files,
+    so a batch can hold ``.toml``, ``.json``, ``.md`` or ``.yml`` files; each
+    one is asked for in its own fence language and as its own content kind
+    (#447), and the output example shows a bare fence, not a ``python`` one.
+
     Args:
         file_specs: List of file spec dicts with 'path', 'change_type', 'description'.
 
@@ -379,19 +369,24 @@ def build_batch_file_prompt(file_specs: list[dict]) -> str:
         description = spec.get("description", "")
         info = get_file_type_info(path)
         tag = info["language_tag"]
-        block_tag = tag if tag else ""
+        descriptor = info["content_descriptor"]
 
         prompt += f"=== FILE: {path} ===\n"
         prompt += f"Change type: {change_type}\n"
-        prompt += f"Description: {description}\n\n"
+        prompt += f"Description: {description}\n"
+        if tag:
+            prompt += f"Output it as a ```{tag} block containing the {descriptor}.\n\n"
+        else:
+            prompt += f"Output it as a plain ``` block, with no language tag, containing the {descriptor}.\n\n"
 
     prompt += """## Output Format
 
-For EACH file, output the marker line followed by a fenced code block:
+For EACH file, output the marker line followed by a fenced code block. The
+fence language is the one named under each file above:
 
-=== FILE: path/to/file.py ===
-```python
-# file contents here
+=== FILE: path/to/file ===
+```
+file contents here
 ```
 
 IMPORTANT:
