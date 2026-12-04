@@ -277,4 +277,6 @@ def call_claude_headless(
     # but the system prompt is hardcoded in call_claude_for_file()
     # For tests that pass system_prompt, we ignore it since the
     # real implementation uses a fixed system prompt anyway.
-    return call_claude_for_file(prompt)
+    # #3036: the new function also returns its retryable verdict; this alias
+    # keeps its two-member (response, error) contract.
+    return call_claude_for_file(prompt)[:2]

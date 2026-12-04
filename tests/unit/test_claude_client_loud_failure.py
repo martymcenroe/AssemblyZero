@@ -68,10 +68,11 @@ class TestTheProviderGate:
 
         monkeypatch.setattr(claude_client, "get_provider", refuse)
 
-        response, error = claude_client.call_claude_for_file("p", model="haiku")
+        response, error, retryable = claude_client.call_claude_for_file("p", model="haiku")
 
         assert response == ""
-        assert error.startswith("[NON-RETRYABLE]")
+        assert "not a provider spec" in error
+        assert retryable is False  # #3036: the verdict is a value, not a prefix
 
     def test_270_a_provider_that_raises_is_an_error_line(self, seat, monkeypatch, capsys):
         def broken(*_a, **_k):
@@ -79,7 +80,7 @@ class TestTheProviderGate:
 
         monkeypatch.setattr(claude_client, "get_provider", broken)
 
-        response, error = claude_client.call_claude_for_file(
+        response, error, _retryable = claude_client.call_claude_for_file(
             "p", file_path="src/pkg/widget.py", seat="impl.code",
         )
 

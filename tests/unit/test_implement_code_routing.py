@@ -121,7 +121,7 @@ def test_the_seat_reaches_the_provider_spec():
     with using_profile(_profile("claude")), patch.object(
         claude_client, "get_provider", return_value=_fake_provider()
     ) as mock_get_provider:
-        response, error = claude_client.call_claude_for_file("prompt text", seat=SMALL_SEAT)
+        response, error, _retryable = claude_client.call_claude_for_file("prompt text", seat=SMALL_SEAT)
 
     assert mock_get_provider.call_args.args[0] == "claude:haiku"
     assert response == "generated content"
@@ -156,13 +156,14 @@ def test_a_bare_model_id_is_refused():
     from assemblyzero.workflows.testing.nodes.implementation import claude_client
 
     with patch.object(claude_client, "get_provider") as mock_get_provider:
-        response, error = claude_client.call_claude_for_file(
+        response, error, retryable = claude_client.call_claude_for_file(
             "prompt", model="claude-haiku-4-5-20251001"
         )
 
     mock_get_provider.assert_not_called()
     assert response == ""
-    assert error.startswith("[NON-RETRYABLE]") and "not a provider spec" in error
+    assert "not a provider spec" in error
+    assert retryable is False  # #3036: the verdict is a value, not a prefix
 
 
 def test_the_seat_effort_rides_along_unless_given():

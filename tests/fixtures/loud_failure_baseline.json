@@ -5,7 +5,7 @@
       "detail": "except Exception neither raises nor calls alert_operator",
       "issue": 3581,
       "kind": "swallowed_handler",
-      "line": 286
+      "line": 288
     },
     "assemblyzero/workflows/testing/nodes/review_test_plan.py::review_test_plan::swallowed_handler::1": {
       "detail": "except Exception neither raises nor calls alert_operator",
