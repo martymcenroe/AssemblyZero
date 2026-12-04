@@ -26,6 +26,7 @@ from __future__ import annotations
 import ast
 import re
 import sys
+from collections.abc import Iterator
 from typing import NamedTuple
 
 #: A `-v` outcome line: `tests/unit/test_x.py::TestA::test_b[case] PASSED [ 12%]`.
@@ -55,15 +56,41 @@ class Kept(NamedTuple):
 
 _Function = ast.FunctionDef | ast.AsyncFunctionDef
 
+#: The blocks a module or class body holds definitions in: the shape #2895
+#: widened `symbol_validator.py` for, and #3042 widens this walk for.
+_NESTING = (
+    ast.If, ast.Try, ast.TryStar, ast.With, ast.AsyncWith,
+    ast.For, ast.AsyncFor, ast.While,
+)
+
+
+def _walk_block(body: list[ast.stmt]) -> Iterator[ast.stmt]:
+    """Each statement of `body`, and of every `if` / `try` / `with` / `for` /
+    `while` block in it (bodies, `else`, `finally`, handlers); never into a
+    def or a class."""
+    for node in body:
+        yield node
+        if isinstance(node, _NESTING):
+            yield from _walk_block(node.body)
+            yield from _walk_block(getattr(node, "orelse", []))
+            yield from _walk_block(getattr(node, "finalbody", []))
+            for handler in getattr(node, "handlers", []):
+                yield from _walk_block(handler.body)
+
 
 def _test_functions(tree: ast.Module) -> dict[str, tuple[_Function, ast.ClassDef | None]]:
-    """Test functions by key: `name` at module level, `Class.name` in a class."""
+    """Test functions by key: `name` at module level, `Class.name` in a class.
+
+    Both levels are walked through their guards (#3042): a test under
+    `if sys.platform == "win32":` is still module-level, and a method under
+    one is still its class's. A class nested in a class is not walked.
+    """
     found: dict[str, tuple[_Function, ast.ClassDef | None]] = {}
-    for node in tree.body:
+    for node in _walk_block(tree.body):
         if isinstance(node, _Function) and node.name.startswith("test"):
             found[node.name] = (node, None)
         elif isinstance(node, ast.ClassDef):
-            for item in node.body:
+            for item in _walk_block(node.body):
                 if isinstance(item, _Function) and item.name.startswith("test"):
                     found[f"{node.name}.{item.name}"] = (item, node)
     return found
@@ -109,8 +136,10 @@ def keep_passing_tests_as_written(
     the end of its class when the class is still there.
 
     `after` is returned untouched when there is nothing to keep. A side that
-    does not parse, or a passing test whose class the edit removed (a method
-    is not re-homed into a class that is gone), is a contract that cannot be
+    does not parse, a passing test whose class the edit removed (a method
+    is not re-homed into a class that is gone), or a deleted passing test
+    that sat under a guard (#3042: at the module's end it would lose its
+    guard), is a contract that cannot be
     kept: an ERROR line naming `path` and the tests, then SyntaxError or
     ValueError (#3585; both used to return `after` untouched).
     """
@@ -124,7 +153,9 @@ def keep_passing_tests_as_written(
     before_tests = _test_functions(before_tree)
     after_tests = _test_functions(after_tree)
     after_classes = {
-        node.name: node for node in after_tree.body if isinstance(node, ast.ClassDef)
+        node.name: node
+        for node in _walk_block(after_tree.body)
+        if isinstance(node, ast.ClassDef)
     }
 
     # Edits as (start_index, end_index_exclusive, replacement_lines), applied
@@ -145,12 +176,20 @@ def keep_passing_tests_as_written(
                 edits.append((span[0] - 1, span[1], prior.splitlines()))
                 restored.append(node.name)
             continue
+        # A deleted test goes back only where its prior text's indentation
+        # is right: the module's end for a direct child of the module, its
+        # class's end for a direct child of a class the revision kept at the
+        # same depth. One that sat under a guard (#3042) is not appended
+        # de-guarded: it would run where its guard said it must not.
         if owner is None:
+            if node not in before_tree.body:
+                lost.append(key)
+                continue
             trailing.append(prior)
             returned.append(node.name)
             continue
         home = after_classes.get(owner.name)
-        if home is None:
+        if home is None or node not in owner.body or home.col_offset != owner.col_offset:
             lost.append(key)
             continue
         end = home.end_lineno or home.lineno
@@ -159,9 +198,10 @@ def keep_passing_tests_as_written(
 
     if lost:
         message = (
-            f"the revision of {path or 'a test file'} removed the class holding "
-            f"passing test(s) {', '.join(lost)}; a passing test is the contract "
-            f"(#2905) and is not re-homed, so the stage stops"
+            f"the revision of {path or 'a test file'} deleted passing test(s) "
+            f"{', '.join(lost)} that cannot go back where they were (the class "
+            f"holding it is gone, or it sat under a guard, #3042); a passing "
+            f"test is the contract (#2905) and is not re-homed, so the stage stops"
         )
         print(f"ERROR [test contract] {message}", file=sys.stderr, flush=True)
         raise ValueError(message)
@@ -231,7 +271,9 @@ def align_spec_twins(
     never chased.
 
     Module-level functions only: a method's indentation is not a function's,
-    and the plan's `test_req_N` copies are module-level as the spec's are.
+    and the plan's `test_req_N` copies are module-level as the spec's are. A
+    function under a module-level guard is indented as a method is, so it is
+    neither aligned nor used as the spec's text (#3042).
     Import statements the spec suite has and the plan file lacks (verbatim)
     are copied in after the plan file's imports, so a copied body resolves
     the names its own file resolved. No spec source aligns nothing. Either
@@ -246,15 +288,17 @@ def align_spec_twins(
 
     plan_lines = plan_source.splitlines()
     spec_lines = spec_source.splitlines()
+    # Direct children of the module only (#3042): a def under a guard is
+    # indented as a method is, and the splice below copies text verbatim.
     spec_tests = {
         node.name: node for node, owner in _test_functions(spec_tree).values()
-        if owner is None
+        if owner is None and node in spec_tree.body
     }
 
     edits: list[tuple[int, int, list[str]]] = []
     aligned: list[str] = []
     for node, owner in _test_functions(plan_tree).values():
-        if owner is not None or node.name not in spec_tests:
+        if owner is not None or node not in plan_tree.body or node.name not in spec_tests:
             continue
         spec_text = _text(spec_lines, _span(spec_tests[node.name]))
         span = _span(node)
