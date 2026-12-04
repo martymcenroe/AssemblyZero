@@ -85,8 +85,16 @@ def test_two():
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=str(repo), check=True,
-                   capture_output=True, text=True)
+    """Run git in `repo`; a failure fails the test with git's own stderr.
+
+    #3335: `check=True` raised CalledProcessError, whose message names only
+    the exit status, so the captured stderr that says why git failed was lost.
+    """
+    result = subprocess.run(["git", *args], cwd=str(repo),
+                            capture_output=True, text=True, check=False)
+    assert result.returncode == 0, (
+        f"git {' '.join(args)} exited {result.returncode}: {result.stderr}"
+    )
 
 
 @pytest.fixture()

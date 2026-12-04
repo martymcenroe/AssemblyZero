@@ -91,18 +91,28 @@ class FakeGh:
 
 @pytest.fixture
 def target_repo(tmp_path) -> Path:
-    """The launcher validates --repo is a git repository root before the gate."""
-    for args in (
-        ["init", "-q", "-b", "main"],
-        ["config", "user.email", "t@example.com"],
-        ["config", "user.name", "Test"],
-    ):
-        subprocess.run(["git", "-C", str(tmp_path), *args], check=False, capture_output=True, text=True)
+    """The launcher validates --repo is a git repository root before the gate.
+
+    #3358: each git step's exit code is checked and a failure fails the
+    fixture with git's stderr. These ran with `check=False` and the output
+    captured, so a failed init or commit was silent and the test failed later
+    for a reason that did not name git.
+    """
+    def run_git(*args: str) -> None:
+        result = subprocess.run(
+            ["git", "-C", str(tmp_path), *args],
+            capture_output=True, text=True, check=False,
+        )
+        assert result.returncode == 0, (
+            f"git {' '.join(args)} exited {result.returncode}: {result.stderr}"
+        )
+
+    run_git("init", "-q", "-b", "main")
+    run_git("config", "user.email", "t@example.com")
+    run_git("config", "user.name", "Test")
     (tmp_path / "README.md").write_text("base\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(tmp_path), "add", "."], check=False, capture_output=True)
-    subprocess.run(
-        ["git", "-C", str(tmp_path), "commit", "-qm", "base"], check=False, capture_output=True
-    )
+    run_git("add", ".")
+    run_git("commit", "-qm", "base")
     return tmp_path
 
 
