@@ -13,7 +13,7 @@ real repository, the real home folder or any credential. The tool itself was
 never run. Logs are in the batch's scratch folder
 (`data/scratch-2026-12-04-d49/` in the primary checkout).
 
-Full unit suite: SUITE_PENDING
+Full unit suite: 17756 passed, 0 failed, 66 skipped, 7 deselected, 6 xfailed, in 14m 54s (`full-suite.txt`), run by the lander in this worktree after rebasing the branch onto origin/main 3af69954.
 
 ## New test file
 

@@ -7,7 +7,7 @@ Every line range the order gives for `tools/fix_branch_protections.py` (460
 lines), the two existing test files, standard 0016 and the governance audit
 held at the tip.
 
-Full unit suite: SUITE_PENDING
+Full unit suite: 17756 passed, 0 failed, 66 skipped, 7 deselected, 6 xfailed, in 14m 54s (`full-suite.txt`), run by the lander in this worktree after rebasing the branch onto origin/main 3af69954; the commit hashes below are the builder's, from before that rebase.
 
 The tool was never run, in any mode. It is proven by reading its code and by
 `tests/unit/test_fix_branch_protections_3163_3164_3165.py`, which drives its
