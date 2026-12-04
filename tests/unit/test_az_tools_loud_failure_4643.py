@@ -443,7 +443,7 @@ class TestAssemblyZeroPermissionsLoudFailure:
     def test_492_audit_missing_settings_stderr_alerts_and_exits_1(
         self, monkeypatch, tmp_path, capsys, operator_alerts
     ):
-        monkeypatch.setattr(perms_mod, "get_projects_dir", lambda: tmp_path)
+        monkeypatch.setattr(perms_mod, "get_projects_roots", lambda: [tmp_path])
         monkeypatch.setattr(sys, "argv", ["assemblyzero-permissions.py", "--audit", "--project", "missing-proj"])
         with pytest.raises(SystemExit) as exc:
             perms_mod.main()
@@ -454,7 +454,7 @@ class TestAssemblyZeroPermissionsLoudFailure:
     def test_578_clean_and_merge_up_check_clean_project_error_and_exit_1(
         self, monkeypatch, tmp_path, capsys, operator_alerts
     ):
-        monkeypatch.setattr(perms_mod, "get_projects_dir", lambda: tmp_path)
+        monkeypatch.setattr(perms_mod, "get_projects_roots", lambda: [tmp_path])
         monkeypatch.setattr(sys, "argv", ["assemblyzero-permissions.py", "--clean", "--project", "missing-proj"])
         with pytest.raises(SystemExit) as exc1:
             perms_mod.main()
@@ -471,7 +471,7 @@ class TestAssemblyZeroPermissionsLoudFailure:
     def test_641_quick_check_error_stderr_alerts_and_returns_2(
         self, monkeypatch, tmp_path, capsys, operator_alerts
     ):
-        monkeypatch.setattr(perms_mod, "get_projects_dir", lambda: tmp_path)
+        monkeypatch.setattr(perms_mod, "get_projects_roots", lambda: [tmp_path])
         rc = perms_mod.quick_check("missing-proj")
         assert rc == 2
         assert "ERROR: Could not load settings" in capsys.readouterr().err
@@ -483,7 +483,7 @@ class TestAssemblyZeroPermissionsLoudFailure:
         master = tmp_path / "master.json"
         master.write_text(json.dumps({"permissions": {"allow": [], "deny": []}}), encoding="utf-8")
         monkeypatch.setattr(perms_mod, "get_master_settings_path", lambda: master)
-        monkeypatch.setattr(perms_mod, "get_projects_dir", lambda: tmp_path)
+        monkeypatch.setattr(perms_mod, "get_projects_roots", lambda: [tmp_path])
         res = perms_mod.merge_up(["missing-proj"], dry_run=True)
         assert "error" in res
         assert "stopping merge-up" in res["error"]
@@ -496,7 +496,7 @@ class TestAssemblyZeroPermissionsLoudFailure:
         proj_settings = tmp_path / "repo-a" / ".claude" / "settings.local.json"
         proj_settings.parent.mkdir(parents=True)
         proj_settings.write_text(json.dumps({"permissions": {"allow": [], "deny": []}}), encoding="utf-8")
-        monkeypatch.setattr(perms_mod, "get_projects_dir", lambda: tmp_path)
+        monkeypatch.setattr(perms_mod, "get_projects_roots", lambda: [tmp_path])
         monkeypatch.setattr(perms_mod, "get_master_settings_path", lambda: tmp_path / "missing-master.json")
         monkeypatch.setattr(sys, "argv", ["assemblyzero-permissions.py", "--merge-up", "--project", "repo-a", "--dry-run"])
         with pytest.raises(SystemExit) as exc:
@@ -508,7 +508,7 @@ class TestAssemblyZeroPermissionsLoudFailure:
     def test_946_restore_missing_backup_stderr_alerts_and_exits_1(
         self, monkeypatch, tmp_path, capsys, operator_alerts
     ):
-        monkeypatch.setattr(perms_mod, "get_projects_dir", lambda: tmp_path)
+        monkeypatch.setattr(perms_mod, "get_projects_roots", lambda: [tmp_path])
         monkeypatch.setattr(sys, "argv", ["assemblyzero-permissions.py", "--restore", "--project", "repo-a"])
         with pytest.raises(SystemExit) as exc:
             perms_mod.main()

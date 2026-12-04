@@ -16,8 +16,7 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from assemblyzero.core import alert
-
-PROJECTS_DIR = Path(__file__).resolve().parents[2]  # #3536: derived from the checkout, never spelled
+from assemblyzero.core.projects_root import projects_roots, repositories
 
 
 def run_cmd(cmd: list[str], cwd: str | Path) -> str:
@@ -117,41 +116,56 @@ def audit_repo(repo_path: Path, *, throttle_s: float = 2.0) -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Audit Projects checkouts for fully landed state.")
-    parser.add_argument("--root", type=Path, default=PROJECTS_DIR)
+    parser.add_argument(
+        "--root",
+        type=Path,
+        action="append",
+        default=None,
+        help="Projects root to scan (repeatable; default from projects_roots())",
+    )
     parser.add_argument("--no-throttle", action="store_true")
     args = parser.parse_args(argv)
 
     try:
-        projects_dir = args.root.resolve()
-        if not projects_dir.is_dir():
-            raise FileNotFoundError(f"projects root is not a directory: {projects_dir}")
+        roots = [r.resolve() for r in args.root] if args.root else projects_roots()
+        found, twice = repositories(roots)
 
-        print(f"# Fully Landed Audit Report\n\nGenerated for `{projects_dir}`.\n")
-        dirs = sorted(d.name for d in projects_dir.iterdir() if d.is_dir())
+        roots_label = ", ".join(f"`{r}`" for r in roots)
+        print(f"# Fully Landed Audit Report\n\nGenerated for {roots_label}.\n")
 
-        repos: list[str] = []
         worktrees: list[str] = []
         unknown: list[str] = []
-        for d in dirs:
-            path = projects_dir / d
-            if (path / ".git").is_dir():
-                repos.append(d)
-            elif (path / ".git").is_file():
-                worktrees.append(d)
-            else:
-                unknown.append(d)
+        for root in roots:
+            for path in sorted(root.iterdir()):
+                if not path.is_dir():
+                    continue
+                if (path / ".git").is_file():
+                    worktrees.append(str(path) if len(roots) > 1 else path.name)
+                elif not (path / ".git").is_dir():
+                    unknown.append(str(path) if len(roots) > 1 else path.name)
+
+        if twice:
+            print(
+                "ERROR: duplicate repository name(s) under multiple Projects roots (not judged):",
+                file=sys.stderr,
+            )
+            for name, dup_roots in sorted(twice.items()):
+                copies = ", ".join(str(r / name) for r in dup_roots)
+                print(f"  {name}: {copies}", file=sys.stderr)
 
         print("## Executive Summary")
-        print(f"- Total Main Repositories: {len(repos)}")
+        print(f"- Total Main Repositories: {len(found)}")
+        if twice:
+            print(f"- Duplicate Repository Names (Not Judged): {len(twice)}")
         print(f"- Orphaned / Active Worktree Directories: {len(worktrees)}")
         print(f"- Unknown / Non-Git Directories: {len(unknown)}")
         print("\n---\n")
         print("## Repository Audit\n")
 
         throttle_s = 0.0 if args.no_throttle else 2.0
-        for repo in repos:
-            print(f"### {repo}")
-            row = audit_repo(projects_dir / repo, throttle_s=throttle_s)
+        for repo_path in found:
+            print(f"### {repo_path.name}")
+            row = audit_repo(repo_path, throttle_s=throttle_s)
             status_str = "✅ **FULLY LANDED**" if row["is_fully_landed"] else "❌ **ACTION REQUIRED**"
             print(status_str)
             print("- [x] Directory Clean" if row["clean"] else f"- [ ] Directory Clean (`{row['dirty_count']}` files modified/untracked)")
@@ -167,7 +181,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             for wt in worktrees:
                 print(f"- `{wt}`")
-        return 0
+        return 1 if twice else 0
     except Exception as exc:  # noqa: BLE001
         cause = f"{type(exc).__name__}: {exc}"
         print(f"ERROR: fully-landed audit failed: {cause}", file=sys.stderr)

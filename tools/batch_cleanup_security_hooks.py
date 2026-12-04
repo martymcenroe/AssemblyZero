@@ -25,7 +25,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from assemblyzero.core import alert
-from assemblyzero.core.projects_root import PROJECTS as PROJECTS_ROOT  # #3609
+from assemblyzero.core.projects_root import locate_repo, projects_roots
+
+# Optional single-root test override; None reads assemblyzero.core.projects_root.projects_roots().
+PROJECTS_ROOT: Path | None = None
 
 # Hook files being removed (now global)
 HOOK_FILES_TO_REMOVE = ["secret-guard.sh", "bash-gate.sh"]
@@ -190,9 +193,20 @@ def clean_settings_json(repo_path: Path) -> bool:
     return True
 
 
-def cleanup_repo(owner: str, repo_name: str, dry_run: bool) -> str:
-    """Remove per-repo security hooks from a single repo. Returns status."""
-    repo_path = PROJECTS_ROOT / repo_name
+def cleanup_repo(
+    owner: str,
+    repo_name: str,
+    dry_run: bool,
+    *,
+    roots: list[Path] | None = None,
+) -> str:
+    """Remove per-repo security hooks from a single repo across all Projects roots (#4774)."""
+    effective_roots = (
+        list(roots)
+        if roots is not None
+        else ([PROJECTS_ROOT] if PROJECTS_ROOT is not None else projects_roots())
+    )
+    repo_path = locate_repo(repo_name, roots=effective_roots)
     if not repo_path.exists() or not (repo_path / ".git").exists():
         msg = f"ERROR: {repo_name} is not cloned locally at {repo_path}"
         print(msg, file=sys.stderr)

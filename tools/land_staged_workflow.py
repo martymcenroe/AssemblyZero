@@ -612,13 +612,23 @@ class CheckoutResult(NamedTuple):
 
 
 def default_projects_root() -> Path:
-    """The Projects root: parent of the AssemblyZero checkout this script lives in (#4732)."""
-    return Path(__file__).resolve().parent.parent.parent
+    """The first configured Projects root (#4732, #4774)."""
+    from assemblyzero.core.projects_root import projects_roots
+
+    return projects_roots()[0]
 
 
-def checkout_path(repo: str, projects_root: Path | None = None) -> Path:
-    root = default_projects_root() if projects_root is None else projects_root
-    return root / repo
+def checkout_path(
+    repo: str, projects_root: Path | list[Path] | None = None
+) -> Path:
+    """Locate `<repo>` across all configured Projects roots when `projects_root` is None (#4774)."""
+    from assemblyzero.core.projects_root import locate_repo
+
+    if projects_root is None:
+        return locate_repo(repo)
+    if isinstance(projects_root, list):
+        return locate_repo(repo, roots=projects_root)
+    return projects_root / repo
 
 
 def _first_error_line(stderr: str, stdout: str, rc: int) -> str:

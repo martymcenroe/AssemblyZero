@@ -29,9 +29,8 @@ for _p in (str(_REPO_ROOT), str(_TOOLS_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from assemblyzero_config import config
-
 from assemblyzero.core import alert
+from assemblyzero.core.projects_root import locate_repo, projects_roots, spellings
 
 
 class _AlertedHarvestError(RuntimeError):
@@ -255,11 +254,16 @@ def scan_project_permissions(project_path: Path, project_name: str) -> list:
                 f"{type(exc).__name__}: {exc}"
             ) from exc
 
+    root_prefixes: set[str] = set()
+    for root in projects_roots():
+        sp = spellings(root)
+        root_prefixes.update((sp["wsl"], sp["git_bash"], sp["windows"]))
+
     for pattern in allow_patterns:
         if pattern not in assemblyzero_allow:
-            projects_path = config.projects_root_unix()
-            is_generic = project_name.lower() not in pattern.lower() and \
-                         projects_path not in pattern
+            is_generic = project_name.lower() not in pattern.lower() and not any(
+                prefix in pattern for prefix in root_prefixes
+            )
 
             if is_generic:
                 candidates.append(PromotionCandidate(
@@ -341,11 +345,29 @@ def detect_convergent_evolution(all_candidates: list) -> list:
     return all_candidates
 
 
-def harvest_project(project: dict, verbose: bool = False) -> list:
+def resolve_project_path(
+    project: dict, *, roots: list[Path] | None = None
+) -> Path:
+    """Resolve a project-registry entry across all configured Projects roots (#4774).
+
+    Sibling entries written as ``"../<name>"`` in ``.claude/project-registry.json``
+    are located across every root via ``locate_repo`` so a repository moved to a
+    second root is found there and a name held under two roots is refused.
+    Explicit absolute or non-sibling paths resolve relative to ``ASSEMBLYZERO_ROOT``.
+    """
+    raw = str(project["path"]).replace("\\", "/")
+    if raw.startswith("../") and "/" not in raw[3:]:
+        sibling_name = raw[3:] or project["name"]
+        return locate_repo(sibling_name, roots=roots).resolve()
+    return (ASSEMBLYZERO_ROOT / project["path"]).resolve()
+
+
+def harvest_project(
+    project: dict, verbose: bool = False, *, roots: list[Path] | None = None
+) -> list:
     """Harvest promotion candidates from a single project."""
     project_name = project["name"]
-    # #3609: a relative path is relative to the AssemblyZero checkout.
-    project_path = (ASSEMBLYZERO_ROOT / project["path"]).resolve()
+    project_path = resolve_project_path(project, roots=roots)
 
     if not project_path.exists():
         cause = f"registered active project {project_name} path does not exist: {project_path}"

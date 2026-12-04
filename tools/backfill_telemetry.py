@@ -22,6 +22,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from assemblyzero.core import alert
+from assemblyzero.core.projects_root import locate_repo, projects_roots, repositories
 from assemblyzero.telemetry.emitter import _build_event, _get_dynamo_client
 
 
@@ -186,6 +187,58 @@ def parse_workflow_logs(active_dir: Path) -> list[dict]:
     return events
 
 
+def resolve_friction_logs_dir(
+    roots: list[Path] | None = None,
+    *,
+    repo_name: str | None = None,
+) -> Path:
+    """Resolve the friction-logs directory across all configured Projects roots (#4774).
+
+    When ``repo_name`` is given, resolves ``<repo>/logs`` via ``locate_repo`` (refusing
+    if that repo appears under more than one root or if any root is missing).
+    Otherwise scans primary repositories across all roots for a ``logs/`` directory
+    carrying ``friction-*.jsonl`` files, refusing duplicates.
+    """
+    effective = projects_roots() if roots is None else list(roots)
+    if repo_name is not None:
+        return locate_repo(repo_name, roots=effective) / "logs"
+
+    found, twice = repositories(effective)
+    matches = [
+        repo / "logs"
+        for repo in found
+        if (repo / "logs").is_dir() and any((repo / "logs").glob("friction-*.jsonl"))
+    ]
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        joined = ", ".join(str(m) for m in matches)
+        raise RuntimeError(
+            f"friction logs found in multiple repositories ({joined}); pass --friction-logs or --friction-repo"
+        )
+    for name, dup_roots in sorted(twice.items()):
+        if any(
+            (r / name / "logs").is_dir()
+            and any((r / name / "logs").glob("friction-*.jsonl"))
+            for r in dup_roots
+        ):
+            copies = ", ".join(str(r / name) for r in dup_roots)
+            raise RuntimeError(
+                f"the repository {name} carrying friction logs is under more than one Projects root: "
+                f"{copies}; no tool judges it until one copy is removed"
+            )
+    return effective[0] / "logs"
+
+
+def resolve_workflow_logs_dir(
+    roots: list[Path] | None = None,
+    *,
+    repo_name: str = "AssemblyZero",
+) -> Path:
+    """Resolve ``<repo>/logs/active`` across all configured Projects roots (#4774)."""
+    return locate_repo(repo_name, roots=roots) / "logs" / "active"
+
+
 def _run_backfill(args: argparse.Namespace) -> None:
 
     print("Backfill: Parsing historical logs...")
@@ -198,12 +251,20 @@ def _run_backfill(args: argparse.Namespace) -> None:
 
     # 2. Friction logs → approval.permission
     print("\n2. Friction logs (approval.permission):")
-    unleashed_logs = Path.home() / "Projects" / "unleashed" / "logs"
-    all_events.extend(parse_friction_logs(unleashed_logs))
+    friction_logs = (
+        args.friction_logs
+        if getattr(args, "friction_logs", None)
+        else resolve_friction_logs_dir(repo_name=getattr(args, "friction_repo", None))
+    )
+    all_events.extend(parse_friction_logs(friction_logs))
 
     # 3. Workflow logs → workflow.*
     print("\n3. Workflow logs (workflow.*):")
-    active_dir = Path.home() / "Projects" / "AssemblyZero" / "logs" / "active"
+    active_dir = (
+        args.workflow_logs
+        if getattr(args, "workflow_logs", None)
+        else resolve_workflow_logs_dir()
+    )
     all_events.extend(parse_workflow_logs(active_dir))
 
     print(f"\nTotal events to backfill: {len(all_events)}")
@@ -252,6 +313,23 @@ def _run_backfill(args: argparse.Namespace) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Backfill historical logs into telemetry DynamoDB")
     parser.add_argument("--dry-run", action="store_true", help="Preview only, don't write to DynamoDB")
+    parser.add_argument(
+        "--friction-repo",
+        default=None,
+        help="Repository name carrying logs/friction-*.jsonl (located across configured Projects roots)",
+    )
+    parser.add_argument(
+        "--friction-logs",
+        type=Path,
+        default=None,
+        help="Explicit directory containing friction-*.jsonl logs",
+    )
+    parser.add_argument(
+        "--workflow-logs",
+        type=Path,
+        default=None,
+        help="Explicit directory containing workflow active *.jsonl logs",
+    )
     args = parser.parse_args(argv)
     try:
         _run_backfill(args)

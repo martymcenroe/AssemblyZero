@@ -41,9 +41,13 @@ for _p in (str(_REPO_ROOT), str(_TOOLS_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from assemblyzero_config import config
-
 from assemblyzero.core import alert
+from assemblyzero.core.projects_root import (
+    locate_repo,
+    projects_roots,
+    repositories,
+    spellings,
+)
 
 
 class _AlertedPermissionsError(ValueError):
@@ -81,9 +85,14 @@ EMBEDDED_CONTENT_MARKERS = [
 ]
 
 
+def get_projects_roots() -> list[Path]:
+    """Return every configured Projects root (#4774)."""
+    return projects_roots()
+
+
 def get_projects_dir() -> Path:
-    """Get the Projects directory path."""
-    return Path.home() / "Projects"
+    """Get the primary Projects directory path."""
+    return get_projects_roots()[0]
 
 
 def get_master_settings_path() -> Path:
@@ -91,13 +100,16 @@ def get_master_settings_path() -> Path:
     return Path.home() / ".claude" / "settings.local.json"
 
 
-def get_project_settings_path(project_name: str) -> Path:
-    """Get path to project's settings.local.json."""
-    return get_projects_dir() / project_name / ".claude" / "settings.local.json"
+def get_project_settings_path(
+    project_name: str, *, roots: list[Path] | None = None
+) -> Path:
+    """Get path to project's settings.local.json across all Projects roots (#4774)."""
+    effective = get_projects_roots() if roots is None else list(roots)
+    return locate_repo(project_name, roots=effective) / ".claude" / "settings.local.json"
 
 
 def get_projects_level_settings_path() -> Path:
-    """Get path to Projects-level settings.local.json (~/Projects/.claude/)."""
+    """Get path to Projects-level settings.local.json (<root>/.claude/)."""
     return get_projects_dir() / ".claude" / "settings.local.json"
 
 
@@ -411,18 +423,16 @@ def is_session_vend(permission: str) -> tuple[bool, str]:
     if re.search(r'Bash\(git -C /[^ ]+ (status|add|push|pull|fetch|diff|branch|stash|log)\)', permission):
         # These are specific one-off commands, likely vends
         # But we need to be careful - some might be intentional
-        # Only flag if it has a very specific path
-        # Use config for path if available, otherwise fallback to default
-        if config:
-            projects_path = config.projects_root_unix()
-        else:
-            # Derived, never spelled (#3536); a drive path gets the Git Bash spelling
-            projects_path = Path(__file__).resolve().parents[2].as_posix()
-            if projects_path[1:2] == ":":
-                projects_path = "/" + projects_path[0].lower() + projects_path[2:]
-        pattern = rf'Bash\(git -C {re.escape(projects_path)}/[^/]+-\d+ '
-        if re.search(pattern, permission):
-            return True, "git command on worktree (has issue ID)"
+        # Only flag if it targets a worktree path under any configured Projects root (#4774)
+        unix_roots: set[str] = set()
+        for root in get_projects_roots():
+            sp = spellings(root)
+            unix_roots.add(sp["git_bash"])
+            unix_roots.add(sp["wsl"])
+        for projects_path in sorted(unix_roots):
+            pattern = rf'Bash\(git -C {re.escape(projects_path)}/[^/]+-\d+ '
+            if re.search(pattern, permission):
+                return True, "git command on worktree (has issue ID)"
         # Don't flag commands on main project dirs - those might be intentional
 
     # Specific push commands with tracking
@@ -502,17 +512,24 @@ def is_reusable_pattern(permission: str) -> tuple[bool, str]:
     return False, ""
 
 
-def find_all_projects() -> list:
-    """Find all project directories under Projects/ that have settings.local.json."""
-    projects_dir = get_projects_dir()
-    projects = []
+def find_all_projects(*, roots: list[Path] | None = None) -> list[str]:
+    """Find all primary repositories across all Projects roots that have settings.local.json (#4774)."""
+    effective = get_projects_roots() if roots is None else list(roots)
+    found, twice = repositories(effective)
+    if twice:
+        print(
+            "ERROR: duplicate repository name(s) under multiple Projects roots (not judged):",
+            file=sys.stderr,
+        )
+        for name, dup_roots in sorted(twice.items()):
+            copies = ", ".join(str(r / name) for r in dup_roots)
+            print(f"  {name}: {copies}", file=sys.stderr)
 
-    for item in projects_dir.iterdir():
-        if item.is_dir() and not item.name.startswith('.'):
-            settings_path = item / ".claude" / "settings.local.json"
-            if settings_path.exists():
-                projects.append(item.name)
-
+    projects = [
+        repo.name
+        for repo in found
+        if not repo.name.startswith(".") and (repo / ".claude" / "settings.local.json").exists()
+    ]
     return sorted(projects)
 
 

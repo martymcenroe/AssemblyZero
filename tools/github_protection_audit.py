@@ -998,10 +998,20 @@ REQUIRED_HOOKS = [
 ]
 
 
-def run_hook_verification(projects_root: Path) -> list[HookCheck]:
-    """Verify local Claude Code hook protections are intact."""
+def run_hook_verification(
+    projects_root: Path | list[Path] | None = None,
+) -> list[HookCheck]:
+    """Verify local Claude Code hook protections are intact across all Projects roots (#4774)."""
     import re as hook_re
 
+    from assemblyzero.core.projects_root import locate_repo, projects_roots
+
+    roots = (
+        projects_roots()
+        if projects_root is None
+        else ([projects_root] if isinstance(projects_root, Path) else list(projects_root))
+    )
+    projects_root = roots[0]
     results = []
 
     # Find all project directories with .claude/hooks/
@@ -1011,6 +1021,7 @@ def run_hook_verification(projects_root: Path) -> list[HookCheck]:
         projects_root / "Talos",
         projects_root / "Hermes",
     ]
+    project_dirs = [locate_repo(d.name, roots=roots) for d in project_dirs]
 
     for project_dir in project_dirs:
         project_name = project_dir.name
@@ -1533,10 +1544,13 @@ def main() -> int:
 
     # Run hook verification
     if args.hooks:
+        from assemblyzero.core.projects_root import projects_roots
+
         modes.append("hooks")
-        projects_root = Path(__file__).parent.parent.parent  # tools/ -> AssemblyZero/ -> Projects/
-        print(f"Verifying local hook protections in {projects_root}...")
-        hook_results = run_hook_verification(projects_root)
+        roots = projects_roots()
+        roots_desc = ", ".join(str(r) for r in roots)
+        print(f"Verifying local hook protections in {roots_desc}...")
+        hook_results = run_hook_verification(roots)
         h_pass = sum(1 for hc in hook_results if hc.status == "PASS")
         h_fail = sum(1 for hc in hook_results if hc.status == "FAIL")
         print(f"  Done: {h_pass} PASS, {h_fail} FAIL")

@@ -36,10 +36,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from assemblyzero.core import alert
-from assemblyzero.core.projects_root import PROJECTS, spellings
+from assemblyzero.core.projects_root import locate_repo, projects_roots, spellings
 
-# Match repo references in handoff bodies, in each spelling of the Projects root
-# (#3609: derived from where this checkout sits, never written out):
+# Match repo references in handoff bodies, in each spelling of every configured
+# Projects root (#3609, #4774: derived, never written out):
 #   <root>/<repo> as Git Bash and as WSL write it, and <root>\<repo> as Windows
 #   writes it, with or without a trailing separator.
 # We also match bare "Projects/<repo>" since handoffs sometimes use shorthand.
@@ -49,13 +49,47 @@ from assemblyzero.core.projects_root import PROJECTS, spellings
 # #4231: a name followed by ".<ext>" is a file directly under Projects
 # (CLAUDE.md, a .log), never a repository, so it is not captured at all.
 _NOT_A_FILE = r"(?![A-Za-z0-9_-]|\.[A-Za-z0-9])"  # the first branch stops backtracking to "CLAUD"
-_ROOT = spellings(PROJECTS)
-_PATH_PATTERNS = [
-    re.compile(re.escape(_ROOT["wsl"]) + r"/([A-Za-z0-9_-]+)" + _NOT_A_FILE, re.IGNORECASE),
-    re.compile(re.escape(_ROOT["git_bash"]) + r"/([A-Za-z0-9_-]+)" + _NOT_A_FILE, re.IGNORECASE),
-    re.compile(re.escape(_ROOT["windows"]) + r"\\([A-Za-z0-9_-]+)" + _NOT_A_FILE, re.IGNORECASE),
-    re.compile(r"(?<![A-Za-z0-9_-])Projects/([A-Za-z0-9_-]+)" + _NOT_A_FILE),
-]
+# Import-time safe default spellings (checkout parent, reads no config).
+_ROOT = spellings()
+
+
+def _path_patterns_for(roots: list[Path] | None = None) -> list[re.Pattern]:
+    """Compile repo-reference regexes across every configured Projects root (#4774)."""
+    unix_prefixes: list[str] = []
+    win_prefixes: list[str] = []
+    seen_unix: set[str] = set()
+    seen_win: set[str] = set()
+
+    effective = _effective_roots(roots)
+    spelling_sets = [spellings(r) for r in effective]
+    # Include the checkout-derived spellings too so handoffs written before a
+    # root change (or test fixtures using _ROOT) still parse cleanly.
+    spelling_sets.append(_ROOT)
+
+    for sp in spelling_sets:
+        for key in ("wsl", "git_bash"):
+            prefix = sp[key]
+            if prefix not in seen_unix:
+                seen_unix.add(prefix)
+                unix_prefixes.append(prefix)
+        win = sp["windows"]
+        if win not in seen_win:
+            seen_win.add(win)
+            win_prefixes.append(win)
+
+    patterns = [
+        re.compile(re.escape(p) + r"/([A-Za-z0-9_-]+)" + _NOT_A_FILE, re.IGNORECASE)
+        for p in unix_prefixes
+    ]
+    patterns.extend(
+        re.compile(re.escape(p) + r"\\([A-Za-z0-9_-]+)" + _NOT_A_FILE, re.IGNORECASE)
+        for p in win_prefixes
+    )
+    patterns.append(
+        re.compile(r"(?<![A-Za-z0-9_-])Projects/([A-Za-z0-9_-]+)" + _NOT_A_FILE)
+    )
+    return patterns
+
 
 # Marker delimiters for the most-recent handoff inside a handoff-log.md.
 _HANDOFF_START_RE = re.compile(r"<!--\s*handoff-start\s*-->")
@@ -73,12 +107,16 @@ _REPO_DENYLIST = {
 # Hard timeout for any git subprocess call (seconds). Network ops should never block /onboard.
 _GIT_TIMEOUT = 30
 
-# #4231: derived, never spelled. The Projects root is the parent of this
-# repository's root, on Windows and on Ubuntu alike. The old spelled Windows
-# root is a relative path on Linux that never exists, so every repository was
-# skipped and the check printed a silent false clean. #3609 moved the
-# derivation into assemblyzero.core.projects_root.
-PROJECTS_ROOT = PROJECTS
+# Optional single-root test override; None reads assemblyzero.core.projects_root.projects_roots().
+PROJECTS_ROOT: Path | None = None
+
+
+def _effective_roots(roots: list[Path] | None = None) -> list[Path]:
+    if roots is not None:
+        return list(roots)
+    if PROJECTS_ROOT is not None:
+        return [PROJECTS_ROOT]
+    return projects_roots()
 
 
 def extract_handoff_body(text: str) -> str:
@@ -107,7 +145,7 @@ def extract_handoff_body(text: str) -> str:
     return text[start_match.end():last_end.start()]
 
 
-def parse_repo_names(text: str) -> list[str]:
+def parse_repo_names(text: str, *, roots: list[Path] | None = None) -> list[str]:
     """
     Pure regex extraction of repo-like names from text. Does NOT validate
     that the names correspond to real directories -- callers that want a
@@ -116,7 +154,7 @@ def parse_repo_names(text: str) -> list[str]:
     Returns unique names, preserving first-seen order.
     """
     seen: dict[str, None] = {}
-    for pattern in _PATH_PATTERNS:
+    for pattern in _path_patterns_for(roots):
         for match in pattern.finditer(text):
             name = match.group(1)
             if not name or name in _REPO_DENYLIST:
@@ -125,21 +163,22 @@ def parse_repo_names(text: str) -> list[str]:
     return list(seen.keys())
 
 
-def extract_repo_names(text: str) -> list[str]:
+def extract_repo_names(text: str, *, roots: list[Path] | None = None) -> list[str]:
     """
-    Return unique repo names from text that correspond to real directories
-    under PROJECTS_ROOT. Preserves first-seen order.
+    Return unique repo names from text across all configured Projects roots (#4774).
+    Preserves first-seen order.
 
     Worktree-style names (e.g., "AssemblyZero-1077") are normalised to their
-    parent repo when the parent exists; otherwise kept as-is so we don't
-    silently drop genuinely-named repos that happen to end in -NNNN.
+    parent repo when the parent exists under any root; otherwise kept as-is so
+    we don't silently drop genuinely-named repos that happen to end in -NNNN.
     """
-    candidates = parse_repo_names(text)
+    effective = _effective_roots(roots)
+    candidates = parse_repo_names(text, roots=effective)
     seen: dict[str, None] = {}
     for name in candidates:
         # Worktree normalisation: try stripping a "-NNNN" suffix.
         stripped = re.sub(r"-\d+$", "", name)
-        if stripped != name and (PROJECTS_ROOT / stripped).is_dir():
+        if stripped != name and any((root / stripped).is_dir() for root in effective):
             candidate = stripped
         else:
             # #4231: a repository the handoff names that is not here is
@@ -195,9 +234,15 @@ def detect_default_branch(repo: Path) -> str:
     raise RuntimeError(cause)
 
 
-def check_repo_drift(name: str) -> dict:
-    """Return a dict describing drift state for one repo."""
-    path = PROJECTS_ROOT / name
+def check_repo_drift(name: str, *, roots: list[Path] | None = None) -> dict:
+    """Return a dict describing drift state for one repo across all Projects roots (#4774)."""
+    effective = _effective_roots(roots)
+    try:
+        path = locate_repo(name, roots=effective)
+    except RuntimeError as exc:
+        msg = str(exc)
+        status = "duplicate" if "more than one Projects root" in msg else "root_error"
+        return {"name": name, "path": "", "status": status, "error": msg}
     result: dict = {"name": name, "path": str(path)}
 
     if not path.is_dir():
@@ -311,10 +356,13 @@ def format_error_report(report: dict) -> str:
     return "\n".join(lines)
 
 
-def build_report(handoff_text: str) -> dict:
+def build_report(handoff_text: str, *, roots: list[Path] | None = None) -> dict:
     body = extract_handoff_body(handoff_text)
-    names = extract_repo_names(body)
-    repos = [check_repo_drift(name) for name in names]
+    names = extract_repo_names(body) if roots is None else extract_repo_names(body, roots=roots)
+    repos = [
+        check_repo_drift(name) if roots is None else check_repo_drift(name, roots=roots)
+        for name in names
+    ]
     return {"repos": repos, "names_extracted": names}
 
 
