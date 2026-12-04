@@ -22,4 +22,4 @@ New tests, the three parallel-package test files (`test_parallel_module.py`, `te
 
 ## Full unit suite
 
-`PYTHONUNBUFFERED=1 poetry run pytest tests/unit/ -q`, run once after the last code edit: SUITE_RESULT_PENDING.
+`PYTHONUNBUFFERED=1 poetry run pytest tests/unit/ -q -p no:cacheprovider`, run once after the last code edit at commit 361bc30a: 17098 passed, 0 failed, 66 skipped, 7 deselected, 6 xfailed, in 581 seconds.
