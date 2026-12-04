@@ -29,4 +29,4 @@
 
 No version bump (0.1.0).
 
-Full suite: SUITE_PENDING
+Full suite: 17584 passed, 66 skipped, 7 deselected, 6 xfailed in 646.81s, exit 0

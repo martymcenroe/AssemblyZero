@@ -23,4 +23,4 @@ Unpacks of the real function changed to three members, and the marker assertions
 
 `ruff check` per touched file, branch against origin/main: `augment_tests.py` 9/9, `claude_client.py` 1/1, `orchestrator.py` 4/4, `deprecated.py` 0/0, `test_implement_code_timeout.py` 10/10, the other touched tests 0/0, the new test file 0.
 
-Full suite: SUITE_PENDING
+Full suite: 17584 passed, 66 skipped, 7 deselected, 6 xfailed in 646.81s, exit 0
