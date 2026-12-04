@@ -7,7 +7,7 @@ edit. No other unlanded work order names `scaffold_tests.py` or the three test
 files this batch edits; D37 edits `testing/state.py` 237-240, and this batch
 changes only the comment at 375.
 
-Full unit suite: SUITE_PENDING.
+Full unit suite: 17561 passed, 66 skipped, 7 deselected, 6 xfailed, 37 warnings in 624.71s (0:10:24), exit code 0.
 
 ## Issue 3082: the test-file rule reads names and segments
 

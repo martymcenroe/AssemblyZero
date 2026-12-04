@@ -4,7 +4,7 @@ Every new test calls the real scaffolder functions with real plan lists and
 real Section 6 code strings; nothing is mocked. Logs are kept in the batch's
 scratch folder (`data/scratch-2026-12-04-d40/` in the primary checkout).
 
-Full unit suite: SUITE_PENDING.
+Full unit suite: 17561 passed, 66 skipped, 7 deselected, 6 xfailed, 37 warnings in 624.71s (0:10:24), exit code 0.
 
 ## New test file
 
