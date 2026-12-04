@@ -15,8 +15,6 @@ import importlib
 import subprocess
 from pathlib import Path
 
-import pytest
-
 #: The package exports the node function under the module's own name, so
 #: `from ...nodes import cleanup` would give the function.
 n9 = importlib.import_module("assemblyzero.workflows.testing.nodes.cleanup")
@@ -38,17 +36,18 @@ def _state(tmp_path: Path, **overrides) -> dict:
     return state
 
 
-def _is_cleanup_error(raised) -> None:
-    assert type(raised.value).__name__ == "CleanupError", type(raised.value)
+def _assert_halts(result: dict, needle: str) -> None:
+    assert result.get("error_message"), result
+    assert needle in result["error_message"]
+    assert n9.route_after_cleanup(result) == "HALT"
 
 
 class TestRouting:
-    def test_47_no_issue_number_after_n8_raises(self, capsys):
-        with pytest.raises(RuntimeError, match="issue_number") as raised:
-            n9.route_after_document({"issue_number": 0})
-
-        _is_cleanup_error(raised)
-        assert "ERROR" in capsys.readouterr().err
+    def test_47_no_issue_number_after_n8_halts(self, capsys):
+        assert n9.route_after_document({"issue_number": 0}) == "HALT"
+        err = capsys.readouterr().err
+        assert "ERROR" in err
+        assert "issue_number" in err
 
     def test_47_kept_an_issue_number_routes_to_n9(self):
         assert n9.route_after_document({"issue_number": 42}) == "N9_cleanup"
@@ -69,20 +68,16 @@ class TestTheState:
 
         assert seen == {"outcome": "SUCCESS", "final": 96.5, "target": 95}
 
-    def test_72_an_absent_declared_key_raises(self, tmp_path):
+    def test_72_an_absent_declared_key_halts(self, tmp_path):
         state = _state(tmp_path)
         del state["coverage_achieved"]
 
-        with pytest.raises(RuntimeError, match="coverage_achieved") as raised:
-            n9.cleanup(state)
+        result = n9.cleanup(state)
+        _assert_halts(result, "coverage_achieved")
 
-        _is_cleanup_error(raised)
-
-    def test_81_no_repo_root_raises_instead_of_using_the_cwd(self, tmp_path):
-        with pytest.raises(RuntimeError, match="repo_root") as raised:
-            n9.cleanup(_state(tmp_path, repo_root=""))
-
-        _is_cleanup_error(raised)
+    def test_81_no_repo_root_halts_instead_of_using_the_cwd(self, tmp_path):
+        result = n9.cleanup(_state(tmp_path, repo_root=""))
+        _assert_halts(result, "repo_root")
 
 
 class _Summary:
@@ -90,34 +85,31 @@ class _Summary:
 
 
 class TestWorktree:
-    def test_96_a_worktree_that_cannot_be_removed_raises(self, tmp_path, monkeypatch, capsys):
+    def test_96_a_worktree_that_cannot_be_removed_halts(self, tmp_path, monkeypatch, capsys):
         monkeypatch.setattr(n9, "check_pr_merged", lambda url: True)
-        monkeypatch.setattr(n9, "get_worktree_branch", lambda path: "issue-42")
+        monkeypatch.setattr(n9, "get_worktree_branch", lambda repo, path: "issue-42")
 
-        def dirty(path):
+        def dirty(repo, path):
             raise subprocess.CalledProcessError(
                 128, ["git", "worktree", "remove"], stderr="fatal: contains modified files",
             )
 
         monkeypatch.setattr(n9, "remove_worktree", dirty)
 
-        with pytest.raises(RuntimeError, match="modified files") as raised:
-            n9.cleanup(_state(tmp_path, pr_url="https://github.com/o/r/pull/1",
-                              worktree_path=str(tmp_path / "wt")))
+        result = n9.cleanup(_state(tmp_path, pr_url="https://github.com/o/r/pull/1",
+                                   worktree_path=str(tmp_path / "wt")))
 
-        _is_cleanup_error(raised)
+        _assert_halts(result, "modified files")
         assert "ERROR" in capsys.readouterr().err
 
-    def test_103_a_pr_check_that_fails_raises(self, tmp_path, monkeypatch):
+    def test_103_a_pr_check_that_fails_halts(self, tmp_path, monkeypatch):
         def failing(url):
             raise subprocess.TimeoutExpired(cmd=["gh"], timeout=10)
 
         monkeypatch.setattr(n9, "check_pr_merged", failing)
 
-        with pytest.raises(RuntimeError, match="TimeoutExpired") as raised:
-            n9.cleanup(_state(tmp_path, pr_url="https://github.com/o/r/pull/1"))
-
-        _is_cleanup_error(raised)
+        result = n9.cleanup(_state(tmp_path, pr_url="https://github.com/o/r/pull/1"))
+        _assert_halts(result, "TimeoutExpired")
 
     def test_103_kept_a_pr_not_merged_keeps_the_worktree(self, tmp_path, monkeypatch):
         monkeypatch.setattr(n9, "check_pr_merged", lambda url: False)
@@ -126,30 +118,27 @@ class TestWorktree:
 
         assert result["pr_merged"] is False
         assert result["cleanup_skipped_reason"] == "PR not yet merged"
+        assert n9.route_after_cleanup(result) == "end"
 
 
 class TestLineage:
-    def test_123_a_learning_summary_that_fails_raises(self, tmp_path, monkeypatch):
+    def test_123_a_learning_summary_that_fails_halts(self, tmp_path, monkeypatch):
         def failing(*a, **k):
             raise OSError(28, "No space left on device")
 
         monkeypatch.setattr(n9, "write_learning_summary", failing)
 
-        with pytest.raises(RuntimeError, match="No space left") as raised:
-            n9.cleanup(_state(tmp_path))
+        result = n9.cleanup(_state(tmp_path))
+        _assert_halts(result, "No space left")
 
-        _is_cleanup_error(raised)
-
-    def test_138_an_archive_that_produced_nothing_raises(self, tmp_path, monkeypatch):
+    def test_138_an_archive_that_produced_nothing_halts(self, tmp_path, monkeypatch):
         monkeypatch.setattr(n9, "check_pr_merged", lambda url: True)
         monkeypatch.setattr(n9, "archive_lineage", lambda *a, **k: None)
 
-        with pytest.raises(RuntimeError, match="archiv") as raised:
-            n9.cleanup(_state(tmp_path, pr_url="https://github.com/o/r/pull/1"))
+        result = n9.cleanup(_state(tmp_path, pr_url="https://github.com/o/r/pull/1"))
+        _assert_halts(result, "archiv")
 
-        _is_cleanup_error(raised)
-
-    def test_139_an_archive_that_raises_raises(self, tmp_path, monkeypatch):
+    def test_139_an_archive_that_raises_halts(self, tmp_path, monkeypatch):
         monkeypatch.setattr(n9, "check_pr_merged", lambda url: True)
 
         def failing(*a, **k):
@@ -157,10 +146,8 @@ class TestLineage:
 
         monkeypatch.setattr(n9, "archive_lineage", failing)
 
-        with pytest.raises(RuntimeError, match="Permission denied") as raised:
-            n9.cleanup(_state(tmp_path, pr_url="https://github.com/o/r/pull/1"))
-
-        _is_cleanup_error(raised)
+        result = n9.cleanup(_state(tmp_path, pr_url="https://github.com/o/r/pull/1"))
+        _assert_halts(result, "Permission denied")
 
     def test_kept_a_clean_run_writes_the_summary_in_active(self, tmp_path):
         result = n9.cleanup(_state(tmp_path))

@@ -22,7 +22,9 @@ Nodes:
 
 from assemblyzero.workflows.testing.nodes.cleanup import (
     cleanup,
+    route_after_cleanup,
     route_after_document,
+    stop_after_document,
 )
 from assemblyzero.workflows.testing.nodes.completeness_gate import (
     completeness_gate,
@@ -66,5 +68,7 @@ __all__ = [
     "finalize",
     "document",
     "cleanup",
+    "route_after_cleanup",
     "route_after_document",
+    "stop_after_document",
 ]

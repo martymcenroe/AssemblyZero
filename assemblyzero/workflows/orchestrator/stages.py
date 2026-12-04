@@ -1833,8 +1833,10 @@ def _best_measured_attempt(
         newest_seen = True
         # rev-list is newest first, so the tip is shas[0] and the count from
         # the base to shas[i] is len(shas) - i.
+        # #4296: read notes from the same repo _git() queried (cwd when empty).
+        notes_repo = target_repo or "."
         for index, sha in enumerate(shas):
-            measurement = read_measurement(target_repo, sha)
+            measurement = read_measurement(notes_repo, sha)
             if measurement is None:
                 continue
             found = _MeasuredAttempt(
@@ -2569,14 +2571,21 @@ def _delete_landed_working_copies(target_repo: str, issue_number: int, notes: li
         notes.append(f"removed landed working-tree copies: {', '.join(removed)}")
 
 
+def _is_squash_orphan_refusal(exc: Exception) -> bool:
+    """True only when `git branch -d` refused because the branch is not fully merged (#4302)."""
+    if not isinstance(exc, subprocess.CalledProcessError):
+        return False
+    return "not fully merged" in (exc.stderr or "").lower()
+
+
 def _remove_orchestrator_worktrees(
     target_repo: str, issue_number: int, lld_merged: bool, notes: list[str],
 ) -> None:
-    """Closes #1628 / #4602. Remove the LLD and impl worktrees the orchestrator
-    created, reusing cleanup_helpers (plain ``git worktree remove``, no
-    ``--force``; ``git branch -d``, never ``-D``). Logs ERROR, alerts operator,
-    and raises loudly on any branch read, branch delete, or worktree removal
-    failure.
+    """Closes #1628 / #4298 / #4302 / #4602. Remove the LLD and impl worktrees the
+    orchestrator created, reusing cleanup_helpers (plain ``git -C <repo> worktree remove``,
+    no ``--force``; ``git -C <repo> branch -d``, never ``-D``). Logs ERROR, alerts
+    operator, and raises loudly on any branch read, non-orphan branch delete, or
+    worktree removal failure.
     """
     from assemblyzero.workflows.requirements.git_operations import lld_worktree_path_for
     from assemblyzero.workflows.testing.nodes.cleanup_helpers import (
@@ -2585,10 +2594,12 @@ def _remove_orchestrator_worktrees(
         remove_worktree,
     )
 
+    repo_for_git = target_repo or "."
+
     def _remove_with_retry(path, attempts: int = 5, base_delay_s: float = 2.0) -> None:
         for i in range(attempts):
             try:
-                remove_worktree(path)
+                remove_worktree(repo_for_git, path)
                 return
             except Exception:
                 if i == attempts - 1:
@@ -2599,9 +2610,13 @@ def _remove_orchestrator_worktrees(
         lld_wt = lld_worktree_path_for(target_repo, issue_number)
         if Path(lld_wt).is_dir():
             try:
-                branch = get_worktree_branch(lld_wt)
+                branch = get_worktree_branch(target_repo, lld_wt)
             except Exception as exc:
-                cause = f"Failed to read LLD worktree branch for {lld_wt}: {exc}"
+                cause = (
+                    f"Failed to read LLD worktree branch for {lld_wt} "
+                    f"(LLD branch was not checked): {type(exc).__name__}: {exc}"
+                )
+                notes.append(cause)
                 _stages_logger.exception("%s", cause)
                 print(f"ERROR: {cause}", file=sys.stderr)
                 alert_operator(
@@ -2616,6 +2631,7 @@ def _remove_orchestrator_worktrees(
                 notes.append(f"removed LLD worktree {lld_wt}")
             except Exception as exc:
                 cause = f"LLD worktree {lld_wt} not removed after retries: {exc}"
+                notes.append(cause)
                 _stages_logger.exception("%s", cause)
                 print(f"ERROR: {cause}", file=sys.stderr)
                 alert_operator(
@@ -2625,20 +2641,35 @@ def _remove_orchestrator_worktrees(
                     consequence="failing cleanup stage because LLD worktree remains",
                 )
                 raise RuntimeError(cause) from exc
-            if lld_merged and branch:
-                try:
-                    delete_local_branch(branch)
-                except Exception as exc:
-                    cause = f"Failed to delete LLD branch '{branch}': {exc}"
-                    _stages_logger.exception("%s", cause)
-                    print(f"ERROR: {cause}", file=sys.stderr)
-                    alert_operator(
-                        what=f"delete landed LLD branch '{branch}'",
-                        where="assemblyzero/workflows/orchestrator/stages.py _remove_orchestrator_worktrees",
-                        cause=cause,
-                        consequence="failing cleanup stage because LLD branch deletion failed",
+            if lld_merged:
+                if branch:
+                    try:
+                        delete_local_branch(target_repo, branch)
+                    except Exception as exc:
+                        if _is_squash_orphan_refusal(exc):
+                            notes.append(
+                                f"LLD branch -d left for /cleanup (squash orphan): {exc}"
+                            )
+                        else:
+                            cause = (
+                                f"Failed to delete LLD branch '{branch}': "
+                                f"{type(exc).__name__}: {exc}"
+                            )
+                            notes.append(cause)
+                            _stages_logger.exception("%s", cause)
+                            print(f"ERROR: {cause}", file=sys.stderr)
+                            alert_operator(
+                                what=f"delete landed LLD branch '{branch}'",
+                                where="assemblyzero/workflows/orchestrator/stages.py _remove_orchestrator_worktrees",
+                                cause=cause,
+                                consequence="failing cleanup stage because LLD branch deletion failed",
+                            )
+                            raise RuntimeError(cause) from exc
+                else:
+                    notes.append(
+                        f"no branch found for LLD worktree {lld_wt}; "
+                        "LLD branch deletion skipped"
                     )
-                    raise RuntimeError(cause) from exc
 
     impl_wt = worktree_path_for(issue_number, target_repo or None)
     if Path(impl_wt).is_dir():
@@ -2647,6 +2678,7 @@ def _remove_orchestrator_worktrees(
             notes.append(f"removed impl worktree {impl_wt}")
         except Exception as exc:
             cause = f"impl worktree {impl_wt} not removed after retries: {exc}"
+            notes.append(cause)
             _stages_logger.exception("%s", cause)
             print(f"ERROR: {cause}", file=sys.stderr)
             alert_operator(
@@ -2712,8 +2744,19 @@ def run_cleanup_stage(state: OrchestrationState) -> OrchestrationState:
     if lld_merged and target_repo:
         _delete_landed_working_copies(target_repo, issue_number, notes)
 
-    # #1628: remove the worktrees (LLD branch -d attempted only if its PR merged).
-    _remove_orchestrator_worktrees(target_repo, issue_number, lld_merged, notes)
+    # #1628 / #4302: remove the worktrees (LLD branch -d attempted only if its PR merged).
+    worktree_alerted = False
+    try:
+        _remove_orchestrator_worktrees(target_repo, issue_number, lld_merged, notes)
+    except RuntimeError as exc:
+        failure_reasons.append(str(exc))
+        worktree_alerted = True
+        alert_operator(
+            what=f"clean up worktrees for issue #{issue_number}",
+            where="assemblyzero/workflows/orchestrator/stages.py run_cleanup_stage",
+            cause=str(exc),
+            consequence="cleanup stage failed; routing to terminal halt",
+        )
 
     for note in notes:
         print(f"    [cleanup] {note}")
@@ -2723,12 +2766,13 @@ def run_cleanup_stage(state: OrchestrationState) -> OrchestrationState:
     if not landed:
         _stages_logger.error("Cleanup stage failed for issue #%s: %s", issue_number, error_message)
         print(f"ERROR: Cleanup stage failed for issue #{issue_number}: {error_message}", file=sys.stderr)
-        alert_operator(
-            what=f"confirm landings in cleanup stage for issue #{issue_number}",
-            where="assemblyzero/workflows/orchestrator/stages.py run_cleanup_stage",
-            cause=error_message,
-            consequence="cleanup stage failed; routing to terminal halt",
-        )
+        if not worktree_alerted:
+            alert_operator(
+                what=f"confirm landings in cleanup stage for issue #{issue_number}",
+                where="assemblyzero/workflows/orchestrator/stages.py run_cleanup_stage",
+                cause=error_message,
+                consequence="cleanup stage failed; routing to terminal halt",
+            )
 
     result = _make_stage_result(
         status="passed" if landed else "failed",

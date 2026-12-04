@@ -27,14 +27,14 @@ class TestWorktreeAndBranch:
     def test_101_kept_an_absent_worktree_is_false(self, tmp_path):
         """Won't do (compliant as found): absent is the documented False, and
         N9 reads it as already removed."""
-        assert ch.remove_worktree(tmp_path / "gone") is False
+        assert ch.remove_worktree(tmp_path, tmp_path / "gone") is False
 
     def test_144_a_failed_worktree_list_raises(self, monkeypatch, capsys):
         monkeypatch.setattr(ch, "run_command", lambda *a, **k: _done(
             128, stderr="fatal: not a git repository"))
 
         with pytest.raises(subprocess.CalledProcessError) as raised:
-            ch.get_worktree_branch("/work/tree")
+            ch.get_worktree_branch("/repo", "/work/tree")
 
         assert raised.value.returncode == 128
         assert "not a git repository" in raised.value.stderr
@@ -44,7 +44,7 @@ class TestWorktreeAndBranch:
         monkeypatch.setattr(ch, "run_command", lambda *a, **k: _done(
             0, stdout="worktree /other\nbranch refs/heads/main\n"))
 
-        assert ch.get_worktree_branch("/work/tree") is None
+        assert ch.get_worktree_branch("/repo", "/work/tree") is None
 
     def test_193_a_branch_delete_refused_for_another_reason_raises(self, monkeypatch):
         """git's own words for a branch checked out elsewhere start
@@ -57,7 +57,7 @@ class TestWorktreeAndBranch:
         monkeypatch.setattr(ch, "run_command", refusing)
 
         with pytest.raises(subprocess.CalledProcessError):
-            ch.delete_local_branch("issue-7")
+            ch.delete_local_branch("/repo", "issue-7")
 
     def test_193_kept_git_saying_not_found_is_false(self, monkeypatch):
         def not_found(*a, **k):
@@ -65,7 +65,7 @@ class TestWorktreeAndBranch:
 
         monkeypatch.setattr(ch, "run_command", not_found)
 
-        assert ch.delete_local_branch("issue-7") is False
+        assert ch.delete_local_branch("/repo", "issue-7") is False
 
     def test_193_another_branchs_not_found_is_not_this_ones(self, monkeypatch):
         def other(*a, **k):
@@ -74,7 +74,7 @@ class TestWorktreeAndBranch:
         monkeypatch.setattr(ch, "run_command", other)
 
         with pytest.raises(subprocess.CalledProcessError):
-            ch.delete_local_branch("issue-7")
+            ch.delete_local_branch("/repo", "issue-7")
 
 
 class TestLineage:

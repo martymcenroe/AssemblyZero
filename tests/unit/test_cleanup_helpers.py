@@ -95,14 +95,16 @@ class TestRemoveWorktree:
     def test_remove_worktree_success(
         self, mock_run: MagicMock, tmp_path: Path
     ) -> None:
-        """T100: git worktree remove succeeds, returns True."""
+        """T100: git -C <repo> worktree remove succeeds, returns True."""
+        repo_dir = tmp_path / "repo"
+        repo_dir.mkdir()
         worktree_dir = tmp_path / "worktree"
         worktree_dir.mkdir()
         mock_run.return_value = MagicMock(returncode=0, stdout="", stderr="")
-        result = remove_worktree(worktree_dir)
+        result = remove_worktree(repo_dir, worktree_dir)
         assert result is True
         mock_run.assert_called_once_with(
-            ["git", "worktree", "remove", str(worktree_dir)],
+            ["git", "-C", str(repo_dir), "worktree", "remove", str(worktree_dir)],
             capture_output=True,
             text=True,
             timeout=SUBPROCESS_TIMEOUT,
@@ -110,7 +112,7 @@ class TestRemoveWorktree:
 
     def test_remove_worktree_nonexistent(self, tmp_path: Path) -> None:
         """T110: Worktree path doesn't exist, returns False."""
-        result = remove_worktree(tmp_path / "nonexistent")
+        result = remove_worktree(tmp_path, tmp_path / "nonexistent")
         assert result is False
 
 
@@ -120,7 +122,7 @@ class TestGetWorktreeBranch:
     def test_get_worktree_branch_found(
         self, mock_run: MagicMock, tmp_path: Path
     ) -> None:
-        """T120: Extracts branch name from git worktree list."""
+        """T120: Extracts branch name from git -C <repo> worktree list."""
         # Use a real tmp_path so Path.resolve() produces a stable result
         worktree_dir = tmp_path / "AssemblyZero-180"
         worktree_dir.mkdir()
@@ -143,7 +145,7 @@ class TestGetWorktreeBranch:
         mock_run.return_value = MagicMock(
             stdout=porcelain_output, stderr="", returncode=0
         )
-        result = get_worktree_branch(str(worktree_dir))
+        result = get_worktree_branch(main_dir, str(worktree_dir))
         assert result == "issue-180-cleanup"
 
     @patch("assemblyzero.workflows.testing.nodes.cleanup_helpers.run_command")
@@ -158,7 +160,10 @@ class TestGetWorktreeBranch:
         mock_run.return_value = MagicMock(
             stdout=porcelain_output, stderr="", returncode=0
         )
-        result = get_worktree_branch("/home/user/Projects/unknown-worktree")
+        result = get_worktree_branch(
+            "/home/user/Projects/AssemblyZero",
+            "/home/user/Projects/unknown-worktree",
+        )
         assert result is None
 
 
@@ -166,12 +171,12 @@ class TestGetWorktreeBranch:
 class TestDeleteLocalBranch:
     @patch("assemblyzero.workflows.testing.nodes.cleanup_helpers.run_command")
     def test_delete_local_branch_success(self, mock_run: MagicMock) -> None:
-        """T140: git branch -D succeeds, returns True."""
+        """T140: git -C <repo> branch -d succeeds, returns True."""
         mock_run.return_value = MagicMock(returncode=0, stdout="", stderr="")
-        result = delete_local_branch("issue-180-cleanup")
+        result = delete_local_branch("/repo", "issue-180-cleanup")
         assert result is True
         mock_run.assert_called_once_with(
-            ["git", "branch", "-d", "issue-180-cleanup"],
+            ["git", "-C", "/repo", "branch", "-d", "issue-180-cleanup"],
             capture_output=True,
             text=True,
             check=True,
@@ -183,10 +188,10 @@ class TestDeleteLocalBranch:
         """T150: Branch doesn't exist, returns False."""
         mock_run.side_effect = subprocess.CalledProcessError(
             returncode=1,
-            cmd=["git", "branch", "-d", "nonexistent"],
+            cmd=["git", "-C", "/repo", "branch", "-d", "nonexistent"],
             stderr="error: branch 'nonexistent' not found.",
         )
-        result = delete_local_branch("nonexistent")
+        result = delete_local_branch("/repo", "nonexistent")
         assert result is False
 
 
