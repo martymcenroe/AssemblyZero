@@ -96,15 +96,28 @@ def print_table(entries: list[ReviewLogEntry], verbose: bool = False) -> None:
     print(f"Total: {len(entries)} entries")
 
 
-def _parse_live_entry(line: str, log_path: Path, line_no: int) -> dict:
-    """Parse one live JSONL line or raise ValueError loudly (#4128)."""
+def _line_number(log_path: Path, line_start: int) -> int:
+    """The 1-based line number, counted from the start of the file, of the
+    line that begins at byte offset ``line_start`` (#3280)."""
+    with open(log_path, "rb") as f:
+        return f.read(line_start).count(b"\n") + 1
+
+
+def _parse_live_entry(line: bytes, log_path: Path, line_start: int) -> dict:
+    """Parse one complete live JSONL line or raise ValueError loudly (#4128).
+
+    ``line_start`` is the line's byte offset; the error names its line number
+    counted from the start of the file, not from where the read began (#3280).
+    """
     try:
         entry = json.loads(line)
     except ValueError as exc:
+        line_no = _line_number(log_path, line_start)
         cause = f"unparseable JSON in {log_path} at line {line_no}: {exc}"
         print(f"ERROR: {cause}", file=sys.stderr)
         raise ValueError(cause) from exc
     if not isinstance(entry, dict):
+        line_no = _line_number(log_path, line_start)
         cause = f"non-object JSON entry in {log_path} at line {line_no}: {type(entry).__name__}"
         print(f"ERROR: {cause}", file=sys.stderr)
         raise ValueError(cause)  # noqa: TRY004
@@ -112,17 +125,28 @@ def _parse_live_entry(line: str, log_path: Path, line_no: int) -> dict:
 
 
 def _read_new_lines(log_path: Path, last_position: int, verbose: bool) -> int:
-    """Read and print new JSONL entries appended after last_position."""
+    """Print the JSONL entries appended after byte offset ``last_position``.
+
+    Returns the byte offset just past the last complete line consumed. A last
+    line with no newline yet is a write still in progress: it is left unread
+    and its start is returned, so the next read retries it from there rather
+    than failing on it or passing it by (#3280). A complete line that does not
+    parse raises.
+    """
     if not log_path.exists():
         return last_position
-    with open(log_path, encoding="utf-8") as f:
+    position = last_position
+    with open(log_path, "rb") as f:
         f.seek(last_position)
-        for offset, raw_line in enumerate(f, start=1):
+        for raw_line in f:
+            if not raw_line.endswith(b"\n"):
+                break
             stripped = raw_line.strip()
             if stripped:
-                entry = _parse_live_entry(stripped, log_path, offset)
+                entry = _parse_live_entry(stripped, log_path, position)
                 print_entry(entry, verbose)
-        return f.tell()
+            position += len(raw_line)
+    return position
 
 
 def watch_live(log_path: Path, verbose: bool = False) -> None:

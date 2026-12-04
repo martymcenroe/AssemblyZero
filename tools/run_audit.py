@@ -15,6 +15,12 @@ Usage:
     poetry run python tools/run_audit.py                    # all 6 audits
     poetry run python tools/run_audit.py 0834 0836          # specific audits
     poetry run python tools/run_audit.py --repo /path/to/X  # target repo
+
+Exit codes (#3229):
+    0  every selected audit ran and none failed (warnings are named, not failures)
+    1  an audit failed or errored, or the target is missing or not a git work tree
+    2  a CRITICAL finding
+    3  nothing failed, but at least one audit was skipped, so not every check ran
 """
 
 import argparse
@@ -59,6 +65,9 @@ class AuditResult:
     status: str  # PASS, FAIL, WARN, SKIP, ERROR
     findings: list[AuditFinding] = field(default_factory=list)
 
+
+# Every status an audit can end in, each counted in the terminal summary (#3229)
+AUDIT_STATUSES = ("PASS", "FAIL", "WARN", "SKIP", "ERROR")
 
 # Severity ordering for sorting
 SEVERITY_ORDER = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3, "INFO": 4}
@@ -334,15 +343,15 @@ def check_0834_worktree_hygiene(repo_root: Path) -> AuditResult:
 def check_0836_gitignore_consistency(repo_root: Path) -> AuditResult:
     """0836: Gitignore consistency — verify mandatory security patterns.
 
-    Reads .gitignore and verifies security-critical patterns are present.
-    Also checks git ls-files for accidentally tracked secrets.
+    Reads the repository's own .gitignore and verifies security-critical
+    patterns are present. A .gitignore outside the repository is never read:
+    it is not in the repository's history and does not travel with a clone,
+    so it cannot make the repository compliant (#3227). Also checks git
+    ls-files for accidentally tracked secrets.
     """
     result = AuditResult(audit_id="0836", name="Gitignore Consistency", status="PASS")
 
     gitignore_path = repo_root / ".gitignore"
-
-    # Also check parent .gitignore (Projects/.gitignore)
-    parent_gitignore = repo_root.parent / ".gitignore"
 
     gitignore_content = ""
     if gitignore_path.exists():
@@ -356,27 +365,6 @@ def check_0836_gitignore_consistency(repo_root: Path) -> AuditResult:
                 where="tools/run_audit.py check_0836_gitignore_consistency",
                 cause=msg,
                 consequence="audit 0836 marked ERROR rather than reporting missing patterns",
-                repo=str(repo_root),
-            )
-            result.status = "ERROR"
-            result.findings.append(AuditFinding(
-                severity="HIGH",
-                audit_id="0836",
-                message=msg,
-            ))
-            return result
-
-    if parent_gitignore.exists():
-        try:
-            gitignore_content += "\n" + parent_gitignore.read_text(encoding="utf-8")
-        except OSError as exc:
-            msg = f"Cannot read parent .gitignore ({parent_gitignore}): {exc}"
-            print(f"ERROR: [0836] {msg}", file=sys.stderr)
-            alert.alert_operator(
-                what=f"read parent .gitignore ({parent_gitignore})",
-                where="tools/run_audit.py check_0836_gitignore_consistency",
-                cause=msg,
-                consequence="audit 0836 marked ERROR rather than ignoring unreadable parent .gitignore",
                 repo=str(repo_root),
             )
             result.status = "ERROR"
@@ -410,7 +398,11 @@ def check_0836_gitignore_consistency(repo_root: Path) -> AuditResult:
                 severity="HIGH",
                 audit_id="0836",
                 message=f"Missing security pattern: {pattern}",
-                details="Add this pattern to .gitignore to prevent accidental commits.",
+                details=(
+                    "Add this pattern to the repository's own .gitignore; a "
+                    "pattern in a .gitignore outside the repository does not "
+                    "travel with a clone."
+                ),
             ))
 
     # Check for tracked secrets via git ls-files
@@ -860,10 +852,15 @@ def format_markdown_report(
         "|-------|--------|----------|",
     ]
 
-    # Summary table
+    # Summary table. A skipped audit checked nothing, so it is never "Clean"
+    # (#3229): its cell says it did not run, and why.
     for r in results:
-        finding_count = len([f for f in r.findings if f.severity != "INFO"])
-        summary = f"{finding_count} finding(s)" if finding_count else "Clean"
+        if r.status == "SKIP":
+            reasons = "; ".join(f.message for f in r.findings)
+            summary = f"Not run: {reasons}" if reasons else "Not run"
+        else:
+            finding_count = len([f for f in r.findings if f.severity != "INFO"])
+            summary = f"{finding_count} finding(s)" if finding_count else "Clean"
         lines.append(f"| {r.audit_id} {r.name} | {r.status} | {summary} |")
 
     lines.append("")
@@ -921,8 +918,8 @@ def format_markdown_report(
 # CLI
 # ---------------------------------------------------------------------------
 
-def main() -> int:
-    """CLI entry point for standalone audit runner."""
+def _build_parser() -> argparse.ArgumentParser:
+    """The command line, shared by ``main`` and the telemetry entry point."""
     parser = argparse.ArgumentParser(
         description="Run mechanical audit checks without Claude tokens",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -949,8 +946,19 @@ def main() -> int:
         action="store_true",
         help="Print report to stdout without saving to file",
     )
+    return parser
 
-    args = parser.parse_args()
+
+def _target_repo_name(argv: list[str]) -> str:
+    """The audited repository's name, resolved from ``--repo`` exactly as
+    ``main`` resolves it, so telemetry names the repository audited (#3230)."""
+    args = _build_parser().parse_args(argv)
+    return Path(args.repo).resolve().name
+
+
+def main() -> int:
+    """CLI entry point for standalone audit runner."""
+    args = _build_parser().parse_args()
 
     repo_root = Path(args.repo).resolve()
     if not repo_root.exists():
@@ -961,6 +969,29 @@ def main() -> int:
             where="tools/run_audit.py main",
             cause=msg,
             consequence="audit run aborted with exit code 1",
+        )
+        return 1
+
+    # An ordinary directory would get a report on five audits as if it were
+    # a repository (#3230).
+    proc = subprocess.run(
+        ["git", "rev-parse", "--is-inside-work-tree"],
+        cwd=str(repo_root),
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    if proc.returncode != 0 or proc.stdout.strip() != "true":
+        git_said = proc.stderr.strip() or proc.stdout.strip()
+        msg = f"Repository path is not a git work tree: {repo_root} (git rev-parse: {git_said})"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"confirm {repo_root} is a git repository",
+            where="tools/run_audit.py main",
+            cause=msg,
+            consequence="audit run aborted with exit code 1",
+            repo=str(repo_root),
         )
         return 1
 
@@ -1028,8 +1059,14 @@ def main() -> int:
         output_path.write_text(report, encoding="utf-8")
         print(f"Report saved: {output_path}")
 
-    # Print summary
-    failed = sum(1 for r in results if r.status in ("FAIL", "ERROR"))
+    # Print summary: every status counted, so a skip or a warning is never
+    # covered by a pass (#3229).
+    counts = {status: sum(1 for r in results if r.status == status) for status in AUDIT_STATUSES}
+    print(
+        f"\n{len(results)} audit(s): {counts['PASS']} passed, {counts['FAIL']} failed, "
+        f"{counts['WARN']} warned, {counts['SKIP']} skipped, {counts['ERROR']} errored."
+    )
+    failed = counts["FAIL"] + counts["ERROR"]
     critical = sum(1 for r in results for f in r.findings if f.severity == "CRITICAL")
 
     if critical:
@@ -1056,6 +1093,19 @@ def main() -> int:
             repo=str(repo_root),
         )
         return 1
+    if counts["SKIP"]:
+        skipped = ", ".join(r.audit_id for r in results if r.status == "SKIP")
+        msg = (
+            f"NOT VERIFIED: {counts['SKIP']} audit(s) skipped ({skipped}); "
+            "a skipped check did not run, so the run is not a pass."
+        )
+        print(f"\n{msg}")
+        print(f"WARNING: {msg}", file=sys.stderr)
+        return 3
+    if counts["WARN"]:
+        warned = ", ".join(r.audit_id for r in results if r.status == "WARN")
+        print(f"\nNo audit failed; {counts['WARN']} audit(s) warned ({warned}).")
+        return 0
     print("\nAll audits passed.")
     return 0
 
@@ -1079,5 +1129,9 @@ def _cli_entry() -> int:
 
 
 if __name__ == "__main__":
-    with track_tool("run_audit", repo="AssemblyZero"):
-        sys.exit(_cli_entry())
+    # Exit after the block closes: a SystemExit raised inside it is not an
+    # Exception, so track_tool would record neither tool.complete nor the
+    # duration.
+    with track_tool("run_audit", repo=_target_repo_name(sys.argv[1:])):
+        exit_code = _cli_entry()
+    sys.exit(exit_code)

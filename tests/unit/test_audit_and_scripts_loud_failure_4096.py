@@ -45,6 +45,13 @@ def _make_executable(path: Path, body: str) -> Path:
     return path
 
 
+def _git_init(path: Path) -> Path:
+    """A real git repository: run_audit refuses a target that is not one (#3230)."""
+    path.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q", str(path)], check=True, capture_output=True)
+    return path
+
+
 def _make_alert_recorder(tmp_path: Path) -> tuple[Path, Path]:
     log_file = tmp_path / "recorded-alerts.log"
     recorder = _make_executable(
@@ -198,27 +205,20 @@ class TestRunAuditLoudFailure:
         assert "ERROR: [0836]" in capsys.readouterr().err
         assert operator_alerts
 
-    def test_site_277_parent_gitignore_unreadable_marks_error_and_alerts(
-        self, tmp_path, monkeypatch, capsys, operator_alerts
+    def test_site_277_parent_gitignore_is_never_read(
+        self, tmp_path, capsys, operator_alerts
     ) -> None:
-        parent_gi = tmp_path / ".gitignore"
-        parent_gi.write_text(".env\n", encoding="utf-8")
-        repo = tmp_path / "subrepo"
-        repo.mkdir()
-        (repo / ".gitignore").write_text(".env\n", encoding="utf-8")
+        # #3227 removed the parent read this site guarded. A parent .gitignore
+        # that cannot be read as a file (here a directory) must not touch the
+        # repository's verdict, which comes from its own .gitignore alone.
+        (tmp_path / ".gitignore").mkdir()
+        repo = _git_init(tmp_path / "subrepo")
+        (repo / ".gitignore").write_text("\n".join(run_audit.SECURITY_PATTERNS), encoding="utf-8")
 
-        orig_read_text = Path.read_text
-
-        def fail_parent(self, *a, **k):
-            if self == parent_gi:
-                raise PermissionError("parent blocked")
-            return orig_read_text(self, *a, **k)
-
-        monkeypatch.setattr(Path, "read_text", fail_parent)
         res = run_audit.check_0836_gitignore_consistency(repo)
-        assert res.status == "ERROR"
-        assert "ERROR: [0836]" in capsys.readouterr().err
-        assert operator_alerts
+        assert res.status == "PASS"
+        assert "ERROR: [0836]" not in capsys.readouterr().err
+        assert operator_alerts == []
 
     def test_site_317_git_ls_files_nonzero_marks_error_and_alerts(
         self, tmp_path, monkeypatch, capsys, operator_alerts
@@ -331,6 +331,7 @@ class TestRunAuditLoudFailure:
             "0832",
             ("Cost Optimization", mock.Mock(side_effect=RuntimeError("check exploded"))),
         )
+        _git_init(tmp_path)
         monkeypatch.setattr(sys, "argv", ["run_audit.py", "0832", "--repo", str(tmp_path), "--no-save"])
         rc = run_audit.main()
         assert rc == 1
@@ -348,6 +349,7 @@ class TestRunAuditLoudFailure:
             findings=[run_audit.AuditFinding(severity="CRITICAL", audit_id="0836", message="SECRET TRACKED")],
         )
         monkeypatch.setitem(run_audit.AUDIT_REGISTRY, "0836", ("Gitignore Consistency", lambda _r: crit))
+        _git_init(tmp_path)
         monkeypatch.setattr(sys, "argv", ["run_audit.py", "0836", "--repo", str(tmp_path), "--no-save"])
         rc = run_audit.main()
         assert rc == 2
@@ -364,6 +366,7 @@ class TestRunAuditLoudFailure:
             findings=[run_audit.AuditFinding(severity="HIGH", audit_id="0837", message="No README")],
         )
         monkeypatch.setitem(run_audit.AUDIT_REGISTRY, "0837", ("README Compliance", lambda _r: fail))
+        _git_init(tmp_path)
         monkeypatch.setattr(sys, "argv", ["run_audit.py", "0837", "--repo", str(tmp_path), "--no-save"])
         rc = run_audit.main()
         assert rc == 1
