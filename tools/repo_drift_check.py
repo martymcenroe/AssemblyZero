@@ -9,14 +9,20 @@ recovery is more expensive.
 
 This tool:
   1. Reads a handoff file (a single handoff body OR a handoff-log.md)
-  2. Extracts repo references from path patterns
+  2. Extracts repo references from path patterns, and (#3226) every bare name
+     that is a git repository under a Projects root ("AssemblyZero/data/...",
+     a status-table cell)
   3. For each unique repo: git fetch (timeout-bounded), then count drift commits
   4. Reports per-repo drift behind/ahead of origin
 
 Output formats:
   - Default: human-readable text (one line per repo with drift)
-  - --json:  machine-readable JSON for skill consumption
-  - --quiet: only emit if drift is non-zero (text mode only)
+  - --json:  machine-readable JSON for skill consumption, with
+             "candidates_seen" (#3226)
+  - --quiet: text mode; prints the drift lines only, never the in-sync list
+  - Every text mode ends with one "Checked N repositories ..." line naming what
+    was checked and how many candidate names were seen (#3226), unless a repo
+    could not be checked: that run's failure goes to stderr (#1566)
 
 Exit codes:
   0 -- ran successfully (regardless of whether drift was found)
@@ -29,7 +35,9 @@ Usage:
 """
 import argparse
 import json
+import os
 import re
+import string
 import subprocess
 import sys
 from pathlib import Path
@@ -163,17 +171,77 @@ def parse_repo_names(text: str, *, roots: list[Path] | None = None) -> list[str]
     return list(seen.keys())
 
 
+# The characters of a repo directory name, as in the path patterns above.
+_NAME_CHARS = frozenset(string.ascii_letters + string.digits + "_-")
+
+
+def parse_bare_names(text: str) -> list[str]:
+    """Every distinct run of repo-name characters in the text, first-seen order (#3226).
+
+    Handoffs name repositories without a Projects prefix: repo-relative paths
+    ("AssemblyZero/data/...") and bare names in status tables. This proposes
+    every word as a candidate; `extract_repo_names` keeps only the ones that are
+    git repositories under a Projects root. A run followed by ".<alnum>" is a
+    file name (CLAUDE.md) and is not proposed.
+    """
+    seen: dict[str, None] = {}
+    i, n = 0, len(text)
+    while i < n:
+        if text[i] not in _NAME_CHARS:
+            i += 1
+            continue
+        j = i
+        while j < n and text[j] in _NAME_CHARS:
+            j += 1
+        name = text[i:j]
+        is_file = j + 1 < n and text[j] == "." and text[j + 1].isalnum()
+        if not is_file and name not in _REPO_DENYLIST:
+            seen.setdefault(name, None)
+        i = j
+    return list(seen.keys())
+
+
+def _is_repo_under(name: str, roots: list[Path]) -> bool:
+    """True when <root>/<name> is a git repository or worktree under any root.
+
+    os.path functions return False on any OS error (a name too long for the
+    file system), which is the right answer for a word that is not a repo.
+    """
+    return any(
+        os.path.isdir(root / name) and os.path.exists(root / name / ".git")
+        for root in roots
+    )
+
+
+def _extract(text: str, roots: list[Path]) -> tuple[list[str], int]:
+    """Return (repo names, number of distinct candidate names seen) (#3226)."""
+    prefixed = parse_repo_names(text, roots=roots)
+    bare = parse_bare_names(text)
+    candidates_seen = len(dict.fromkeys(prefixed + bare))
+    # A path-prefixed name is kept even when it is not here, so it is reported
+    # missing (#4231). A bare name is a repo only when it is one on disk: the
+    # words "CLAUDE", "data", "docs" and "main" are not.
+    prefixed_set = set(prefixed)
+    resolved_bare = [
+        name for name in bare if name not in prefixed_set and _is_repo_under(name, roots)
+    ]
+    return _normalise(prefixed + resolved_bare, roots), candidates_seen
+
+
 def extract_repo_names(text: str, *, roots: list[Path] | None = None) -> list[str]:
     """
     Return unique repo names from text across all configured Projects roots (#4774).
-    Preserves first-seen order.
+    Preserves first-seen order: path-prefixed names first, then bare names that
+    are git repositories under a root (#3226).
 
     Worktree-style names (e.g., "AssemblyZero-1077") are normalised to their
     parent repo when the parent exists under any root; otherwise kept as-is so
     we don't silently drop genuinely-named repos that happen to end in -NNNN.
     """
-    effective = _effective_roots(roots)
-    candidates = parse_repo_names(text, roots=effective)
+    return _extract(text, _effective_roots(roots))[0]
+
+
+def _normalise(candidates: list[str], effective: list[Path]) -> list[str]:
     seen: dict[str, None] = {}
     for name in candidates:
         # Worktree normalisation: try stripping a "-NNNN" suffix.
@@ -356,14 +424,34 @@ def format_error_report(report: dict) -> str:
     return "\n".join(lines)
 
 
+def format_checked_line(report: dict) -> str:
+    """One line naming what was checked and how much the extractor saw (#3226).
+
+    Two repos checked clean and three repos checked clean used to print the
+    same nothing under --quiet; this line is what tells them apart.
+    """
+    names = report["names_extracted"]
+    seen = report["candidates_seen"]
+    if not names:
+        return (
+            f"Checked 0 repositories named in the handoff "
+            f"({seen} candidate names seen, none is a repository)."
+        )
+    noun = "repository" if len(names) == 1 else "repositories"
+    return (
+        f"Checked {len(names)} {noun} named in the handoff: {', '.join(names)} "
+        f"({seen} candidate names seen, {len(names)} resolved to {noun})."
+    )
+
+
 def build_report(handoff_text: str, *, roots: list[Path] | None = None) -> dict:
     body = extract_handoff_body(handoff_text)
-    names = extract_repo_names(body) if roots is None else extract_repo_names(body, roots=roots)
+    names, candidates_seen = _extract(body, _effective_roots(roots))
     repos = [
         check_repo_drift(name) if roots is None else check_repo_drift(name, roots=roots)
         for name in names
     ]
-    return {"repos": repos, "names_extracted": names}
+    return {"repos": repos, "names_extracted": names, "candidates_seen": candidates_seen}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -397,6 +485,11 @@ def main(argv: list[str] | None = None) -> int:
     # #1566: failures to CHECK always reach stderr, in every mode — --quiet
     # only quiets the answer, never the "I couldn't do my job" signal.
     error_text = format_error_report(report)
+    if not args.json and not error_text:
+        # #3226: say what was looked at, in every text mode, --quiet included.
+        # Not when a repo could not be checked: "Checked" would then read as
+        # clean, and that run's answer is the stderr report and exit code.
+        print(format_checked_line(report))
     if error_text:
         print(error_text, file=sys.stderr)
         alert.alert_operator(
