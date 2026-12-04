@@ -1695,9 +1695,11 @@ def check_import_targets_exist(
                 continue
             checked.add(module_path)
 
-            # Skip stdlib and common third-party
+            # Skip stdlib (#2946: the interpreter's own list, not a hand-typed
+            # subset) unless the repo owns a package of that name, which is
+            # judged against the checkout like any other first-party import.
             top_level = module_path.split(".")[0]
-            if top_level in _KNOWN_STDLIB_TOPS:
+            if top_level in _STDLIB_MODULE_NAMES and top_level not in first_party_tops:
                 continue
 
             # Only validate internal imports (heuristic: contains a dot
@@ -5207,7 +5209,6 @@ def _resolves_on_base(
     return False
 
 
-# Common stdlib top-level module names (subset for fast rejection)
 def _pyproject_declared_package(repo_root: Path) -> set[str]:
     """Package names the repo DECLARES it ships (#2412).
 
@@ -5405,20 +5406,6 @@ def _probe_target_env(repo_root: Path, tops: list[str]) -> dict[str, bool]:
             f"{where} printed {last[:200]!r}, which is not a JSON object"
         )
     return {str(k): bool(v) for k, v in result.items()}
-
-
-_KNOWN_STDLIB_TOPS: frozenset[str] = frozenset({
-    "abc", "argparse", "ast", "asyncio", "base64", "builtins", "collections",
-    "contextlib", "copy", "csv", "dataclasses", "datetime", "decimal",
-    "difflib", "email", "enum", "functools", "glob", "gzip", "hashlib",
-    "hmac", "html", "http", "importlib", "inspect", "io", "itertools",
-    "json", "logging", "math", "mimetypes", "multiprocessing", "operator",
-    "os", "pathlib", "pickle", "platform", "pprint", "queue", "random",
-    "re", "secrets", "shlex", "shutil", "signal", "socket", "sqlite3",
-    "string", "struct", "subprocess", "sys", "tempfile", "textwrap",
-    "threading", "time", "timeit", "tomllib", "traceback", "types",
-    "typing", "unittest", "urllib", "uuid", "warnings", "xml", "zipfile",
-})
 
 
 # =============================================================================
