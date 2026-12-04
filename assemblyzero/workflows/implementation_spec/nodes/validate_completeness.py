@@ -87,7 +87,7 @@ from assemblyzero.workflows.implementation_spec.base_tree import (
     exists_on_base,
     read_from_base,
 )
-from assemblyzero.workflows.implementation_spec import typescript_bodies
+from assemblyzero.workflows.implementation_spec import fixture_schemas, typescript_bodies
 from assemblyzero.workflows.implementation_spec.check_classification import (
     advisory_details,
     is_proxy,
@@ -322,6 +322,14 @@ def _run_checks(
     )
     checks.append(check_spec_ts)
     _log_check(check_spec_ts)
+    # Check 10g (#4691): every module-level Python test fixture whose value is
+    # passed to a target validator or jsonschema.validate satisfies the
+    # target's schema on the run's base branch.
+    check_spec_schemas = check_spec_test_fixtures_match_target_schema(
+        spec_draft, repo_root_str, base_branch
+    )
+    checks.append(check_spec_schemas)
+    _log_check(check_spec_schemas)
 
     # Check 11: Manifest traceability — every manifest row in exactly one
     # test, every test tracing to a real identifier (Issue #2533). A diff, not
@@ -3147,6 +3155,100 @@ def check_spec_typescript_tests_read_real_members(
             f"{'; '.join(findings)}. Read a member the type has, or add the "
             f"type's file to the plan with the change that gives it one."
         ),
+    )
+
+
+def check_spec_test_fixtures_match_target_schema(
+    spec: str,
+    repo_root_str: str = "",
+    base_branch: str = "",
+) -> CompletenessCheck:
+    """Every module-level Python fixture passed to a target validator or
+    ``jsonschema.validate`` satisfies the target's schema on the base branch
+    (#4691).
+
+    Calls each fixture in isolation with no target code imported, reports every
+    validation error at once (naming the fixture, the schema file, and all
+    errors), and explicitly reports any fixture that cannot be called in
+    isolation as unchecked rather than passing it silently.
+    """
+    name = "spec_test_fixtures_match_target_schema"
+    suite = _spec_test_functions(spec)
+    if not suite["functions"]:
+        return CompletenessCheck(
+            check_name="spec_test_fixtures_match_target_schema",
+            passed=True,
+            details="Section 10 carries no executable test functions — check not applicable.",
+        )
+    if not repo_root_str:
+        raise CompletenessCannotCheck(
+            f"{name} was given no repo root, so the target's schemas cannot be read"
+        )
+    try:
+        report = fixture_schemas.validate_spec_fixtures_against_schemas(
+            suite, Path(repo_root_str), base_branch=base_branch,
+        )
+    except fixture_schemas.SpecFixtureSyntaxError as exc:
+        return _failed_check(
+            check_name="spec_test_fixtures_match_target_schema",
+            details=str(exc),
+        )
+    except fixture_schemas.FixtureSchemaCheckError as exc:
+        raise CompletenessCannotCheck(f"{name}: {exc}") from exc
+
+    unchecked_text = "; ".join(
+        f"`{item.fixture_name}` ({item.reason})" for item in report.unchecked
+    )
+    if report.failures:
+        failure_parts = [
+            (
+                f"`{f.fixture_name}` fails schema {f.schema_path} "
+                f"({len(f.errors)} error(s)): {'; '.join(f.errors)}"
+            )
+            for f in report.failures
+        ]
+        details = (
+            f"{'; '.join(failure_parts)}. Update each named fixture in "
+            f"Section 10 so it satisfies the target's schema before approval."
+        )
+        if unchecked_text:
+            details += f" Unchecked fixture(s): {unchecked_text}."
+        return CompletenessCheck(
+            check_name="spec_test_fixtures_match_target_schema",
+            passed=False,
+            details=details,
+        )
+
+    if report.validated_count == 0 and not report.unchecked:
+        return CompletenessCheck(
+            check_name="spec_test_fixtures_match_target_schema",
+            passed=True,
+            details=(
+                "Section 10 passes no Python fixture to a target schema "
+                "validator — check not applicable."
+            ),
+        )
+
+    if report.validated_count == 0:
+        return CompletenessCheck(
+            check_name="spec_test_fixtures_match_target_schema",
+            passed=True,
+            details=(
+                f"No fixture could be validated in isolation; unchecked "
+                f"fixture(s): {unchecked_text}."
+            ),
+        )
+
+    details = (
+        f"All {report.validated_count} spec fixture check(s) satisfy the "
+        f"target's schema(s)."
+    )
+    if unchecked_text:
+        details += f" Unchecked fixture(s): {unchecked_text}."
+    return CompletenessCheck(
+        check_name="spec_test_fixtures_match_target_schema",
+        passed=True,
+        details=details,
     )
 
 

@@ -99,7 +99,8 @@ class TestTheSweepIsExhaustive:
         assert "spec_tests_start_js_tools_in_their_project" in CLASSIFICATIONS
         assert "spec_tests_name_filters_can_match" in CLASSIFICATIONS
         assert "spec_typescript_tests_read_real_members" in CLASSIFICATIONS
-        assert len(CLASSIFICATIONS) == 21
+        assert "spec_test_fixtures_match_target_schema" in CLASSIFICATIONS
+        assert len(CLASSIFICATIONS) == 22
 
     @pytest.mark.parametrize("name", sorted(CLASSIFICATIONS))
     def test_each_entry_states_what_it_reads_and_why(self, name: str) -> None:

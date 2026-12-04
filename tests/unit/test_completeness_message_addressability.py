@@ -449,6 +449,9 @@ class TestTheSweepIsExhaustive:
             # #4519: needs the target's own TypeScript; driven by
             # tests/unit/test_spec_typescript_bodies.py.
             "check_spec_typescript_tests_read_real_members",
+            # #4691: needs a target repo holding a JSON Schema; driven by
+            # tests/unit/test_spec_fixture_schemas.py.
+            "check_spec_test_fixtures_match_target_schema",
         }
         unaccounted = exported - swept - uncovered
         assert not unaccounted, (
@@ -476,6 +479,9 @@ class TestTheSweepIsExhaustive:
             # #4519: needs the target's own TypeScript; driven by
             # tests/unit/test_spec_typescript_bodies.py.
             "check_spec_typescript_tests_read_real_members",
+            # #4691: needs a target repo holding a JSON Schema; driven by
+            # tests/unit/test_spec_fixture_schemas.py.
+            "check_spec_test_fixtures_match_target_schema",
         }
         phantom = uncovered - exported
         assert not phantom, (

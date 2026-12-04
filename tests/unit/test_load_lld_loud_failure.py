@@ -18,6 +18,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.usefixtures("target_can_run_pytest")  # #4496: synthetic tmp_path targets
+
 # The package re-exports the node FUNCTION under the module's name, so the
 # module itself is fetched by its dotted path.
 mod = importlib.import_module("assemblyzero.workflows.testing.nodes.load_lld")

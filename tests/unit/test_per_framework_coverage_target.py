@@ -32,7 +32,10 @@ from assemblyzero.workflows.testing.nodes.verify_phases import _verify_green_non
 from assemblyzero.workflows.testing.runner_registry import get_framework_config
 from assemblyzero.workflows.testing.runners import base_runner, jest_runner
 
-pytestmark = pytest.mark.usefixtures("coverage_as_reported")  # #4436: routing, not measuring
+pytestmark = pytest.mark.usefixtures(
+    "coverage_as_reported",  # #4436: routing, not measuring
+    "target_can_run_pytest",  # #4496: synthetic tmp_path targets
+)
 
 SPEC = """# 7 - Engine replay
 

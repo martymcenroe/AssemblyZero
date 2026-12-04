@@ -38,8 +38,10 @@ def target_can_run_pytest(monkeypatch):
 
     # The package re-exports the node FUNCTION under the module's name.
     e2e = importlib.import_module("assemblyzero.workflows.testing.nodes.e2e_validation")
+    load = importlib.import_module("assemblyzero.workflows.testing.nodes.load_lld")
     monkeypatch.setattr(verify_phases, "require_pytest", lambda *_a, **_k: None)
     monkeypatch.setattr(e2e, "require_pytest", lambda *_a, **_k: None)
+    monkeypatch.setattr(load, "require_pytest", lambda *_a, **_k: None)
 
 
 @pytest.fixture

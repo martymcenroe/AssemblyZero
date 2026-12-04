@@ -24,6 +24,8 @@ from assemblyzero.workflows.testing.nodes.load_lld import (
     resolve_coverage_target,
 )
 
+pytestmark = pytest.mark.usefixtures("target_can_run_pytest")  # #4496: synthetic tmp_path targets
+
 SPEC = """# 7 - Engine replay
 
 **Status:** APPROVED

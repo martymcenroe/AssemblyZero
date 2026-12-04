@@ -15,6 +15,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from assemblyzero.workflows.testing.nodes.load_lld import (
     extract_test_plan_section,
     load_lld,
@@ -24,6 +26,8 @@ from assemblyzero.workflows.testing.nodes.review_test_plan import (
     _run_mechanical_gates,
     check_requirement_coverage,
 )
+
+pytestmark = pytest.mark.usefixtures("target_can_run_pytest")  # #4496: synthetic tmp_path targets
 
 #: The Vitest suite, as the spec writes it in Section 6 and Section 10: two
 #: tests that run, one inside a `describe`, and a skip and a todo, which

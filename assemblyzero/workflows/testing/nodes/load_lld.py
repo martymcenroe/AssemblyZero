@@ -15,8 +15,8 @@ docs/lld/drafts/spec-{N}.md (fallback) and extracts:
 - Requirements for coverage tracking
 """
 
-from assemblyzero.utils.shell import run_command
 import json
+import os
 import re
 import subprocess
 import sys
@@ -25,6 +25,8 @@ from pathlib import Path
 from typing import Any
 
 from assemblyzero.core.errors import FRAMEWORK_UNRESOLVED
+from assemblyzero.utils.shell import run_command
+from assemblyzero.workflows.target_env import TargetEnvironmentError, require_pytest
 from assemblyzero.workflows.testing.audit import (
     create_testing_audit_dir,
     gate_log,
@@ -33,12 +35,17 @@ from assemblyzero.workflows.testing.audit import (
     next_file_number,
     save_audit_file,
 )
+from assemblyzero.workflows.testing.changed_lines import is_code_under_test
 from assemblyzero.workflows.testing.framework_detector import (
     TestFramework,
     detect_framework_dirs,
     framework_source,
     place_frameworks,
     resolve_framework_dirs,
+)
+from assemblyzero.workflows.testing.framework_ownership import (
+    RunFramework,
+    judges_source,
 )
 from assemblyzero.workflows.testing.knowledge.patterns import detect_test_types
 from assemblyzero.workflows.testing.nodes.validate_tests_mechanical import DETERMINISTIC_FAILURE
@@ -173,6 +180,80 @@ def _framework_resolution_failed(issue_number: int, error: ValueError) -> dict[s
         f"until the target or the LLD says which runner tests each file."
     )
     print(f"    [N0] ERROR {message}")
+    return {"error_message": message}
+
+
+def _plans_python_coverage(
+    files_to_modify: list[dict[str, Any]],
+    pytest_run: RunFramework,
+    all_runs: list[RunFramework],
+) -> bool:
+    """Whether the run's planned files include Python source N5 will measure
+    coverage on (#4496).
+
+    Uses N5's own rule (`is_code_under_test` and `judges_source`), so N0 and
+    N5 agree on which runs ask `run_pytest` for `--cov`.
+    """
+    for entry in files_to_modify:
+        change_type = str(entry.get("change_type") or "").strip().lower()
+        if change_type.startswith("delete"):
+            continue
+        raw = str(entry.get("path") or "").strip().replace("\\", "/")
+        while raw.startswith("./"):
+            raw = raw[2:]
+        if not raw or not raw.endswith(".py"):
+            continue
+        if is_code_under_test(raw) and judges_source(raw, pytest_run, all_runs):
+            return True
+    return False
+
+
+def _require_target_python_environments(
+    repo_root: Path,
+    fw_configs: list[dict[str, Any]],
+    gate_only: list[dict[str, Any]],
+    files_to_modify: list[dict[str, Any]],
+) -> None:
+    """Check every Python environment the run uses before the first model call (#4496).
+
+    Asks `require_pytest` for pytest on every pytest leg the run or its
+    full-suite gate will run, and asks for pytest-cov only when the run plans
+    Python source that N5 will measure coverage on. A run that plans only
+    non-Python files (for example `web/` TypeScript) is never refused for
+    lacking pytest-cov.
+    """
+    all_configs = [*fw_configs, *gate_only]
+    all_runs = [
+        RunFramework(
+            config,
+            config["framework"],
+            os.path.normpath(config.get("working_directory") or "."),
+        )
+        for config in all_configs
+    ]
+    checked: dict[Path, bool] = {}
+    for run in all_runs:
+        if run.framework != TestFramework.PYTEST:
+            continue
+        pytest_root = repo_root if run.directory == "." else repo_root / run.directory
+        needs_cov = _plans_python_coverage(files_to_modify, run, all_runs)
+        checked[pytest_root] = checked.get(pytest_root, False) or needs_cov
+    for pytest_root, needs_cov in checked.items():
+        require_pytest(pytest_root, coverage=needs_cov)
+
+
+def _target_environment_failed(
+    issue_number: int, error: TargetEnvironmentError,
+) -> dict[str, Any]:
+    """N0's halt when a Python environment the run needs cannot run pytest or
+    measure coverage (#4496). Routed to HALT, which alerts the operator;
+    deterministic, because the same target environment answers the same way on
+    a retry. Halts before the first model call of the implementation stage."""
+    message = (
+        f"{DETERMINISTIC_FAILURE}: [N0] the target Python environment for "
+        f"issue #{issue_number} cannot run this test suite: {error}"
+    )
+    print(f"ERROR [N0] {message}", file=sys.stderr)
     return {"error_message": message}
 
 
@@ -1341,6 +1422,11 @@ def _load_from_issue(  # pragma: no cover
     frameworks = [config["framework"] for config in fw_configs]
     _log_frameworks(lld_content, str(repo_root), fw_configs, gate_only)
 
+    try:
+        _require_target_python_environments(repo_root, fw_configs, gate_only, files_to_modify)
+    except TargetEnvironmentError as e:
+        return _target_environment_failed(issue_number, e)
+
     # Log workflow start
     log_workflow_execution(
         target_repo=repo_root,
@@ -1661,6 +1747,11 @@ def load_lld(state: TestingWorkflowState) -> dict[str, Any]:  # pragma: no cover
         return _framework_resolution_failed(issue_number, e)
     frameworks = [config["framework"] for config in fw_configs]
     _log_frameworks(lld_content, str(repo_root), fw_configs, gate_only)
+
+    try:
+        _require_target_python_environments(repo_root, fw_configs, gate_only, files_to_modify)
+    except TargetEnvironmentError as e:
+        return _target_environment_failed(issue_number, e)
 
     # Log workflow start
     log_workflow_execution(
