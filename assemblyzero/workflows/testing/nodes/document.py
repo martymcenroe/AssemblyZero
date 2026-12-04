@@ -161,8 +161,15 @@ def extract_feature_name(state: TestingWorkflowState) -> str:
     """
     lld_content = state.get("lld_content", "")
 
-    # Try to extract from title
-    title_match = re.search(r"#\s*(?:\d+\s*-\s*)?(.*?)(?:\n|$)", lld_content)
+    # Try to extract from title. #3025: the first heading (a line that opens
+    # with one to three "#" and a space or tab), never the first "#"
+    # anywhere; "[ \t]*" around the hyphen or en dash, never "\s*", so the
+    # match cannot run across a newline and promote the next line.
+    title_match = re.search(
+        r"^#{1,3}[ \t]+(?:\d+[ \t]*[-–][ \t]*)?(.+)$",
+        lld_content,
+        re.MULTILINE,
+    )
     if title_match:
         title = title_match.group(1).strip()
         # Clean up common prefixes
