@@ -33,9 +33,12 @@ Case (l) of the order is covered by existing tests, run unchanged: the 800,000-c
 - #3058 (log `after-3058.txt`): the whole new file with `test_orchestrator_loud_failure.py`, `test_n4_halt_events_name_repo_and_reason_3055.py`, `test_n4_large_file_edit_script.py`, `test_implement_code_retry.py`, `test_implementation_edit_script_fix.py`, `test_freeze_tests_symmetry_break.py`, `test_edit_scoping_uses_repo_root_3053.py`, `test_implement_code_shim_exports.py`, `test_stable_system_prompt.py`, `test_testing_execution_batch3_4299_4312.py`: 188 passed, 2 failed (the two #3060 tests, n and p, whose fix is the next step).
 - #3060 (log `after-3060.txt`): the whole new file with `test_testing_workflow.py::TestImplementCodeAdditional` (which holds `test_mock_implement_code`, unchanged) and `test_implement_code_shim_exports.py`: 23 passed.
 
+- After the lint fix to the new file (log `new-tests-after.txt`): 16 passed, 0 failed.
+
 ## Audit tests and ruff
 
-Pending.
+- `tests/unit/test_fail_open_audit.py`, `tests/unit/test_gate_registry.py`, `tests/unit/test_audit_gate_hygiene_4248.py` (log `audit.txt`): 108 passed. `assemblyzero/core/gate_registry.py` and `tests/fixtures/loud_failure_baseline.json` are unchanged.
+- `ruff check` on `orchestrator.py`, `prompts.py`, `context.py` and the new test file (log `ruff-branch.txt`): 6 findings, the same six codes origin/main's copies of the three source files carry (log `ruff-main.txt`: SIM103 in `context.py`, I001, SIM102, RUF059 and BLE001 in `orchestrator.py`, I001 in `prompts.py`), at shifted lines. The new test file has none; it had one C408 before the fix.
 
 ## Full suite
 

@@ -148,13 +148,13 @@ class TestBatchSystemPrompt3057:
         assert "SEVERAL" not in default
 
     def test_c_the_stable_body_is_the_same_for_both(self):
-        kwargs = dict(
-            lld_content="LLD BODY",
-            repo_structure="src/\n  pkg/",
-            path_enforcement_section="## Allowed Paths\n- src/pkg/a.py\n",
-            test_content="def test_x():\n    assert True\n",
-            context_content="CONTEXT BODY",
-        )
+        kwargs = {
+            "lld_content": "LLD BODY",
+            "repo_structure": "src/\n  pkg/",
+            "path_enforcement_section": "## Allowed Paths\n- src/pkg/a.py\n",
+            "test_content": "def test_x():\n    assert True\n",
+            "context_content": "CONTEXT BODY",
+        }
         single = build_stable_system_prompt(**kwargs)
         batch = build_stable_system_prompt(**kwargs, batch=True)
 
