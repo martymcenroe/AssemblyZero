@@ -39,10 +39,14 @@ def _loud(message: str) -> None:
 
 @dataclass
 class IterationSnapshot:
-    """Captures coverage data from a single TDD iteration."""
+    """Captures coverage data from a single TDD iteration.
+
+    ``coverage_pct`` is None when the artifact carries no coverage figure:
+    nothing was measured, which is not 0.0% (#3018).
+    """
 
     iteration: int
-    coverage_pct: float
+    coverage_pct: float | None
     missing_lines: list[str] = field(default_factory=list)
     root_cause: str = ""
 
@@ -221,19 +225,42 @@ def delete_local_branch(repo_root: str | Path, branch_name: str) -> bool:
         repo_root: Path to the repository owning the branch (#4298).
         branch_name: Name of the branch to delete.
 
+    Whether the branch exists is asked first, by exit code, with
+    ``git rev-parse --verify --quiet refs/heads/<name>`` (#3022): exit 1 is an
+    absent branch, and no delete runs. git's stderr decides nothing; it is
+    translated by locale, and its prose once decided this (#3585).
+
     Returns:
         True if deleted, False if branch didn't exist.
 
     Raises:
         ValueError: If ``repo_root`` is empty.
-        subprocess.CalledProcessError: If git branch -d fails for reasons
-            other than branch-not-found (e.g. the branch is not merged, or is
-            checked out elsewhere). Only git's own "error: branch '<name>' not
-            found" for THIS branch reads as already deleted (#3585, ledger
-            0908 line 193); any stderr starting "error: branch" used to.
+        subprocess.CalledProcessError: If ``rev-parse`` exits other than 0 or
+            1 (exit 128: ``repo_root`` is not a repository, which is never
+            "already deleted"), or if ``git branch -d`` refuses a branch that
+            exists (e.g. it is not merged, or is checked out elsewhere).
         subprocess.TimeoutExpired: If git CLI exceeds SUBPROCESS_TIMEOUT.
     """
     repo = _require_repo_root(repo_root)
+    exists = run_command(
+        ["git", "-C", str(repo), "rev-parse", "--verify", "--quiet",
+         f"refs/heads/{branch_name}"],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=SUBPROCESS_TIMEOUT,
+    )
+    if exists.returncode == 1:
+        logger.info("[N9] Branch already gone: %s", branch_name)
+        return False
+    if exists.returncode != 0:
+        _loud(
+            f"`git -C {repo} rev-parse --verify --quiet refs/heads/{branch_name}` "
+            f"failed (exit {exists.returncode}): {(exists.stderr or '').strip()}"
+        )
+        raise subprocess.CalledProcessError(
+            exists.returncode, exists.args, exists.stdout, exists.stderr
+        )
     try:
         run_command(
             ["git", "-C", str(repo), "branch", "-d", branch_name],
@@ -242,17 +269,14 @@ def delete_local_branch(repo_root: str | Path, branch_name: str) -> bool:
             check=True,
             timeout=SUBPROCESS_TIMEOUT,
         )
-        logger.info("[N9] Deleted local branch: %s", branch_name)
-        return True
     except subprocess.CalledProcessError as exc:
-        if f"error: branch '{branch_name}' not found" in (exc.stderr or ""):
-            logger.info("[N9] Branch not found (already deleted?): %s", branch_name)
-            return False
         _loud(
             f"`git -C {repo} branch -d {branch_name}` failed (exit {exc.returncode}): "
             f"{(exc.stderr or '').strip()}"
         )
         raise
+    logger.info("[N9] Deleted local branch: %s", branch_name)
+    return True
 
 
 def archive_lineage(
@@ -298,6 +322,35 @@ def archive_lineage(
     return done_dir
 
 
+def _numeric_prefix(name: str) -> int | None:
+    """The number before a lineage file's first ``-``, or None (#3019)."""
+    head, dash, _ = name.partition("-")
+    if dash and head.isascii() and head.isdigit():
+        return int(head)
+    return None
+
+
+def _lineage_order(path: Path) -> tuple[int, int, str]:
+    """Sort key for lineage files: by the numeric value of the ``NNN-`` prefix,
+    so ``10-`` follows ``2-``; files with no numeric prefix after every
+    prefixed one; then by name (#3019). A plain name sort put ``10-`` first."""
+    number = _numeric_prefix(path.name)
+    if number is None:
+        return (1, 0, path.name)
+    return (0, number, path.name)
+
+
+def _is_llm_exchange(name: str) -> bool:
+    """True for a per-file prompt or response artifact (``NNN-prompt-...``,
+    ``NNN-response-...``). Its name carries the source file's name, so one
+    about ``check_coverage.py`` matched the coverage test and counted as a
+    TDD iteration (#3019)."""
+    if _numeric_prefix(name) is None:
+        return False
+    rest = name.partition("-")[2].lower()
+    return rest.startswith(("prompt-", "response-"))
+
+
 def extract_iteration_data(lineage_dir: Path) -> list[IterationSnapshot]:
     """Parse lineage artifacts to extract per-iteration coverage data.
 
@@ -309,7 +362,8 @@ def extract_iteration_data(lineage_dir: Path) -> list[IterationSnapshot]:
 
     Returns:
         List of IterationSnapshot in chronological order. An artifact with no
-        coverage line records 0.0, as it always has.
+        coverage line records None, "not measured" (#3018); it used to record
+        0.0, so two such artifacts read as a stall.
 
     Raises:
         LineageReadError: an artifact cannot be read, or its coverage figure
@@ -326,8 +380,8 @@ def extract_iteration_data(lineage_dir: Path) -> list[IterationSnapshot]:
     snapshots: list[IterationSnapshot] = []
     iteration = 0
 
-    # Sort files by name for chronological ordering (numeric prefix)
-    files = sorted(lineage_dir.iterdir())
+    # Chronological: by the numeric value of the NNN- prefix (#3019)
+    files = sorted(lineage_dir.iterdir(), key=_lineage_order)
 
     for file_path in files:
         if not file_path.is_file():
@@ -335,6 +389,9 @@ def extract_iteration_data(lineage_dir: Path) -> list[IterationSnapshot]:
 
         name_lower = file_path.name.lower()
         if "green-phase" not in name_lower and "coverage" not in name_lower:
+            continue
+        # An LLM exchange about a file named for coverage is not a round (#3019)
+        if _is_llm_exchange(file_path.name):
             continue
 
         try:
@@ -347,8 +404,8 @@ def extract_iteration_data(lineage_dir: Path) -> list[IterationSnapshot]:
             _loud(message)
             raise LineageReadError(message) from exc
 
-        # Extract coverage percentage
-        coverage_pct = 0.0
+        # Extract coverage percentage; None when no figure is found (#3018)
+        coverage_pct: float | None = None
         match = coverage_pattern.search(content)
         if not match:
             match = alt_coverage_pattern.search(content)
@@ -389,6 +446,10 @@ def extract_iteration_data(lineage_dir: Path) -> list[IterationSnapshot]:
 def detect_stall(snapshots: list[IterationSnapshot]) -> tuple[bool, int | None]:
     """Detect if coverage stalled (same coverage for 2+ consecutive iterations).
 
+    Only adjacent measurements are compared: a pair where either side is
+    None (not measured) is skipped, so a stall is never claimed from
+    artifacts that carried no figure (#3018).
+
     Args:
         snapshots: Ordered list of iteration snapshots.
 
@@ -400,7 +461,11 @@ def detect_stall(snapshots: list[IterationSnapshot]) -> tuple[bool, int | None]:
         return (False, None)
 
     for i in range(1, len(snapshots)):
-        if snapshots[i].coverage_pct == snapshots[i - 1].coverage_pct:
+        previous = snapshots[i - 1].coverage_pct
+        current = snapshots[i].coverage_pct
+        if previous is None or current is None:
+            continue
+        if current == previous:
             return (True, snapshots[i].iteration)
 
     return (False, None)
@@ -431,7 +496,7 @@ def build_learning_summary(
     # Collect key artifacts
     key_artifacts: list[tuple[str, str]] = []
     if lineage_dir.exists():
-        for f in sorted(lineage_dir.iterdir()):
+        for f in sorted(lineage_dir.iterdir(), key=_lineage_order):
             if f.is_file() and f.name != "learning-summary.md":
                 # Infer description from filename
                 name_lower = f.name.lower()
@@ -539,7 +604,9 @@ def render_learning_summary(data: LearningSummaryData) -> str:
         lines.append("|-----------|----------|---------------|")
         for snap in data.iteration_snapshots:
             missing = ", ".join(snap.missing_lines) if snap.missing_lines else "\u2014"
-            lines.append(f"| {snap.iteration} | {snap.coverage_pct}% | {missing} |")
+            # Not measured is a dash, never "0.0%" or "None%" (#3018).
+            coverage = "\u2014" if snap.coverage_pct is None else f"{snap.coverage_pct}%"
+            lines.append(f"| {snap.iteration} | {coverage} | {missing} |")
     else:
         lines.append("No iteration data available.")
     lines.append("")
@@ -608,6 +675,8 @@ def write_learning_summary(lineage_dir: Path, content: str) -> Path:
         Path to the written learning-summary.md file.
     """
     summary_path = lineage_dir / "learning-summary.md"
-    summary_path.write_text(content)
+    # UTF-8, as this module reads its inputs (#3020): left to the locale, the
+    # title's em dash is written as cp1252 0x97 on Windows.
+    summary_path.write_text(content, encoding="utf-8")
     logger.info("[N9] Learning summary written to: %s", summary_path)
     return summary_path
