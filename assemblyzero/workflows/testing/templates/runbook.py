@@ -20,6 +20,20 @@ def _loud(message: str) -> None:
     print(f"ERROR [RUNBOOK] {message}", file=sys.stderr, flush=True)
 
 
+# Shared heading rule for LLD section lookups (#4305): matches 1-6 leading
+# '#' markers and an optional section number of any digit width or dotted
+# subsection depth (e.g., none, "2.", "10.", "2.2", "3.1.4").
+_SECTION_HEADING_PREFIX = r"^#{1,6}\s+(?:\d+(?:\.\d+)*\.?\s+)?"
+
+
+def _section_pattern(titles: str, *, suffix: str = r"[ \t]*") -> re.Pattern[str]:
+    """Build the compiled regex for matching a markdown section and its body."""
+    return re.compile(
+        rf"{_SECTION_HEADING_PREFIX}(?:{titles}){suffix}\r?\n(.*?)(?=\r?\n#{{1,6}}\s+|\Z)",
+        re.DOTALL | re.IGNORECASE | re.MULTILINE,
+    )
+
+
 def extract_procedure_from_lld(lld_content: str) -> list[str]:
     """Extract procedure steps from LLD content.
 
@@ -33,12 +47,12 @@ def extract_procedure_from_lld(lld_content: str) -> list[str]:
 
     # Look for Implementation, Procedure, or Steps sections
     patterns = [
-        r"##?\s*(?:\d\.?\s*)?(?:Implementation|Procedure|Steps|Workflow)\s*\n(.*?)(?=\n##?\s*\d|$)",
-        r"###?\s*(?:\d\.?\s*)?Step\s+\d+.*?\n(.*?)(?=\n###?\s*|$)",
+        _section_pattern(r"Implementation|Procedure|Steps|Workflow"),
+        _section_pattern(r"Step\s+\d+", suffix=r"[^\n]*"),
     ]
 
     for pattern in patterns:
-        matches = re.findall(pattern, lld_content, re.DOTALL | re.IGNORECASE)
+        matches = pattern.findall(lld_content)
         for match in matches:
             # Extract numbered items or bullet points
             items = re.findall(r"(?:^\d+\.|[-*])\s+(.+?)(?=\n\d+\.|\n[-*]|\n\n|$)", match, re.MULTILINE)
@@ -59,8 +73,8 @@ def extract_prerequisites_from_lld(lld_content: str) -> list[str]:
     prereqs = []
 
     # Look for Prerequisites, Requirements, or Dependencies sections
-    pattern = r"##?\s*(?:\d\.?\s*)?(?:Prerequisites|Dependencies|Requirements)\s*\n(.*?)(?=\n##?\s*|$)"
-    match = re.search(pattern, lld_content, re.DOTALL | re.IGNORECASE)
+    pattern = _section_pattern(r"Prerequisites|Dependencies|Requirements")
+    match = pattern.search(lld_content)
     if match:
         content = match.group(1)
         items = re.findall(r"[-*]\s+(.+?)(?=\n[-*]|\n\n|$)", content)
@@ -81,8 +95,8 @@ def extract_verification_from_lld(lld_content: str) -> list[str]:
     verifications = []
 
     # Look for Verification, Testing, or Validation sections
-    pattern = r"##?\s*(?:\d\.?\s*)?(?:Verification|Testing|Validation|Test Plan)\s*\n(.*?)(?=\n##?\s*|$)"
-    match = re.search(pattern, lld_content, re.DOTALL | re.IGNORECASE)
+    pattern = _section_pattern(r"Verification|Testing|Validation|Test Plan")
+    match = pattern.search(lld_content)
     if match:
         content = match.group(1)
         items = re.findall(r"[-*]\s+(.+?)(?=\n[-*]|\n\n|$)", content)

@@ -396,9 +396,27 @@ class JestRunner(BaseTestRunner):
             loud(message)
             raise RunnerError(message)
 
-        passed = report.get("numPassedTests", 0)
-        failed = report.get("numFailedTests", 0)
-        skipped = report.get("numPendingTests", 0)
+        # #4304: every test count must come from the report; a missing
+        # failure or pending count is never defaulted to zero.
+        missing = [
+            key
+            for key in ("numPassedTests", "numFailedTests", "numPendingTests")
+            if key not in report or report[key] is None
+        ]
+        if missing:
+            missing_list = ", ".join(missing)
+            message = (
+                f"the {self.config['framework'].value} JSON report in "
+                f"{self.project_dir} (exit {exit_code}) is missing required "
+                f"count key(s): {missing_list}, so the run's outcome is "
+                f"unknown. Output: {output_head(shown)}"
+            )
+            loud(message)
+            raise RunnerError(message)
+
+        passed = report["numPassedTests"]
+        failed = report["numFailedTests"]
+        skipped = report["numPendingTests"]
 
         total = passed + failed + skipped + errors
 

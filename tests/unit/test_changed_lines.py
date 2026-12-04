@@ -813,7 +813,11 @@ def test_a_stale_per_line_report_is_cleared_before_a_coverage_run(tmp_path):
     def nothing_written(command, **_kwargs):
         return subprocess.CompletedProcess(
             args=command, returncode=0, stderr="",
-            stdout=json.dumps({"numPassedTests": 0, "numFailedTests": 1}),
+            stdout=json.dumps({
+                "numPassedTests": 0,
+                "numFailedTests": 1,
+                "numPendingTests": 0,
+            }),
         )
 
     with patch.object(base_runner, "run_command", side_effect=nothing_written):

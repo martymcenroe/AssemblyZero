@@ -179,7 +179,7 @@ def _framework_resolution_failed(issue_number: int, error: ValueError) -> dict[s
         f"#{issue_number} could not be resolved: {error}. Nothing is tested "
         f"until the target or the LLD says which runner tests each file."
     )
-    print(f"    [N0] ERROR {message}")
+    print(f"    [N0] ERROR {message}", file=sys.stderr)
     return {"error_message": message}
 
 

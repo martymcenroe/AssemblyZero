@@ -209,7 +209,7 @@ class TestTheGreenStateIsTheBest:
             / "assemblyzero" / "workflows" / "testing" / "nodes" / "verify_phases.py"
         ).read_text(encoding="utf-8")
         start = source.index('print(f"    [N5] Green phase PASSED: {passed_count} tests')
-        end = source.index("def _resolve_framework_enum(")
+        end = source.index("def _verify_red_non_pytest(")
         tail = source[start:end]
 
         assert tail.count("**green_updates,") == 3
