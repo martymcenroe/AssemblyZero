@@ -11,12 +11,21 @@ LARGE_FILE_LINE_THRESHOLD = 500  # Lines
 LARGE_FILE_BYTE_THRESHOLD = 15000  # Bytes (~15KB)
 
 
-def estimate_context_tokens(lld_content: str, completed_files: list[tuple[str, str]]) -> int:
+def estimate_context_tokens(
+    lld_content: str,
+    completed_files: list[tuple[str, str]],
+    system_prompt: str = "",
+) -> int:
     """Estimate token count for context.
 
     Uses simple heuristic: ~4 chars per token.
+
+    Issue #3058: since #643 the LLD, the tests, the repo tree and the context
+    ride in the system prompt. Given one, its length replaces the LLD's (the
+    LLD is inside it; counting both would count it twice). Without one the
+    estimate is what it was.
     """
-    total_chars = len(lld_content)
+    total_chars = len(system_prompt) if system_prompt else len(lld_content)
     for filepath, content in completed_files:
         total_chars += len(filepath) + len(content) + 50  # 50 for formatting
 

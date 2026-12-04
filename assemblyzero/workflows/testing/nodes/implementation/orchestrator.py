@@ -95,6 +95,16 @@ from .routing import SMALL_SEAT, select_seat_for_file
 # Issue #644: Prompt size cap for code generation (chars)
 CODE_GEN_PROMPT_CAP = 60_000
 
+#: #3058: the cap on the whole request, in characters: the stable system
+#: prompt (LLD, tests, repo tree, paths, context; #643) plus the per-file
+#: message. 600,000 is the 150,000-token figure at which implement_code
+#: already warns "approaching limit", at four characters a token, so the
+#: prune begins where the warning does and the 180,000-token halt (720,000
+#: characters) stays above it. Not measured on a real request: the [PRUNE]
+#: line prints the figures to read. CODE_GEN_PROMPT_CAP keeps its value
+#: because edit_script_fix.LARGE_FILE_CHARS is half of it.
+CODE_GEN_REQUEST_CAP = 600_000
+
 # Issue #647: Maximum files per batch call
 BATCH_SIZE = 5
 
@@ -1461,8 +1471,9 @@ def implement_code(state: TestingWorkflowState) -> dict[str, Any]:
             # Create parent directories for new files
             target_path.parent.mkdir(parents=True, exist_ok=True)
 
-        # Check context size
-        token_estimate = estimate_context_tokens(lld_content, completed_files)
+        # Check context size. #3058: the system prompt is counted in place of
+        # the LLD it holds, with the tests and repo tree beside it.
+        token_estimate = estimate_context_tokens(lld_content, completed_files, stable_system_prompt)
         if token_estimate > 180000:
             emit("workflow.halt_and_plan", repo=str(repo_root) if repo_root else "", metadata={"filepath": filepath, "reason": "context_too_large"})
             raise ImplementationError(
@@ -1509,10 +1520,25 @@ def implement_code(state: TestingWorkflowState) -> dict[str, Any]:
                 previous_error=file_error_context,
             )
 
-            # Issue #644: Enforce prompt size cap — use pruned prompt if full exceeds cap
-            if len(prompt) > CODE_GEN_PROMPT_CAP:
-                print(f"        [PRUNE] Prompt {len(prompt):,} -> {len(pruned_prompt):,} chars (cap: {CODE_GEN_PROMPT_CAP:,})")
+            # Issue #644: Enforce prompt size cap — use pruned prompt if full exceeds cap.
+            # #3058: the request is the system prompt plus this message; it is
+            # measured against CODE_GEN_REQUEST_CAP beside the old message cap.
+            request_chars = len(stable_system_prompt) + len(prompt)
+            if len(prompt) > CODE_GEN_PROMPT_CAP or request_chars > CODE_GEN_REQUEST_CAP:
+                pruned_request = len(stable_system_prompt) + len(pruned_prompt)
+                print(
+                    f"        [PRUNE] Request {request_chars:,} -> {pruned_request:,} chars "
+                    f"(message {len(prompt):,} -> {len(pruned_prompt):,}; "
+                    f"caps: message {CODE_GEN_PROMPT_CAP:,}, request {CODE_GEN_REQUEST_CAP:,})"
+                )
                 prompt = pruned_prompt
+                if pruned_request > CODE_GEN_REQUEST_CAP:
+                    print(
+                        f"        [WARN] Request still {pruned_request:,} chars after pruning "
+                        f"(cap {CODE_GEN_REQUEST_CAP:,}): the system prompt "
+                        f"({len(stable_system_prompt):,} chars) is the bulk, and this "
+                        f"guard cannot prune it (#3058)"
+                    )
 
         # #2407: a fix asks for EDITS, not a rebirth. Measured in
         # run-issue1-090001: stingray.py drafted from nothing in 15.9s, then

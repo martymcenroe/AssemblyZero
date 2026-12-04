@@ -30,6 +30,7 @@ Case (l) of the order is covered by existing tests, run unchanged: the 800,000-c
 ## After each step
 
 - #3057 (log `after-3057.txt`): the new file's #3057 class with `test_stable_system_prompt.py`, `test_tdd_context_injection.py`, `test_batch_file_generation.py`, `test_batch_prompt_file_tags_3046.py`, `test_single_file_prompt_no_dead_params_3047.py`, `test_orchestrator_loud_failure.py`, `test_testing_execution_batch3_4299_4312.py`, `test_implement_code_routing.py`: 138 passed.
+- #3058 (log `after-3058.txt`): the whole new file with `test_orchestrator_loud_failure.py`, `test_n4_halt_events_name_repo_and_reason_3055.py`, `test_n4_large_file_edit_script.py`, `test_implement_code_retry.py`, `test_implementation_edit_script_fix.py`, `test_freeze_tests_symmetry_break.py`, `test_edit_scoping_uses_repo_root_3053.py`, `test_implement_code_shim_exports.py`, `test_stable_system_prompt.py`, `test_testing_execution_batch3_4299_4312.py`: 188 passed, 2 failed (the two #3060 tests, n and p, whose fix is the next step).
 
 ## Audit tests and ruff
 
