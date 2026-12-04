@@ -647,7 +647,6 @@ These tools live outside AZ but operate fleet-wide. The user invokes them from t
 | docs/lld/done/LLD-180.md | LLD-180.md | LLD | Active |
 | docs/lld/done/LLD-181.md | LLD-181.md | LLD | Active |
 | docs/lld/done/LLD-188.md | LLD-188.md | LLD | Active |
-| docs/lld/active/LLD-190.md | LLD-190.md | LLD | Active |
 | docs/lld/done/LLD-190.md | LLD-190.md | LLD | Active |
 | docs/lld/done/LLD-225.md | LLD-225.md | LLD | Active |
 | docs/lld/active/LLD-247.md | LLD-247.md | LLD | Active |

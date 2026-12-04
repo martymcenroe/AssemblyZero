@@ -11,8 +11,8 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from assemblyzero.workflows.requirements.nodes.load_input import _load_issue
 from assemblyzero.workflows.requirements.nodes.finalize import _finalize_issue
+from assemblyzero.workflows.requirements.nodes.load_input import _load_issue
 
 
 # Fixtures for mocking

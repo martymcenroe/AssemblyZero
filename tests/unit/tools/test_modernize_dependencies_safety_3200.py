@@ -332,3 +332,61 @@ class TestFailedCommitIsReported3204:
         out = capsys.readouterr().out
         assert "OK: ruff" not in out
         assert "1 uncommitted" in out
+
+
+def _default_reports(repo: Path) -> list[Path]:
+    return sorted((repo / "docs" / "reports").glob("dep-modernization-*.json"))
+
+
+def _refusal(repo: Path) -> str:
+    with pytest.raises(md.ModernizationError) as exc:
+        md.check_apply_preconditions(repo, BRANCH)
+    return str(exc.value)
+
+
+class TestDryRunReportDoesNotBlockApply4907:
+    def test_default_dry_run_report_does_not_refuse_apply(self, repo, poetry_log):
+        assert _run_main([]) == 0
+        assert len(_default_reports(repo)) == 1
+        head = _git(repo, "rev-parse", "HEAD")
+
+        md.check_apply_preconditions(repo, BRANCH)
+        assert _run_main(["--apply", "--issue", ISSUE, "--branch", BRANCH]) == 0
+
+        assert _git(repo, "rev-list", "--count", f"{head}..HEAD") == "1"
+        assert _git(repo, "log", "-1", "--format=%s").endswith(f"(Closes #{ISSUE})")
+
+    def test_unrelated_untracked_file_is_still_refused_and_named_alone(
+        self, repo, poetry_log
+    ):
+        assert _run_main([]) == 0
+        assert len(_default_reports(repo)) == 1
+        (repo / "notes.txt").write_text("left by another session\n", encoding="utf-8")
+
+        message = _refusal(repo)
+
+        assert message.endswith("working tree is not clean: ?? notes.txt"), message
+
+    def test_staged_or_misplaced_report_is_still_refused(self, repo, poetry_log):
+        assert _run_main([]) == 0
+        (staged,) = _default_reports(repo)
+        _git(repo, "add", str(staged.relative_to(repo)))
+        (repo / "dep-modernization-elsewhere.json").write_text("{}\n", encoding="utf-8")
+
+        message = _refusal(repo)
+
+        assert f"A  docs/reports/{staged.name}" in message, message
+        assert "?? dep-modernization-elsewhere.json" in message, message
+
+    def test_explicit_report_file_is_written_where_named(self, repo, poetry_log, tmp_path):
+        report = tmp_path / "out" / "named-report.json"
+
+        assert _run_main(["--report-file", str(report)]) == 0
+
+        assert [p["status"] for p in json.loads(report.read_text(encoding="utf-8"))["packages"]] == [
+            "dry_run"
+        ]
+        assert not (repo / "docs").exists()
+        md.check_apply_preconditions(repo, BRANCH)
+        (repo / "notes.txt").write_text("left by another session\n", encoding="utf-8")
+        assert _refusal(repo).endswith("working tree is not clean: ?? notes.txt")
