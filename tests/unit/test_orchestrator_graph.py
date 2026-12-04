@@ -89,13 +89,28 @@ class TestOrchestrateFullPipeline:
         assert "triage" in result["stage_results"]
         assert "pr" in result["stage_results"]
 
-    def test_dry_run_no_execution(self, clean_orchestrator_dirs):
-        """T050: Dry-run shows plan without executing."""
-        result = orchestrate(issue_number=999, dry_run=True)
+    def test_dry_run_no_execution(self, clean_orchestrator_dirs, mock_all_stages):
+        """T050 (#3294): Dry-run shows plan without executing any stage or persisting state."""
+        spy_runners = {
+            name: MagicMock(side_effect=AssertionError(f"dry_run must not invoke {name}"))
+            for name in mock_all_stages
+        }
+        with patch("assemblyzero.workflows.orchestrator.graph.STAGE_RUNNERS", spy_runners), \
+             patch("assemblyzero.workflows.orchestrator.stages.STAGE_RUNNERS", spy_runners):
+            result = orchestrate(issue_number=999, dry_run=True)
 
         assert result["success"] is True
-        # No actual stages should have "passed" status from execution
-        # Only "skipped" or empty results from pre-detection
+        assert result["dry_run"] is True
+        for stage, res in result["stage_results"].items():
+            assert res["status"] != "passed", (
+                f"{stage} reports 'passed' after a dry run — the flag did not short-circuit"
+            )
+        for spy in spy_runners.values():
+            spy.assert_not_called()
+        state_dir = clean_orchestrator_dirs / ".assemblyzero" / "orchestrator" / "state"
+        lock_dir = clean_orchestrator_dirs / ".assemblyzero" / "orchestrator" / "locks"
+        assert list(state_dir.iterdir()) == [], "dry_run must not persist state files"
+        assert list(lock_dir.iterdir()) == [], "dry_run must not leave lock files behind"
 
     def test_concurrent_run_prevented(self, clean_orchestrator_dirs, mock_all_stages):
         """T090: Lock file blocks concurrent runs."""

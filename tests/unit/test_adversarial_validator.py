@@ -379,20 +379,30 @@ class TestCheckAssertions:
         assert "tests/adversarial/test_352_boundary.py" in warnings[0]
 
     def test_assert_in_nested_function_not_counted(self):
-        """Assert in a nested function does not count for outer test."""
+        """#3313: Assert in a nested function does not count for outer test."""
         code = (
             "def test_x():\n"
             "    def inner():\n"
             "        assert True\n"
             "    inner()\n"
         )
-        # The AST walker walks into nested functions too, so ast.walk
-        # on the test_x node WILL find the assert in inner().
-        # This is a known limitation - the current implementation counts it.
-        # We test the actual behavior:
-        warnings = _check_assertions(code, "test.py")
-        # ast.walk descends into nested functions, so assert IS found
-        assert warnings == []
+        errors = _check_assertions(code, "test.py")
+        assert len(errors) == 1
+        assert "test_x" in errors[0]
+        assert "no assertions" in errors[0]
+
+    def test_assert_in_uncalled_nested_function_not_counted(self):
+        """#3313: An uncalled local helper containing an assert cannot satisfy test_x."""
+        code = (
+            "def test_x():\n"
+            "    def never_called():\n"
+            "        assert True\n"
+            "    x = 1\n"
+        )
+        errors = _check_assertions(code, "test.py")
+        assert len(errors) == 1
+        assert "test_x" in errors[0]
+        assert "no assertions" in errors[0]
 
     def test_class_based_test_methods(self):
         """Test methods in classes are also checked."""

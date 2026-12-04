@@ -8,11 +8,16 @@ tier on every run.
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
+import pytest
+
 from assemblyzero.core import seats
+from tests import test_universal_claude_md as universal_mod
 from tests.test_universal_claude_md import (
     STATE_FILES,
+    _gh_issue_exists,
     find_unresolved_adr_references,
     find_unresolved_file_paths,
 )
@@ -109,3 +114,51 @@ def test_an_adr_missing_from_the_repository_the_text_names_fails(tmp_path: Path)
     assert len(missing) == 1, missing
     assert "ADR-0007 (line 1)" in missing[0]
     assert str(tmp_path / "OtherRepo" / "docs" / "adrs") in missing[0]
+
+
+# ---------------------------------------------------------------------------
+# #3295: missing/failing gh CLI skips loudly instead of passing unchecked refs
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        FileNotFoundError("gh not found"),
+        subprocess.TimeoutExpired(cmd=["gh"], timeout=10),
+        OSError("exec error"),
+    ],
+)
+def test_gh_issue_exists_returns_none_when_gh_cannot_run(
+    monkeypatch: pytest.MonkeyPatch, exc: Exception
+):
+    """#3295: transport/OS failures return None, never True."""
+    def _boom(*args, **kwargs):
+        raise exc
+
+    monkeypatch.setattr(universal_mod.subprocess, "run", _boom)
+    assert _gh_issue_exists("martymcenroe/AssemblyZero", 1) is None
+
+
+def test_issue_references_exist_skips_when_gh_is_missing(monkeypatch: pytest.MonkeyPatch):
+    """#3295: when gh is not installed, the smoke check must skip rather than pass."""
+    def _missing(*args, **kwargs):
+        raise FileNotFoundError("gh")
+
+    monkeypatch.setattr(universal_mod.subprocess, "run", _missing)
+    with pytest.raises(pytest.skip.Exception, match="gh CLI unavailable"):
+        universal_mod.test_issue_references_exist("See AssemblyZero#999999.\n")
+
+
+def test_issue_references_exist_fails_on_missing_issue_when_gh_works(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """#3295: when gh works and a referenced issue 404s, the test fails loudly."""
+    def _fake_run(cmd, *args, **kwargs):
+        if cmd[2].endswith("/1"):
+            return subprocess.CompletedProcess(cmd, 0, stdout="1\n", stderr="")
+        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="Not Found")
+
+    monkeypatch.setattr(universal_mod.subprocess, "run", _fake_run)
+    with pytest.raises(pytest.fail.Exception, match="AssemblyZero#99999"):
+        universal_mod.test_issue_references_exist("See AssemblyZero#99999.\n")

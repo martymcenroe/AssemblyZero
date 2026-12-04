@@ -199,7 +199,12 @@ def test_050(temp_git_repo: Path, clean_env: None):
         )
 
 
-def test_060(temp_git_repo: Path, tmp_path: Path, clean_env: None):
+def test_060(
+    temp_git_repo: Path,
+    tmp_path: Path,
+    clean_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+):
     """
     Global database untouched | Auto | Run workflow in repo |
     `~/.assemblyzero/issue_workflow.db` unchanged | Global DB not modified
@@ -211,17 +216,35 @@ def test_060(temp_git_repo: Path, tmp_path: Path, clean_env: None):
     global_assemblyzero.mkdir()
     global_db = global_assemblyzero / "issue_workflow.db"
     global_db.write_text("existing global db")
-    
+
     original_mtime = global_db.stat().st_mtime
-    
+    original_content = global_db.read_text()
+
+    # #3292: redirect all home-directory lookup seams to mock_home so a leak
+    # into ~/.assemblyzero/issue_workflow.db would hit global_db and fail.
+    monkeypatch.setenv("HOME", str(mock_home))
+    monkeypatch.setenv("USERPROFILE", str(mock_home))
+    monkeypatch.setattr(
+        os.path,
+        "expanduser",
+        lambda p: (
+            str(p).replace("~", str(mock_home), 1)
+            if str(p).startswith("~")
+            else str(p)
+        ),
+    )
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: mock_home))
+
     original_cwd = os.getcwd()
     os.chdir(temp_git_repo)
-    
+
     try:
         db_path = get_checkpoint_db_path()
-        
+
         assert temp_git_repo in db_path.parents or db_path.parent.parent == temp_git_repo
+        assert db_path != global_db
         assert global_db.stat().st_mtime == original_mtime
+        assert global_db.read_text() == original_content
     finally:
         os.chdir(original_cwd)
 
@@ -314,18 +337,20 @@ def test_100(temp_git_repo: Path):
         os.chdir(original_cwd)
 
 
-@pytest.mark.skipif(
-    not (Path(__file__).parent.parent / ".gitignore").exists(),
-    reason="Source .gitignore not accessible from test location"
-)
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
 def test_110(temp_git_repo: Path):
     """
     .gitignore contains .assemblyzero/ pattern | Auto | Check `.gitignore`
     after workflow run | `.assemblyzero/` entry exists | Parse `.gitignore`,
     assert pattern present
     """
-    source_gitignore = Path(__file__).parent.parent / ".gitignore"
-    content = source_gitignore.read_text()
+    # #3291: parents[2] is the repository root (parent.parent was tests/,
+    # which had no .gitignore and caused the previous skipif to always skip).
+    source_gitignore = REPO_ROOT / ".gitignore"
+    assert source_gitignore.exists(), f"Repository root .gitignore missing at {source_gitignore}"
+    content = source_gitignore.read_text(encoding="utf-8")
     assert ".assemblyzero/" in content or ".assemblyzero/issue_workflow.db" in content
 
 

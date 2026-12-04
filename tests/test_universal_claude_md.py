@@ -340,27 +340,30 @@ RE_ISSUE_REF = re.compile(
 )
 
 
-def _gh_issue_exists(repo: str, number: int) -> bool:
-    """Return True iff issue/PR exists. False on 404. None-equivalent on gh failure."""
+def _gh_issue_exists(repo: str, number: int) -> bool | None:
+    """Return True iff issue/PR exists, False on non-zero exit, None if gh could not run (#3295)."""
     try:
         r = subprocess.run(
             ["gh", "api", f"repos/{repo}/issues/{number}", "--jq", ".number"],
-            capture_output=True, text=True, timeout=10,
+            capture_output=True, text=True, timeout=10, check=False,
         )
     except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
-        return True  # gh unavailable; pessimistic-skip so the test doesn't false-fail
+        return None
     return r.returncode == 0
 
 
 def test_issue_references_exist(universal_text: str) -> None:
     """Every AssemblyZero#NNNN or bare #NNNN reference must be a real issue/PR.
 
-    Uses gh CLI. If gh unavailable, the helper returns True (effectively skipping
-    individual checks). Smoke-check first: if AssemblyZero#1 doesn't resolve,
-    skip the whole test (network / auth broken, not a content issue).
+    Uses gh CLI. Smoke-check first: if gh cannot run (None) or AssemblyZero#1
+    does not resolve (False), skip loudly rather than passing unchecked
+    references (#3295).
     """
-    if not _gh_issue_exists("martymcenroe/AssemblyZero", 1):
-        pytest.skip("gh CLI unavailable / network issue — skipping issue-ref check")
+    probe = _gh_issue_exists("martymcenroe/AssemblyZero", 1)
+    if probe is None:
+        pytest.skip("gh CLI unavailable — skipping issue-ref check")
+    if probe is False:
+        pytest.skip("gh reachable but AssemblyZero#1 did not resolve — auth or network")
 
     seen: set[int] = set()
     missing: list[str] = []
@@ -370,7 +373,10 @@ def test_issue_references_exist(universal_text: str) -> None:
         if num in seen:
             continue
         seen.add(num)
-        if not _gh_issue_exists("martymcenroe/AssemblyZero", num):
+        exists = _gh_issue_exists("martymcenroe/AssemblyZero", num)
+        if exists is None:
+            pytest.skip(f"gh CLI unavailable while checking AssemblyZero#{num}")
+        if exists is False:
             missing.append(f"  - AssemblyZero#{num}")
 
     if missing:

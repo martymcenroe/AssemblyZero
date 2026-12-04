@@ -2311,9 +2311,10 @@ def run_baseline_gate(pr: PRInfo, worktree: Path, touches_py: bool,
                   f"{PYTEST_TIMEOUT_S}s -- not exonerable (#4737)",
                   file=sys.stderr)
             return BASELINE_UNAVAILABLE, ""
-        if code == PYTEST_EXIT_NO_TESTS_COLLECTED:
-            code = 0
-    if code == 0 and js_dirs:
+    # #3300: preserve PYTEST_EXIT_NO_TESTS_COLLECTED (5) so callers can tell
+    # "base genuinely has no pytest suite" apart from "base ran N>0 tests and
+    # passed (exit 0)".
+    if code in (0, PYTEST_EXIT_NO_TESTS_COLLECTED) and js_dirs:
         sink: list[str] = []
         ok, _ = run_js_gate(worktree, js_dirs, sink)
         output += "\n" + "\n".join(sink)
@@ -2448,11 +2449,6 @@ def _process_pr_inside_worktree(
 
         exit_code, gate_output = run_tests_detailed(worktree)
 
-        # #1397: exit 5 = "no tests collected" is a normal pytest result for
-        # test-less repos (decorative-deps honeypots, scaffold stubs), not a
-        # failure. A dep bump cannot turn N>0 tests into 0, so exit 5 means
-        # "this repo has no test suite" -- safe to treat as pass for the
-        # dep-bump gate. Log loudly so the run output reflects the decision.
         if exit_code == TIMEOUT_EXIT:
             # #4737: run() killed the suite's whole tree and printed
             # TIMEOUT. A killed run has no failure list to compare with a
@@ -2463,11 +2459,30 @@ def _process_pr_inside_worktree(
                             f"suite's process tree was killed (#4737)")
             skip_baseline = True
         elif exit_code == PYTEST_EXIT_NO_TESTS_COLLECTED:
-            print("  pytest: no tests collected (exit 5) -- treating as PASS "
-                  "(decorative-deps repo with no test suite)")
-            gate_descs.append("pytest: no tests collected (exit 5, treated "
-                              "as pass per #1397)")
-            exit_code = 0
+            # #3300: exit 5 ("no tests collected") is only safe to treat as a
+            # pass (#1397 decorative-deps repo) when the base branch ALSO
+            # collects no tests. If the base collects tests and this bump
+            # drops collection to 0, defer instead of approving an untested PR.
+            base_py_code, _ = run_baseline_gate(pr, worktree, True, [])
+            if base_py_code == PYTEST_EXIT_NO_TESTS_COLLECTED:
+                print("  pytest: no tests collected on PR and base (exit 5) -- "
+                      "treating as PASS (decorative-deps repo with no test suite)")
+                gate_descs.append("pytest: no tests collected on PR and base "
+                                  "(exit 5, treated as pass per #1397/#3300)")
+                exit_code = 0
+            else:
+                why = (
+                    "baseline could not be established"
+                    if base_py_code == BASELINE_UNAVAILABLE
+                    else f"base collected tests (exit {base_py_code}) while PR collected 0 tests"
+                )
+                print(f"  pytest: no tests collected (exit 5) -- NOT exonerated "
+                      f"({why}) -- deferring (#3300)")
+                defer_reason = (
+                    f"pytest collected 0 tests (exit 5) -- dropped from base "
+                    f"suite [{why}] (#3300)"
+                )
+                skip_baseline = True
         elif exit_code == 0:
             gate_descs.append("pytest passed (exit 0)")
         else:
