@@ -41,4 +41,18 @@ Before the fix: 15 failed, 8 passed (`tests-before-fix.txt`).
 
 ## Counts for 2945
 
-SUITE_FIGURES_PENDING
+Counted on Python 3.14.4 on Linux by a script that reads the old literal from origin/main `4f8ca334` with `git show` and `ast`, and the new sets from the built module.
+
+| Set | Names |
+|---|---|
+| Old hand-typed `_API_SYMBOL_ALLOWLIST` (186 entries, no repeats) | 186 |
+| Of those, builtin-type methods | 79 |
+| Of those, outside the builtin-type methods | 107 |
+| `_BUILTIN_TYPE_METHODS` (unchanged) | 233 |
+| `_STDLIB_API_METHODS` (new, derived) | 1131 |
+| Names in both derived sets | 67 |
+| New `_API_SYMBOL_ALLOWLIST` (233 + 1131 - 67) | 1297 |
+| Old names not in the new allowlist | 0 |
+| Typed remainder | 0 |
+
+`is_alive`, `join` and `value` (in the old literal) and `is_symlink`, `setLevel` and `timestamp` (not in it) are all allowed. For 2946, the old `_KNOWN_STDLIB_TOPS` held 66 names, all 66 in `sys.stdlib_module_names` (297 names on this interpreter).
