@@ -4,7 +4,7 @@ Branch `3071-d47-n8-runbook-blank-cells-filename-cp-pair-one-number`, cut
 from origin/main `199d6f34` (the merge of batch D44, PR #5023). Built in the
 order's sequence, one commit per issue: 5015, then 3071, then 3074.
 
-Full unit suite: SUITE_PENDING.
+Full unit suite: 17734 passed, 66 skipped, 7 deselected, 6 xfailed, 0 failed, exit 0, in 1260.07s (`full-suite.txt`, rootdir the worktree).
 
 ## Issue 5015: the runbook filename is never empty
 

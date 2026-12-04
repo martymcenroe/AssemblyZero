@@ -6,7 +6,7 @@ real files in pytest's `tmp_path`. No mock, no stand-in for the code under
 test, no model, no live GitHub. Logs are kept in the batch's scratch folder
 (`data/scratch-2026-12-04-d47/` in the primary checkout).
 
-Full unit suite: SUITE_PENDING.
+Full unit suite: 17734 passed, 66 skipped, 7 deselected, 6 xfailed, 0 failed, exit 0, in 1260.07s (`full-suite.txt`, rootdir the worktree).
 
 ## New test files, run against the untouched code
 
