@@ -635,39 +635,66 @@ def _find_related_files(
     return result
 
 
+#: Directories that never hold the repository's own source, at any depth (#2975):
+#: virtualenvs, vendored packages and caches. A directory whose name starts with
+#: "." (.git, .venv, .tox, the tool caches) is skipped by the same rule.
+_NOT_FIRST_PARTY_DIRS = frozenset({"node_modules", "venv", "__pycache__", "site-packages"})
+
+#: Directories that are not the repository's own source only at its top level:
+#: the gitignored `data/` scratch tree. A `data` package deeper down is code.
+_NOT_FIRST_PARTY_TOP_DIRS = frozenset({"data"})
+
+
+def _raise_walk_error(error: OSError) -> None:
+    raise error
+
+
 def _search_for_file(repo_path: Path, filename: str) -> Path | None:
-    """Search for a file by name within common source directories.
+    """Search the repository's own files for a file by name.
+
+    The walk starts at the root and never enters a directory that holds no
+    first-party source (#2975): one whose name starts with ".", a virtualenv,
+    ``node_modules``, ``site-packages``, ``__pycache__``, or the top-level
+    ``data/``. It used to ``rglob`` the whole tree and return the first hit in
+    filesystem order, so vendored pip source under ``data/`` could be handed
+    to the drafter as related code. Of the matches, the shallowest wins, ties
+    broken by path order, so the answer does not depend on the filesystem.
 
     Args:
         repo_path: Repository root.
         filename: Filename (possibly with partial path) to find.
 
     Returns:
-        Resolved Path if found, None otherwise. Not found is an answer.
+        The matching Path if found, None otherwise. Not found is an answer.
 
     Raises:
-        OSError: a search directory cannot be walked (#3585); the directory
-            used to be skipped, so "not found" could mean "not looked for".
+        OSError: a directory in the walk cannot be listed (#3585); the
+            directory used to be skipped, so "not found" could mean "not
+            looked for".
     """
-    search_dirs = [
-        repo_path,
-        repo_path / "src",
-        repo_path / "lib",
-        repo_path / "assemblyzero",
-        repo_path / "tests",
-    ]
-
     base_name = Path(filename).name
-    for search_dir in search_dirs:
-        if not search_dir.is_dir():
+    root = repo_path.resolve()
+    matches: list[tuple[int, str, Path]] = []
+    for directory, dirnames, filenames in repo_path.walk(on_error=_raise_walk_error):
+        top_level = directory == repo_path
+        dirnames[:] = [
+            name for name in dirnames
+            if not name.startswith(".")
+            and name not in _NOT_FIRST_PARTY_DIRS
+            and not (top_level and name in _NOT_FIRST_PARTY_TOP_DIRS)
+        ]
+        if base_name not in filenames:
             continue
-        for match in search_dir.rglob(base_name):
-            # Verify it's within repo boundary: a match outside is not one of
-            # the repo's files, so it is passed over (the boundary filter).
-            if match.is_file() and match.resolve().is_relative_to(repo_path.resolve()):
-                return match
+        match = directory / base_name
+        # Verify it's within repo boundary: a match outside is not one of
+        # the repo's files, so it is passed over (the boundary filter).
+        if match.is_file() and match.resolve().is_relative_to(root):
+            relative = match.relative_to(repo_path)
+            matches.append((len(relative.parts), relative.as_posix(), match))
 
-    return None
+    if not matches:
+        return None
+    return min(matches, key=lambda found: found[:2])[2]
 
 
 def _build_project_description(

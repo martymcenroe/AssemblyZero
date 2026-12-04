@@ -192,27 +192,76 @@ def _update_question_in_section(
             updated = section.replace(full_match, replacement, 1)
             return updated, True
     
-    # Pattern 4: Very flexible - find any unchecked checkbox with similar words
-    words = clean_question.lower().split()
-    if len(words) >= 3:
-        # Look for questions containing key words
-        key_words = [w for w in words if len(w) > 3][:3]  # Top 3 significant words
-        if key_words:
-            for line_match in re.finditer(r"- \[ \]\s*([^\n]+)", section):
-                line_text = line_match.group(1).lower()
-                if all(word in line_text for word in key_words):
-                    if _is_already_resolved(section, line_match.start(), line_match.end()):
-                        return section, True
-                    
-                    original = line_match.group(0)
-                    original_question = line_match.group(1)
-                    replacement = f"- [x] {original_question} **RESOLVED:** {resolution.resolution_text}"
-                    updated = section.replace(original, replacement, 1)
-                    return updated, True
+    # Pattern 4: the one unchecked question that carries the resolution's
+    # significant words, scored as whole words (#2995).
+    line_match = _best_word_match(section, clean_question)
+    if line_match:
+        if _is_already_resolved(section, line_match.start(), line_match.end()):
+            return section, True
+
+        original_question = line_match.group(1)
+        replacement = f"- [x] {original_question} **RESOLVED:** {resolution.resolution_text}"
+        updated = section[:line_match.start()] + replacement + section[line_match.end():]
+        return updated, True
 
     if _resolved_line_carries(section, clean_question):
         return section, True
     return section, False
+
+
+#: Words that say nothing about which question is meant (#2995). Pattern 4
+#: used to count "should", "which" and "there" as significant.
+_QUESTION_STOPWORDS = frozenset({
+    "a", "an", "and", "any", "are", "as", "at", "be", "been", "but", "by",
+    "can", "could", "do", "does", "for", "from", "had", "has", "have", "how",
+    "if", "in", "into", "is", "it", "its", "may", "might", "must", "no", "not",
+    "of", "on", "or", "our", "should", "so", "such", "than", "that", "the",
+    "their", "them", "then", "there", "these", "they", "this", "those", "to",
+    "was", "we", "were", "what", "when", "where", "whether", "which", "while",
+    "who", "why", "will", "with", "would", "you", "your",
+})
+
+#: The fewest significant words a resolution must carry to be matched by them.
+_MIN_SIGNIFICANT_WORDS = 3
+
+#: The share of the resolution's significant words a question must carry.
+_WORD_MATCH_FLOOR = 0.75
+
+
+def _significant_words(text: str) -> set[str]:
+    """Whole words that identify a question: no stopwords, plurals folded."""
+    words = set()
+    for word in re.findall(r"[a-z0-9]+", text.lower()):
+        if len(word) < 3 or word in _QUESTION_STOPWORDS:
+            continue
+        if len(word) > 3 and word.endswith("s") and not word.endswith("ss"):
+            word = word[:-1]
+        words.add(word)
+    return words
+
+
+def _best_word_match(section: str, question: str) -> re.Match[str] | None:
+    """The one unchecked question line that carries the question's words.
+
+    Pattern 4 used to take the first unchecked line containing the question's
+    first three words longer than three characters, as substrings, with no
+    stopword filter (#2995), so "test" matched "latest" and one question's
+    answer could be written onto another and tick its box. Now each line is
+    scored by the share of the question's significant words it carries as
+    whole words. A line is taken only when it reaches the floor and no other
+    line does; otherwise there is no match, and the caller reports the miss.
+    """
+    wanted = _significant_words(question)
+    if len(wanted) < _MIN_SIGNIFICANT_WORDS:
+        return None
+
+    reaching = [
+        line_match
+        for line_match in re.finditer(r"- \[ \]\s*([^\n]+)", section)
+        if len(wanted & _significant_words(line_match.group(1))) / len(wanted)
+        >= _WORD_MATCH_FLOOR
+    ]
+    return reaching[0] if len(reaching) == 1 else None
 
 
 def _resolved_line_carries(section: str, question: str) -> bool:

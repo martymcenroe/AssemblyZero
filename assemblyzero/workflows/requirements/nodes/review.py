@@ -103,7 +103,13 @@ _TIER1_PLACEHOLDER_PATTERNS = (
 )
 
 
-def _count_tier1_blocking_issues(rationale: str) -> int:
+_TIER1_CHECKBOX = re.compile(r"^\s*-\s*\[.\]\s*(.+)$")
+
+# Markdown horizontal rules: they separate, they say nothing.
+_TIER1_RULES = frozenset({"---", "***", "___"})
+
+
+def _count_tier1_blocking_issues(rationale: str) -> int | None:
     """Count real Tier 1 BLOCKING issues in the reviewer's rationale.
 
     The reviewer emits a `## Tier 1: BLOCKING Issues` section containing
@@ -113,6 +119,13 @@ def _count_tier1_blocking_issues(rationale: str) -> int:
 
     Returns the count of real Tier 1 issue lines after filtering placeholders.
     Returns 0 if the Tier 1 section is absent or all lines are placeholders.
+
+    Returns None when no real checkbox issue was found and the section holds a
+    line that is none of a heading, a rule, a checkbox bullet, an indented
+    note under one, or a placeholder (#2985): a numbered list, a plain bullet,
+    a table or prose. The count only reads checkbox bullets, so such a section
+    is unread, not empty, and the caller must not upgrade on it. It used to
+    count 0, so a REVISE naming blocking issues in another shape was APPROVED.
 
     Closes #1511.
     """
@@ -124,16 +137,31 @@ def _count_tier1_blocking_issues(rationale: str) -> int:
     if not tier1_match:
         return 0
 
-    tier1_section = tier1_match.group(1)
-    issue_lines = re.findall(
-        r"^\s*-\s*\[.\]\s*(.+)$", tier1_section, re.MULTILINE
-    )
+    real_issues: list[str] = []
+    unread: list[str] = []
+    in_checkbox_item = False
+    for line in tier1_match.group(1).splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        checkbox = _TIER1_CHECKBOX.match(line)
+        if checkbox:
+            in_checkbox_item = True
+            text = checkbox.group(1)
+            if not any(p in text.lower() for p in _TIER1_PLACEHOLDER_PATTERNS):
+                real_issues.append(text.strip())
+            continue
+        if stripped.startswith("#") or stripped in _TIER1_RULES:
+            in_checkbox_item = False
+            continue
+        if in_checkbox_item and line[:1].isspace():
+            continue  # a note indented under the checkbox item above it
+        if any(p in stripped.lower() for p in _TIER1_PLACEHOLDER_PATTERNS):
+            continue
+        unread.append(stripped)
 
-    real_issues = [
-        line.strip()
-        for line in issue_lines
-        if not any(p in line.lower() for p in _TIER1_PLACEHOLDER_PATTERNS)
-    ]
+    if unread and not real_issues:
+        return None
     return len(real_issues)
 
 
@@ -392,7 +420,16 @@ Follow the Review Instructions exactly. Be specific about what needs to change f
         lld_status = "APPROVED"
     elif verdict_status == "REVISE":
         tier1_count = _count_tier1_blocking_issues(rationale_text)
-        if well_formed_rationale and tier1_count == 0:
+        if tier1_count is None:
+            # #2985: the count reads checkbox bullets only, so a Tier 1
+            # section in another shape is unread, never an upgrade.
+            lld_status = "BLOCKED"
+            print(
+                "    [VERDICT] REVISE with a Tier 1 section not in checkbox "
+                "form — BLOCKED, not upgraded (#1511 counts `- [ ]` bullets "
+                "only)."
+            )
+        elif well_formed_rationale and tier1_count == 0:
             lld_status = "APPROVED"
             print(
                 "    [VERDICT] REVISE with no Tier 1 BLOCKING issues — "

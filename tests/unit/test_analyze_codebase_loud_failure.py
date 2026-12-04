@@ -229,10 +229,10 @@ class TestListingFailures:
     def test_502_a_search_that_fails_raises(self, tmp_path, monkeypatch):
         repo = _repo(tmp_path / "repo")
 
-        def rglob(self, pattern, *args, **kwargs):
+        def walk(self, *args, **kwargs):
             raise PermissionError(13, "Permission denied", str(self))
 
-        monkeypatch.setattr(Path, "rglob", rglob)
+        monkeypatch.setattr(Path, "walk", walk)  # the search walks the tree (#2975)
         with pytest.raises(PermissionError):
             ac._search_for_file(repo, "widget.py")
 
@@ -240,10 +240,10 @@ class TestListingFailures:
         repo = _repo(tmp_path / "repo")
         state = _state(repo, directory_tree="README.md\nwidget.py\n")
 
-        def rglob(self, pattern, *args, **kwargs):
+        def walk(self, *args, **kwargs):
             raise PermissionError(13, "Permission denied", str(self))
 
-        monkeypatch.setattr(Path, "rglob", rglob)
+        monkeypatch.setattr(Path, "walk", walk)  # the search walks the tree (#2975)
         with patch.object(ac, "build_interface_map", return_value={}):
             out = ac.analyze_codebase(state)
 

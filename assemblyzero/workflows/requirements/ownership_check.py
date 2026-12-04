@@ -85,6 +85,7 @@ _UNIVERSALS: tuple[str, ...] = (
 _EXCEPTION_MARKERS: tuple[str, ...] = (
     "unless",
     "except",
+    "with the exception of",
     "other than",
     "apart from",
     "aside from",
@@ -92,8 +93,8 @@ _EXCEPTION_MARKERS: tuple[str, ...] = (
     "subject to",
     "governed by",
     "save for",
-    "see ",
-    "per ",
+    "see",
+    "per",
 )
 
 #: A condition marker limits a universal only when it comes BEFORE it. A leading
@@ -103,12 +104,29 @@ _EXCEPTION_MARKERS: tuple[str, ...] = (
 #: file edit, not the "only" three clauses earlier.
 _CONDITION_MARKERS: tuple[str, ...] = (
     "when",
+    "whenever",
     "while",
-    "if ",
-    "where ",
+    "if",
+    "where",
     "provided",
     "given that",
 )
+
+
+def _whole_words(markers: tuple[str, ...]) -> re.Pattern[str]:
+    """Match each marker as whole words (#2993).
+
+    The markers used to be matched as substrings, so "per " sat inside
+    "proper " and "upper ", "see " inside "foresee ", and "where " inside
+    "elsewhere ": an ordinary word scoped every universal in the claim. A
+    hyphen counts as part of a word, so "per-key" is not "per", as before.
+    """
+    alternatives = "|".join(re.escape(marker) for marker in markers)
+    return re.compile(rf"(?<![\w-])(?:{alternatives})(?![\w-])")
+
+
+_EXCEPTION_MARKER_RE = _whole_words(_EXCEPTION_MARKERS)
+_CONDITION_MARKER_RE = _whole_words(_CONDITION_MARKERS)
 
 #: Words the classifier regex can grab in front of "keys" or "values" that are
 #: not partitioning terms. Without these the check reports "the keys" and
@@ -570,14 +588,10 @@ def _unscoped_universals(plain: str) -> list[str]:
     An exception marker anywhere in the claim scopes every universal in it. A
     condition marker scopes only the universals that come after it.
     """
-    if any(marker in plain for marker in _EXCEPTION_MARKERS):
+    if _EXCEPTION_MARKER_RE.search(plain):
         return []
 
-    conditions = [
-        match.start()
-        for marker in _CONDITION_MARKERS
-        for match in re.finditer(re.escape(marker), plain)
-    ]
+    conditions = [match.start() for match in _CONDITION_MARKER_RE.finditer(plain)]
     earliest = min(conditions) if conditions else None
 
     unscoped = []
