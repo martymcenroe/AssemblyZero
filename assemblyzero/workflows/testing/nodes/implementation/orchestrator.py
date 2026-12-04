@@ -208,7 +208,7 @@ def try_edit_script_fix(
     caller falls back. Each such failure alerts the operator first, naming
     the file, the cause, and ``repo`` and ``issue`` (standard 0034).
     """
-    scoped = failures_for_file(failure_context, filepath)
+    scoped = failures_for_file(failure_context, filepath, repo_root)
     prompt = build_code_edit_script_prompt(
         filepath=filepath,
         existing_content=existing_content,
@@ -335,7 +335,7 @@ def edit_large_file(
     test file, and the operator is alerted. Any other file stops N4 with an
     ImplementationError that names every attempt's reason.
     """
-    scoped = failures_for_file(failure_context, filepath) if failure_context else ""
+    scoped = failures_for_file(failure_context, filepath, repo_root) if failure_context else ""
     section = spec_subsection(spec_text, filepath)
     reasons: list[str] = []
     for attempt in range(1, MAX_FILE_RETRIES + 1):
