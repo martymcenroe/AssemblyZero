@@ -501,15 +501,20 @@ class TestFallbackBehavior:
 class TestNoInlineSchemasInReviewSpecNode:
     """T180: No inline schema dict literals in review_spec.py."""
 
+    _REVIEW_SPEC = (
+        pathlib.Path(__file__).resolve().parents[2]
+        / "assemblyzero"
+        / "workflows"
+        / "implementation_spec"
+        / "nodes"
+        / "review_spec.py"
+    )
+
     def test_no_inline_schema_literals(self):
         """review_spec.py should not define REVIEW_SPEC_SCHEMA inline."""
-        review_path = pathlib.Path(
-            "assemblyzero/workflows/implementation_spec/nodes/review_spec.py"
-        )
-        if not review_path.exists():
-            pytest.skip("review_spec.py not found")
+        assert self._REVIEW_SPEC.exists(), f"review_spec.py not found at {self._REVIEW_SPEC}"
 
-        content = review_path.read_text()
+        content = self._REVIEW_SPEC.read_text(encoding="utf-8")
 
         lines = content.splitlines()
         inline_schema_lines = [
@@ -522,25 +527,17 @@ class TestNoInlineSchemasInReviewSpecNode:
 
     def test_imports_review_spec_schema_from_verdict_schema(self):
         """review_spec.py imports REVIEW_SPEC_SCHEMA from verdict_schema module."""
-        review_path = pathlib.Path(
-            "assemblyzero/workflows/implementation_spec/nodes/review_spec.py"
-        )
-        if not review_path.exists():
-            pytest.skip("review_spec.py not found")
+        assert self._REVIEW_SPEC.exists(), f"review_spec.py not found at {self._REVIEW_SPEC}"
 
-        content = review_path.read_text()
+        content = self._REVIEW_SPEC.read_text(encoding="utf-8")
         assert "from assemblyzero.core.verdict_schema" in content
         assert "REVIEW_SPEC_SCHEMA" in content
 
     def test_imports_invoke_helper(self):
         """review_spec.py defines or imports _invoke_reviewer_with_spec_schema."""
-        review_path = pathlib.Path(
-            "assemblyzero/workflows/implementation_spec/nodes/review_spec.py"
-        )
-        if not review_path.exists():
-            pytest.skip("review_spec.py not found")
+        assert self._REVIEW_SPEC.exists(), f"review_spec.py not found at {self._REVIEW_SPEC}"
 
-        content = review_path.read_text()
+        content = self._REVIEW_SPEC.read_text(encoding="utf-8")
         assert "_invoke_reviewer_with_spec_schema" in content
 
 

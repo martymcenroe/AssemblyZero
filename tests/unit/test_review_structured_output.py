@@ -491,11 +491,11 @@ class TestNoInlineSchemasInReviewNode:
         """review.py should not define FEEDBACK_SCHEMA inline."""
         import pathlib
 
-        review_path = pathlib.Path("assemblyzero/workflows/requirements/nodes/review.py")
-        if not review_path.exists():
-            pytest.skip("review.py not found")
+        repo_root = pathlib.Path(__file__).resolve().parents[2]
+        review_path = repo_root / "assemblyzero" / "workflows" / "requirements" / "nodes" / "review.py"
+        assert review_path.exists(), f"review.py not found at {review_path}"
 
-        content = review_path.read_text()
+        content = review_path.read_text(encoding="utf-8")
 
         # The file should import FEEDBACK_SCHEMA, not define it inline
         assert "FEEDBACK_SCHEMA" in content or "feedback_schema" in content.lower()
@@ -515,10 +515,10 @@ class TestNoInlineSchemasInReviewNode:
         """review.py imports FEEDBACK_SCHEMA from verdict_schema module."""
         import pathlib
 
-        review_path = pathlib.Path("assemblyzero/workflows/requirements/nodes/review.py")
-        if not review_path.exists():
-            pytest.skip("review.py not found")
+        repo_root = pathlib.Path(__file__).resolve().parents[2]
+        review_path = repo_root / "assemblyzero" / "workflows" / "requirements" / "nodes" / "review.py"
+        assert review_path.exists(), f"review.py not found at {review_path}"
 
-        content = review_path.read_text()
+        content = review_path.read_text(encoding="utf-8")
         assert "from assemblyzero.core.verdict_schema" in content
         assert "FEEDBACK_SCHEMA" in content

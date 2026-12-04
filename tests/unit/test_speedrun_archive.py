@@ -144,6 +144,7 @@ def test_bundle_verifies_and_restore_reproduces_tip_sha(synthetic_run, tmp_path)
 
     verify = subprocess.run(
         ["git", "bundle", "verify", str(bundle)],
+        cwd=str(synthetic_run["repo"]),
         check=False,
         capture_output=True, text=True, encoding="utf-8", errors="replace",
     )

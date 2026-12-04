@@ -99,12 +99,17 @@ def validate_claude_md_cascade_rule(
 # ── T260: CLAUDE.md contains cascade prevention rule ──
 
 
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_CLAUDE_MD = str(_REPO_ROOT / "CLAUDE.md")
+_CASCADE_HOOK = str(_REPO_ROOT / ".claude" / "hooks" / "post_output_cascade_check.py")
+
+
 class TestClaudeMdCascadeRule:
     """T260/T270/T280: CLAUDE.md cascade prevention rule (REQ-7)."""
 
     def test_rule_present(self) -> None:
         """T260: CLAUDE.md contains cascade prevention rule."""
-        result = validate_claude_md_cascade_rule("CLAUDE.md")
+        result = validate_claude_md_cascade_rule(_CLAUDE_MD)
         assert result["rule_present"] is True, (
             "CLAUDE.md must contain a cascade prevention rule. "
             "Expected a section header containing 'Cascade Prevention' or 'Task Completion Behavior'."
@@ -112,7 +117,7 @@ class TestClaudeMdCascadeRule:
 
     def test_open_ended_phrasing(self) -> None:
         """T270: CLAUDE.md rule uses open-ended phrasing."""
-        result = validate_claude_md_cascade_rule("CLAUDE.md")
+        result = validate_claude_md_cascade_rule(_CLAUDE_MD)
         assert result["contains_open_ended"] is True, (
             "CLAUDE.md cascade rule must contain open-ended phrasing like "
             "'What would you like to work on next?' or reference 'open-ended question'."
@@ -120,7 +125,7 @@ class TestClaudeMdCascadeRule:
 
     def test_forbids_numbered_options(self) -> None:
         """T270: CLAUDE.md rule forbids numbered yes/no options."""
-        result = validate_claude_md_cascade_rule("CLAUDE.md")
+        result = validate_claude_md_cascade_rule(_CLAUDE_MD)
         assert result["forbids_numbered_options"] is True, (
             "CLAUDE.md cascade rule must explicitly forbid numbered yes/no options "
             "for deciding next steps."
@@ -128,7 +133,7 @@ class TestClaudeMdCascadeRule:
 
     def test_section_correct(self) -> None:
         """T280: CLAUDE.md rule is in correct section."""
-        result = validate_claude_md_cascade_rule("CLAUDE.md")
+        result = validate_claude_md_cascade_rule(_CLAUDE_MD)
         assert result["section_correct"] is True, (
             "CLAUDE.md cascade rule must be in a top-level ## section "
             "(not nested under ###)."
@@ -149,7 +154,7 @@ class TestHookExitCodes:
             "tool_output": "hello\n",
         })
         result = subprocess.run(
-            [sys.executable, ".claude/hooks/post_output_cascade_check.py"],
+            [sys.executable, _CASCADE_HOOK],
             input=hook_input,
             capture_output=True,
             text=True,
@@ -165,7 +170,7 @@ class TestHookExitCodes:
             "tool_output": "I've fixed issue #42. Should I continue with issue #43?\n1. Yes, proceed\n2. No, stop here",
         })
         result = subprocess.run(
-            [sys.executable, ".claude/hooks/post_output_cascade_check.py"],
+            [sys.executable, _CASCADE_HOOK],
             input=hook_input,
             capture_output=True,
             text=True,
@@ -181,7 +186,7 @@ class TestHookExitCodes:
             "tool_output": "",
         })
         result = subprocess.run(
-            [sys.executable, ".claude/hooks/post_output_cascade_check.py"],
+            [sys.executable, _CASCADE_HOOK],
             input=hook_input,
             capture_output=True,
             text=True,
@@ -197,7 +202,7 @@ class TestHookExitCodes:
             "tool_output": "Allow bash command: git push origin main? (y/n)",
         })
         result = subprocess.run(
-            [sys.executable, ".claude/hooks/post_output_cascade_check.py"],
+            [sys.executable, _CASCADE_HOOK],
             input=hook_input,
             capture_output=True,
             text=True,

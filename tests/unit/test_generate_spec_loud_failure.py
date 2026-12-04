@@ -159,8 +159,9 @@ class TestCompliantRows:
         drafter.invoke.assert_not_called()
 
     def test_425_a_drafter_that_cannot_be_built_halts(self, tmp_path):
+        repo_root = Path(__file__).resolve().parents[2]
         with patch.object(gs, "get_provider", side_effect=ValueError("unknown provider")):
-            result = gs.generate_spec(_state(tmp_path))
+            result = gs.generate_spec(_state(tmp_path, assemblyzero_root=str(repo_root)))
         assert result["error_message"] == "Invalid drafter: unknown provider"
         assert route_after_generate_spec(result) == "HALT"
 
