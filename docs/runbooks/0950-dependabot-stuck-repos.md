@@ -42,12 +42,12 @@ The dependency change itself, which is in `tools/ip-timestamps`, is never tested
 
 ### Read-only investigation steps
 
-Run each of these from `C:\Users\mcwiz\Projects\patent-general`. Every one of them is read-only. Inspect the result of each before going to the next.
+Run each of these from `/home/mcwiz/Projects/<repo>`. Every one of them is read-only. Inspect the result of each before going to the next.
 
 1. Confirm that the working tree is clean before you start.
 
    ```
-   git -C /c/Users/mcwiz/Projects/patent-general status
+   git -C /home/mcwiz/Projects/<repo> status
    ```
 
    If `git status` shows any modified file, any untracked file, or any in-progress merge or rebase, stop. The investigation must begin from a known clean state. Resolve or surface the existing state before proceeding.
@@ -55,7 +55,7 @@ Run each of these from `C:\Users\mcwiz\Projects\patent-general`. Every one of th
 2. List every `pyproject.toml` in the repository, excluding the `.git` directory.
 
    ```
-   git -C /c/Users/mcwiz/Projects/patent-general ls-files '*pyproject.toml'
+   git -C /home/mcwiz/Projects/<repo> ls-files '*pyproject.toml'
    ```
 
    For this repository, the expected output is two paths: one at the root and one at `tools/ip-timestamps/pyproject.toml`. If you see more, examine each one before continuing.
@@ -63,7 +63,7 @@ Run each of these from `C:\Users\mcwiz\Projects\patent-general`. Every one of th
 3. Read the project name and Python version requirement from each `pyproject.toml`.
 
    ```
-   git -C /c/Users/mcwiz/Projects/patent-general grep -n '^name\s*=\|^python\s*=' -- '*pyproject.toml'
+   git -C /home/mcwiz/Projects/<repo> grep -n '^name\s*=\|^python\s*=' -- '*pyproject.toml'
    ```
 
    Confirm that the root project is named something like `patent-general` and that the subdirectory project is its own separate project.
@@ -71,13 +71,13 @@ Run each of these from `C:\Users\mcwiz\Projects\patent-general`. Every one of th
 4. Confirm the root depends on `torch` and `torchvision`.
 
    ```
-   git -C /c/Users/mcwiz/Projects/patent-general grep -n 'torch\|torchvision' -- pyproject.toml
+   git -C /home/mcwiz/Projects/<repo> grep -n 'torch\|torchvision' -- pyproject.toml
    ```
 
 5. Confirm the subdirectory's pull request does not need `torch`.
 
    ```
-   git -C /c/Users/mcwiz/Projects/patent-general grep -n 'gitpython\|torch' -- tools/ip-timestamps/pyproject.toml
+   git -C /home/mcwiz/Projects/<repo> grep -n 'gitpython\|torch' -- tools/ip-timestamps/pyproject.toml
    ```
 
    You should see `gitpython` declared and `torch` absent. If `torch` appears in the subdirectory, the picture is different and you must re-read.
@@ -104,7 +104,7 @@ The four candidate fixes below are in order from safest to most invasive. Do not
 **(a) Remove `torch` and `torchvision` from the root `pyproject.toml` if the root project itself does not import them.** This is the safest fix, but only if it is true that the root does not actually use `torch`. To confirm, search the root project's Python source files for any `import torch` or `from torch` statement:
 
 ```
-git -C /c/Users/mcwiz/Projects/patent-general grep -nE '^(import torch|from torch)' -- '*.py' ':!tools/'
+git -C /home/mcwiz/Projects/<repo> grep -nE '^(import torch|from torch)' -- '*.py' ':!tools/'
 ```
 
 If that returns nothing, `torch` is declared but not used at the root level, and removing it from the root `pyproject.toml` is correct and harmless. After the removal, the dependabot tool's root install will succeed for any future dependency bump that touches a subdirectory.
@@ -149,12 +149,12 @@ The shape of the problem is "find the offending top-level `create_engine` call, 
 
 ### Read-only investigation steps
 
-Run each of these from `C:\Users\mcwiz\Projects\Talos`. Every one is read-only.
+Run each of these from `/home/mcwiz/Projects/<repo>`. Every one is read-only.
 
 1. Confirm a clean working tree before you start.
 
    ```
-   git -C /c/Users/mcwiz/Projects/Talos status
+   git -C /home/mcwiz/Projects/<repo> status
    ```
 
    If there is any modified or untracked file, stop and surface it.
@@ -162,7 +162,7 @@ Run each of these from `C:\Users\mcwiz\Projects\Talos`. Every one is read-only.
 2. Show every test file pytest would collect, without actually running them.
 
    ```
-   cd /c/Users/mcwiz/Projects/Talos
+   cd /home/mcwiz/Projects/<repo>
    poetry run pytest --collect-only -q 2>&1 | head -100
    ```
 
@@ -171,7 +171,7 @@ Run each of these from `C:\Users\mcwiz\Projects\Talos`. Every one is read-only.
 3. Search every Python file in Talos for `create_engine`, the SQLAlchemy entry point that opens the database.
 
    ```
-   git -C /c/Users/mcwiz/Projects/Talos grep -n 'create_engine' -- '*.py'
+   git -C /home/mcwiz/Projects/<repo> grep -n 'create_engine' -- '*.py'
    ```
 
    For each hit, read a few lines of context. Note the connection string that is passed to `create_engine`. The candidates are calls whose string is `sqlite:///<file-path>` (any path that is not `:memory:`).
@@ -181,7 +181,7 @@ Run each of these from `C:\Users\mcwiz\Projects\Talos`. Every one is read-only.
 5. For each top-level candidate, check whether the database file it points at exists on disk in a fresh Talos worktree.
 
    ```
-   ls -l /c/Users/mcwiz/Projects/Talos/<the-database-path>
+   ls -l /home/mcwiz/Projects/<repo>/<the-database-path>
    ```
 
    If the file is missing, that is your culprit.
@@ -189,7 +189,7 @@ Run each of these from `C:\Users\mcwiz\Projects\Talos`. Every one is read-only.
 6. If no top-level `create_engine` call exists with a file-based connection string in Talos's own source, the call is happening inside an installed package. List the packages and look for any that are known to open SQLite databases at import time.
 
    ```
-   cd /c/Users/mcwiz/Projects/Talos
+   cd /home/mcwiz/Projects/<repo>
    poetry show
    ```
 
@@ -276,12 +276,12 @@ The shape of the problem, therefore, is "this test does not belong in dispatch's
 
 ### Read-only investigation steps
 
-Run each from `C:\Users\mcwiz\Projects\dispatch`. Every one is read-only.
+Run each from `/home/mcwiz/Projects/<repo>`. Every one is read-only.
 
 1. Confirm a clean working tree.
 
    ```
-   git -C /c/Users/mcwiz/Projects/dispatch status
+   git -C /home/mcwiz/Projects/<repo> status
    ```
 
    Note any modified or untracked file. If you find unfamiliar state, stop and surface it. Dispatch is your active writing repository; the chance of running into uncommitted fiction work is significant. The earlier 2026-05-30 incident in `docs/lessons-learned.md` is exactly this risk.
@@ -289,7 +289,7 @@ Run each from `C:\Users\mcwiz\Projects\dispatch`. Every one is read-only.
 2. Locate every `test_*.py` file in the repository, excluding the `.git` directory.
 
    ```
-   git -C /c/Users/mcwiz/Projects/dispatch ls-files '*test_*.py'
+   git -C /home/mcwiz/Projects/<repo> ls-files '*test_*.py'
    ```
 
    The output tells you the full surface area pytest is trying to collect.
@@ -297,7 +297,7 @@ Run each from `C:\Users\mcwiz\Projects\dispatch`. Every one is read-only.
 3. For each test file, read the top-level imports.
 
    ```
-   git -C /c/Users/mcwiz/Projects/dispatch grep -n '^\(import \|from \)' -- '<full-path-from-step-2>'
+   git -C /home/mcwiz/Projects/<repo> grep -n '^\(import \|from \)' -- '<full-path-from-step-2>'
    ```
 
    This shows which other files each test depends on, and whether any of those other files would be importable from the dispatch root.
@@ -305,9 +305,9 @@ Run each from `C:\Users\mcwiz\Projects\dispatch`. Every one is read-only.
 4. Check whether dispatch has any pytest configuration at all.
 
    ```
-   git -C /c/Users/mcwiz/Projects/dispatch grep -n '\[tool.pytest' -- pyproject.toml
-   ls /c/Users/mcwiz/Projects/dispatch/pytest.ini 2>&1
-   ls /c/Users/mcwiz/Projects/dispatch/setup.cfg 2>&1
+   git -C /home/mcwiz/Projects/<repo> grep -n '\[tool.pytest' -- pyproject.toml
+   ls /home/mcwiz/Projects/<repo>/pytest.ini 2>&1
+   ls /home/mcwiz/Projects/<repo>/setup.cfg 2>&1
    ```
 
    If all three commands return nothing or "No such file or directory", dispatch has no pytest configuration. That is part of why the test setup behaves the way it does.
