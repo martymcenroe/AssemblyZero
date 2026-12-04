@@ -23,4 +23,4 @@ The new tests, `tests/unit/test_gate/`, `test_pr_poll.py`, `test_helpers_loud_fa
 
 ## Full unit suite
 
-Not yet run. This batch reached its checkpoint before the suite run.
+`PYTHONUNBUFFERED=1 poetry run pytest tests/unit/ -q`, run once on the branch at commit 07290014: 16859 passed, 0 failed, 66 skipped, 7 deselected, 15 xfailed, in 644.49s.
