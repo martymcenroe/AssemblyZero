@@ -33,4 +33,4 @@ The two new test files with the existing tests that load these tools (`tests/uni
 
 ## Full unit suite
 
-`PYTHONUNBUFFERED=1 poetry run pytest tests/unit/ -q`: SUITE-RESULT-PENDING.
+`PYTHONUNBUFFERED=1 poetry run pytest tests/unit/ -q`: exit 0; 16,980 passed, 0 failed, 66 skipped, 7 deselected, 6 xfailed in 624.03s.
