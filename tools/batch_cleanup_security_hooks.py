@@ -101,6 +101,39 @@ def repo_has_hooks_to_clean(repo_path: Path) -> bool:
     return any((hooks_dir / f).exists() for f in HOOK_FILES_TO_REMOVE)
 
 
+def stage_changed_paths(repo_path: Path, relpaths: list[str]) -> list[str]:
+    """Stage exactly ``relpaths`` (repo-relative), deletions included (#3134).
+
+    A path neither on disk nor in the index is left out: ``git add -A --``
+    refuses it ("pathspec did not match"), and it holds nothing to stage (a
+    hook file that was never tracked and has been deleted). Returns the paths
+    passed to ``git add``; an empty list means nothing was staged.
+    """
+    present = []
+    for rel in relpaths:
+        if (repo_path / rel).exists():
+            present.append(rel)
+        elif run(["git", "ls-files", "--", rel], cwd=str(repo_path)).stdout.strip():
+            present.append(rel)
+    if present:
+        run(["git", "add", "-A", "--", *present], cwd=str(repo_path))
+    return present
+
+
+def has_staged_changes(repo_path: Path, relpaths: list[str]) -> bool:
+    """True when the index differs from HEAD at ``relpaths`` (#3134)."""
+    if not relpaths:
+        return False
+    result = run(
+        ["git", "diff", "--cached", "--quiet", "--", *relpaths], cwd=str(repo_path), check=False
+    )
+    if result.returncode not in (0, 1):
+        raise RuntimeError(
+            f"Command failed: git diff --cached --quiet in {repo_path}\nstderr: {result.stderr}"
+        )
+    return result.returncode == 1
+
+
 def _validate_settings_json(repo_path: Path) -> None:
     """Validate .claude/settings.json parses cleanly before deleting hook files."""
     settings_path = repo_path / ".claude" / "settings.json"
@@ -301,12 +334,15 @@ def cleanup_repo(
     if claude_dir.exists() and not any(claude_dir.iterdir()):
         claude_dir.rmdir()
 
-    # Stage and commit
-    run(["git", "add", "-A", ".claude/"], cwd=str(repo_path))
+    # Stage and commit only the paths this tool changed, by name (#3134): any
+    # other work under .claude/ (a concurrent session's) stays out of the commit.
+    changed = [f".claude/hooks/{name}" for name in removed_files]
+    if settings_cleaned:
+        changed.append(".claude/settings.json")
+    staged = stage_changed_paths(repo_path, changed)
 
-    # Check if there are actually changes to commit
-    status = run(["git", "status", "--porcelain"], cwd=str(repo_path))
-    if not status.stdout.strip():
+    # Check if the named paths actually changed anything
+    if not has_staged_changes(repo_path, staged):
         run(["git", "checkout", default_branch], cwd=str(repo_path))
         run(["git", "branch", "-d", branch_name], cwd=str(repo_path))
         return "SKIP (no changes after cleanup)"
@@ -319,7 +355,7 @@ def cleanup_repo(
         f"Upstream: AssemblyZero #872\n\n"
         f"Co-Authored-By: Claude Opus 4.6 <noreply@anthropic.com>"
     )
-    run(["git", "commit", "-m", commit_msg], cwd=str(repo_path))
+    run(["git", "commit", "-m", commit_msg, "--", *staged], cwd=str(repo_path))
 
     # Push
     run(["git", "push", "-u", "origin", "HEAD"], cwd=str(repo_path))

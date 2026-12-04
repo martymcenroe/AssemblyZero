@@ -66,6 +66,24 @@ def run(cmd: list[str], cwd: str | None = None, check: bool = True) -> subproces
     return result
 
 
+def stage_changed_paths(repo_path: Path, relpaths: list[str]) -> list[str]:
+    """Stage exactly ``relpaths`` (repo-relative), deletions included (#3134).
+
+    A path neither on disk nor in the index is left out: ``git add -A --``
+    refuses it ("pathspec did not match"), and it holds nothing to stage.
+    Returns the paths passed to ``git add``; an empty list stages nothing.
+    """
+    present = []
+    for rel in relpaths:
+        if (repo_path / rel).exists():
+            present.append(rel)
+        elif run(["git", "ls-files", "--", rel], cwd=str(repo_path)).stdout.strip():
+            present.append(rel)
+    if present:
+        run(["git", "add", "-A", "--", *present], cwd=str(repo_path))
+    return present
+
+
 def list_repos(owner: str) -> list[str]:
     """List all non-archived repos for the owner."""
     result = run([
@@ -282,8 +300,12 @@ def deploy_to_repo(owner: str, repo_name: str, dry_run: bool) -> str:
         encoding="utf-8"
     )
 
-    # Stage and commit
-    run(["git", "add", ".claude/"], cwd=str(repo_path))
+    # Stage and commit only the paths this tool wrote, by name (#3134): any
+    # other work under .claude/ (a concurrent session's) stays out of the commit.
+    staged = stage_changed_paths(
+        repo_path,
+        [f".claude/hooks/{name}" for name in HOOK_FILES] + [".claude/settings.json"],
+    )
 
     commit_msg = (
         f"fix: deploy security hooks (close #{issue_number})\n\n"
@@ -293,7 +315,7 @@ def deploy_to_repo(owner: str, repo_name: str, dry_run: bool) -> str:
         f"Upstream: AssemblyZero #696, #697\n\n"
         f"Co-Authored-By: Claude Opus 4.6 <noreply@anthropic.com>"
     )
-    run(["git", "commit", "-m", commit_msg], cwd=str(repo_path))
+    run(["git", "commit", "-m", commit_msg, "--", *staged], cwd=str(repo_path))
 
     # Push
     run(["git", "push", "-u", "origin", "HEAD"], cwd=str(repo_path))
