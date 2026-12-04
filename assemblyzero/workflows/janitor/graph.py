@@ -21,7 +21,7 @@ from __future__ import annotations
 import logging
 import sys
 from collections import defaultdict
-from datetime import datetime
+from datetime import UTC, datetime
 
 from langgraph.graph import END, StateGraph
 
@@ -116,9 +116,21 @@ def n1_fixer(state: JanitorState) -> dict:
                     _fixers.create_fix_commit(repo_root, category, files, msg)
 
     if not dry_run and create_pr:
-        branch_name = f"janitor/fixes-{datetime.now().strftime('%Y-%m-%d-%H%M%S')}"
+        # The pull request carries the files the fixer changed, committed on
+        # its own branch (#4935); with none changed there is nothing to open.
+        changed_files = sorted(
+            {path for action in fix_actions if action.applied for path in action.files_modified}
+        )
+        if not changed_files:
+            print("janitor: the fixer changed no file; no pull request opened")
+            return {
+                "fix_actions": fix_actions,
+                "unfixable_findings": unfixable,
+            }
+        # UTC, so the name is the same whatever zone the machine is in (#4942).
+        branch_name = f"janitor/fixes-{datetime.now(UTC).strftime('%Y-%m-%d-%H%M%S')}"
         msg = "chore: janitor auto-fixes (ref #94)"
-        pr_url = _fixers.create_fix_pr(repo_root, branch_name, msg)
+        pr_url = _fixers.create_fix_pr(repo_root, branch_name, msg, changed_files)
         if not pr_url:
             cause = f"create_fix_pr returned no PR URL for branch {branch_name}"
             logger.error("%s", cause)

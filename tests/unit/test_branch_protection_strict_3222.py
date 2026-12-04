@@ -37,11 +37,6 @@ WRITERS = (
     "remediate_fleet_branch_protection.py",
 )
 
-# The audit's own CANONICAL table keeps its literal for now: this batch may not
-# edit that file. Its value is held to the shared constant by
-# test_governance_audit_canonical_equals_shared_constant below.
-LITERAL_ALLOWED = {"test_governance_system.py"}
-
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
@@ -211,7 +206,7 @@ def test_no_tool_writes_a_literal_strict_value():
     offenders: list[str] = []
     for path in sorted(TOOLS.rglob("*.py")):
         rel = path.relative_to(TOOLS)
-        if "done" in rel.parts or rel.name in LITERAL_ALLOWED:
+        if "done" in rel.parts:
             continue
         for value in _strict_entries(path):
             if isinstance(value, ast.Constant) and isinstance(value.value, bool):

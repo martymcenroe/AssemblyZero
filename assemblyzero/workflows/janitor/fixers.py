@@ -214,11 +214,16 @@ def generate_commit_message(
 
 
 def create_fix_pr(
-    repo_root: str, branch_name: str, commit_message: str
+    repo_root: str,
+    branch_name: str,
+    commit_message: str,
+    files: list[str] | tuple[str, ...] = (),
 ) -> str:
-    """Create a PR from the current fix branch.
+    """Create a PR carrying the fixed files.
 
-    Creates a new branch, pushes, and uses `gh pr create`.
+    Creates a new branch, commits `files` on it with `commit_message`, pushes,
+    and uses `gh pr create`. The commit is what puts the fixes in the pull
+    request (#4935); with no files the branch carries no change.
     Raises loudly and alerts operator if any step fails.
     """
     try:
@@ -229,6 +234,21 @@ def create_fix_pr(
             capture_output=True,
             text=True,
         )
+        if files:
+            run_command(
+                ["git", "add", "--", *files],
+                cwd=repo_root,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            run_command(
+                ["git", "commit", "-m", commit_message],
+                cwd=repo_root,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
         run_command(
             ["git", "push", "-u", "origin", branch_name],
             cwd=repo_root,
