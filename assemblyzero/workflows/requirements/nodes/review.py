@@ -165,10 +165,20 @@ def _count_tier1_blocking_issues(rationale: str) -> int | None:
     return len(real_issues)
 
 
+def _add_usage(usage: dict[str, int] | None, result) -> None:
+    """Add one call's token counts into ``usage`` (#2984). A stub may omit them."""
+    if usage is None:
+        return
+    usage["input"] = usage.get("input", 0) + (getattr(result, "input_tokens", 0) or 0)
+    usage["output"] = usage.get("output", 0) + (getattr(result, "output_tokens", 0) or 0)
+
+
 def _invoke_reviewer_with_feedback_schema(
     provider,
     prompt: str,
     system: str,
+    *,
+    usage: dict[str, int] | None = None,
 ) -> FeedbackResult:
     """Call reviewer with FEEDBACK_SCHEMA and parse structured response.
 
@@ -177,12 +187,19 @@ def _invoke_reviewer_with_feedback_schema(
     An answer in neither the JSON contract nor the review template is
     re-asked once, then rejected.
 
+    #2984: when ``usage`` is given, each successful call's ``input``/``output``
+    tokens are added into it, the first and any re-ask, so the spend is
+    counted even when the answer is then rejected. A failed call raises
+    ``ReviewerCallError`` before its counts are added; the caller then halts
+    and reports no tokens.
+
     Raises:
         ReviewerCallError: the first call or the re-ask failed (#3585).
         StructuredContractError: both answers were unreadable.
     """
     result = provider.invoke(system, prompt, json_schema=FEEDBACK_SCHEMA)
     _require_success(result, "reviewer call")
+    _add_usage(usage, result)
     # Issue #1843: the payload lives on .response — `.content` never existed,
     # so parses ran against the stringified dataclass and always fell back.
     raw = getattr(result, "response", None) or ""
@@ -209,6 +226,7 @@ def _invoke_reviewer_with_feedback_schema(
             system + _REASK_FOR_JSON, prompt, json_schema=FEEDBACK_SCHEMA
         )
         _require_success(retry, "reviewer re-ask")
+        _add_usage(usage, retry)
         raw_retry = getattr(retry, "response", None) or ""
         try:
             return parse_structured_feedback(raw_retry)
@@ -360,9 +378,10 @@ Follow the Review Instructions exactly. Be specific about what needs to change f
     # Standard 0028: a response that violates the contract is rejected —
     # the error return below hands it to the stage retry machinery, which
     # is the bounded re-ask. No degraded parse exists.
+    reviewer_usage: dict[str, int] = {"input": 0, "output": 0}
     try:
         feedback_result = _invoke_reviewer_with_feedback_schema(
-            reviewer, review_content, system_prompt
+            reviewer, review_content, system_prompt, usage=reviewer_usage,
         )
     except StructuredContractError as e:
         msg = f"Reviewer response rejected: {e}"
@@ -509,8 +528,8 @@ Follow the Review Instructions exactly. Be specific about what needs to change f
     node_tokens = accumulate_node_tokens(
         dict(state.get("node_tokens", {})),
         "review",
-        0,
-        0,
+        reviewer_usage["input"],
+        reviewer_usage["output"],
     )
 
     return {
