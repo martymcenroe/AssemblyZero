@@ -27,19 +27,31 @@ import speedrun_roll  # noqa: E402
 ARC = "hardening-run-9"
 
 
-def git(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        ["git", "-C", str(repo), *args], capture_output=True, text=True
+def _run_git(argv: list[str],
+             env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    """Run git; a failure fails the test with the command and git's stderr.
+
+    #3336: these helpers captured output and never read the exit code, so a
+    setup step that failed was silent and a later assertion failed for an
+    unrelated-looking reason, with git's own explanation discarded.
+    """
+    result = subprocess.run(argv, capture_output=True, text=True, env=env, check=False)
+    assert result.returncode == 0, (
+        f"{' '.join(argv)} exited {result.returncode}: {result.stderr}"
     )
+    return result
+
+
+def git(repo: Path, *args: str) -> subprocess.CompletedProcess:
+    return _run_git(["git", "-C", str(repo), *args])
 
 
 @pytest.fixture
 def origin(tmp_path) -> Path:
     """A bare remote with main and an arc branch cut from it."""
     bare = tmp_path / "origin.git"
-    subprocess.run(
-        ["git", "init", "--quiet", "--bare", "--initial-branch=main", str(bare)],
-        capture_output=True,
+    _run_git(
+        ["git", "init", "--quiet", "--bare", "--initial-branch=main", str(bare)]
     )
     return bare
 
@@ -47,9 +59,7 @@ def origin(tmp_path) -> Path:
 @pytest.fixture
 def repo(tmp_path, origin) -> Path:
     root = tmp_path / "work"
-    subprocess.run(
-        ["git", "clone", "--quiet", str(origin), str(root)], capture_output=True
-    )
+    _run_git(["git", "clone", "--quiet", str(origin), str(root)])
     git(root, "config", "user.email", "t@example.com")
     git(root, "config", "user.name", "Test")
     (root / "docs" / "design").mkdir(parents=True)
@@ -233,7 +243,10 @@ def test_a_claude_md_fix_reaches_the_arc(repo, log, monkeypatch):
     monkeypatch.setattr(speedrun_roll.attempt, "default_branch", lambda _r: "main")
     claude_md_on_main(repo, "Key modules: gauge.py (planned, not yet built)\n")
 
-    assert "planned" not in arc_claude_md(repo), "precondition: the arc is behind"
+    # #3336: the arc has no CLAUDE.md before the sync. The old precondition
+    # read it with a `git show` that failed, and passed on the empty stdout.
+    arc_files = git(repo, "ls-tree", "--name-only", f"origin/{ARC}").stdout.split()
+    assert "CLAUDE.md" not in arc_files, "precondition: the arc is behind"
 
     problems = speedrun_roll.sync_binding_docs_to_arc(repo, ARC, log)
 
@@ -280,10 +293,9 @@ def _commit_dated(repo: Path, rel: str, text: str, msg: str, when: str) -> None:
     """
     (repo / rel).parent.mkdir(parents=True, exist_ok=True)
     (repo / rel).write_text(text, encoding="utf-8")
-    subprocess.run(["git", "-C", str(repo), "add", "."], capture_output=True)
-    subprocess.run(
+    git(repo, "add", ".")
+    _run_git(
         ["git", "-C", str(repo), "commit", "-qm", msg],
-        capture_output=True,
         env={**os.environ, "GIT_COMMITTER_DATE": when, "GIT_AUTHOR_DATE": when},
     )
 
@@ -410,9 +422,7 @@ def move_arc_on_origin(tmp_path: Path, origin: Path, text: str) -> None:
     something fetches, which is exactly the state the launch dies in.
     """
     other = tmp_path / "other-clone"
-    subprocess.run(
-        ["git", "clone", "--quiet", str(origin), str(other)], capture_output=True
-    )
+    _run_git(["git", "clone", "--quiet", str(origin), str(other)])
     git(other, "config", "user.email", "t@example.com")
     git(other, "config", "user.name", "Test")
     git(other, "checkout", "-q", ARC)

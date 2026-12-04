@@ -37,12 +37,6 @@ def mock_state():
     }
 
 
-@pytest.fixture
-def test_client():
-    """Test client for API calls."""
-    yield None
-
-
 # Unit Tests
 # -----------
 
@@ -243,39 +237,35 @@ def test_060():
     # on Windows, not a standalone executable -- Python's subprocess
     # can't find it without an `echo.exe` in PATH. sys.executable is
     # the running Python interpreter; it's always available.
+    #
+    # #3348: the child writes a byte (0xff) that is never valid UTF-8, so the
+    # test exercises what its docstring names: errors="replace" turns it into
+    # U+FFFD instead of raising UnicodeDecodeError. The old child printed
+    # plain ASCII, so nothing malformed was ever decoded. A failing child's
+    # stderr goes into the assertion message, so a broken run says why.
     import sys
     result = subprocess.run(
-        [sys.executable, "-c", "print('test')"],
+        [sys.executable, "-c",
+         "import sys; sys.stdout.buffer.write(b'ok \\xff end')"],
         capture_output=True,
         text=True,
         encoding="utf-8",
         errors="replace",  # Explicit error handling
+        check=False,
     )
 
     # TDD: Assert
-    assert result.returncode == 0, "Command should succeed"
+    assert result.returncode == 0, (
+        f"Command should succeed; exit {result.returncode}, stderr: {result.stderr}"
+    )
     assert isinstance(result.stdout, str), "Output should be string"
+    assert result.stdout == "ok � end", (
+        f"The invalid byte should decode to U+FFFD; got {result.stdout!r}"
+    )
 
 
-# Integration Tests
-# -----------------
-
-def test_070(test_client):
-    """
-    Windows CI validation | Integration | CI on Windows runner | Workflow
-    completes | Exit code 0
-    """
-    # TDD: Arrange
-    # This test would run in CI on a Windows runner
-    # It validates the entire workflow with real gh CLI calls
-    # For unit testing, we just verify the test structure
-
-    # TDD: Act
-    # In CI, this would execute: python tools/run_requirements_workflow.py --mock
-    # For now, we verify the test client fixture is available
-    assert test_client is not None or test_client is None, "Fixture should be available"
-
-    # TDD: Assert
-    # In CI, this would assert exit code 0
-    # For unit tests, this is a placeholder
-    assert True, "Test structure is valid"
+# #3325: test_070 ("Windows CI validation") was a placeholder that asserted
+# `x is not None or x is None` and `True`, so it passed whatever the code did.
+# It is removed with its `test_client` fixture, which yielded None. The real
+# offline run of `tools/run_requirements_workflow.py --mock` is covered by
+# tests/unit/test_lld_mock_is_offline.py.

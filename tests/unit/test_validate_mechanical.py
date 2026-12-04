@@ -3,34 +3,32 @@
 Issue #277: Mechanical validation catches path errors and section inconsistencies
 before Gemini review.
 
-TDD: These tests are written before implementation and should initially fail (RED).
+The module exists now, so it is imported plainly: #3360 removed the
+`try/except ImportError: pass` that let the TDD tests start before the module
+did. That guard also swallowed any import failure inside the module, and every
+test then failed with a NameError that named the test, not the broken import.
 """
 
-import pytest
 from pathlib import Path
 
-# Import will fail until implementation exists - that's expected for TDD
-try:
-    from assemblyzero.workflows.requirements.nodes.validate_mechanical import (
-        validate_lld_mechanical,
-        validate_mandatory_sections,
-        parse_files_changed_table,
-        validate_file_paths,
-        detect_placeholder_prefixes,
-        cross_reference_sections,
-        extract_mitigations_from_risks,
-        extract_function_names,
-        trace_mitigations_to_functions,
-        extract_keywords,
-        ValidationSeverity,
-        # Issue #306: Title issue number validation
-        validate_title_issue_number,
-        extract_title_issue_number,
-    )
-except ImportError:
-    # Expected during TDD - tests will fail with import error
-    pass
+import pytest
 
+from assemblyzero.workflows.requirements.nodes.validate_mechanical import (
+    ValidationSeverity,
+    cross_reference_sections,
+    detect_placeholder_prefixes,
+    extract_function_names,
+    extract_keywords,
+    extract_mitigations_from_risks,
+    # Issue #306: title issue number validation (with validate_title_issue_number)
+    extract_title_issue_number,
+    parse_files_changed_table,
+    trace_mitigations_to_functions,
+    validate_file_paths,
+    validate_lld_mechanical,
+    validate_mandatory_sections,
+    validate_title_issue_number,
+)
 
 # =============================================================================
 # Test Fixtures
