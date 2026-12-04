@@ -54,3 +54,52 @@ with the 3069 tests). Each uses `wiki/Gauge.md` and a real `_Sidebar.md`:
   and `tests/unit/test_wiki_page_template_loud_failure.py`) pass unchanged:
   `step2-3070-existing.txt`, those two files plus
   `tests/unit/test_document_loud_failure.py`, 319 passed.
+
+Issue 3068, the LLD link (11 tests; `step3-3068-after.txt`: the whole new
+file, 24 passed):
+
+- (m) `generate_wiki_page(..., lld_path=...)` for
+  `docs/lld/active/LLD-007.md`, absolute under `tmp_path` and relative,
+  writes `- [LLD](../docs/lld/active/LLD-007.md)`; a relative
+  `docs/lld/active/LLD-007-widget.md` writes
+  `- [LLD](../docs/lld/active/LLD-007-widget.md)` and no `LLD-007.md`
+  (before: no such parameter).
+- (n) no `lld_path` (the default): no `docs/lld/` and no `[LLD]`, and the
+  page ends `## Related\n\n- [Issue #7](../issues/7)\n`, with no empty
+  bullet (before: the guessed line).
+- (o) an absolute `lld_path` in a second `tmp_path_factory` directory,
+  outside the repository: no LLD line, nothing raised, and the same ending
+  (before: no such parameter).
+- (p) `generate_runbook(..., lld_path=...)` for
+  `docs/lld/active/LLD-007-widget.md`, absolute and relative, writes
+  `- [LLD-007](../lld/active/LLD-007-widget.md)` and no `LLD-007.md`; with
+  no path, no `lld/active` and no `[LLD-007]`, and Related Documents holds
+  only the issue line; with a path outside the repository, no LLD line
+  (before: no such parameter, or the guessed line).
+- (q) the real node `document.document(state)` on a `tmp_path` repository
+  (doc scope full, a README with a Features section, `lld_path` set to a
+  spec file `099-widget-implementation-spec.md`): with `original_lld_path`
+  set to `docs/lld/active/widget-design.md`, the wiki page holds
+  `- [LLD](../docs/lld/active/widget-design.md)` and the runbook
+  `- [LLD-099](../lld/active/widget-design.md)`, and neither holds
+  `LLD-099.md` or the spec's name; with `original_lld_path` unset, neither
+  has an LLD line nor the spec's name (before: both carried the guessed
+  `LLD-099.md`). Nothing in the node is replaced: the lessons template
+  calls no model, and the execution log writes to `tmp_path`.
+- (r) the existing tests named by the order pass unchanged
+  (`step3-3068-existing.txt`): `tests/unit/test_wiki_page_template_loud_failure.py`,
+  `tests/unit/test_testing_workflow.py`, `tests/unit/test_document_loud_failure.py`,
+  `tests/unit/test_runbook_template_loud_failure.py` and
+  `tests/unit/test_testing_fixes_batch1_4301_4307.py`, 343 passed. These
+  five and the new file are every test file that calls either generator.
+
+## Audit tests and ruff
+
+- `tests/unit/test_fail_open_audit.py`, `tests/unit/test_gate_registry.py`,
+  `tests/unit/test_audit_gate_hygiene_4248.py` (`audit-tests.txt`): 108
+  passed, with no baseline or registry change.
+- `ruff check` on the three source files and the new test
+  (`ruff-branch.txt`): 2 findings, both DTZ005 (`datetime.now()` without
+  `tz`) in `templates/runbook.py`. The same three files from origin/main
+  (`ruff-main.txt`): the same 2 DTZ005 findings, six lines earlier. The
+  change adds no finding; the new test file has none.
