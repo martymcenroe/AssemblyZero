@@ -5,6 +5,7 @@ Issue #225: Hard gate wrapper for skipped test enforcement.
 
 from __future__ import annotations
 
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -234,7 +235,8 @@ class TestValidateAudit:
         skipped = [_make_skipped("tests/test_auth.py::test_oauth")]
         audit = parse_audit_block(SAMPLE_AUDIT_BLOCK, source="file")
 
-        unaudited, unverified = validate_audit(skipped, audit)
+        # #3251: the sample's entry expires 2026-06-01, so the day is fixed before it.
+        unaudited, unverified = validate_audit(skipped, audit, today=date(2026, 5, 1))
         assert unaudited == []
         assert unverified == []
 
@@ -253,7 +255,7 @@ class TestValidateAudit:
         ]
         audit = parse_audit_block(SAMPLE_AUDIT_BLOCK, source="file")
 
-        unaudited, _unverified = validate_audit(skipped, audit)
+        unaudited, _unverified = validate_audit(skipped, audit, today=date(2026, 5, 1))
         assert len(unaudited) == 1
         assert unaudited[0]["name"] == "tests/test_new.py::test_something"
 

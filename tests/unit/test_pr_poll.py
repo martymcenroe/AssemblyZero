@@ -129,7 +129,7 @@ class TestTheLoopTerminates:
             {"mergeable_state": "blocked", "merged": False, "state": "open"},
             MERGED,
         ])
-        monkeypatch.setattr(wait_for_pr, "fetch", lambda r, p: next(payloads))
+        monkeypatch.setattr(wait_for_pr, "fetch", lambda r, p, timeout: next(payloads))
         verdict, slept, _ = self._wait([])
         assert verdict == VERDICT_GONE
         assert slept == [15.0], "it waited exactly one interval, then stopped"
@@ -139,8 +139,8 @@ class TestTheLoopTerminates:
         still ends -- which the twelve-hour loops did not."""
         monkeypatch.setattr(
             wait_for_pr, "fetch",
-            lambda r, p: {"mergeable_state": "blocked", "merged": False,
-                          "state": "open"},
+            lambda r, p, timeout: {"mergeable_state": "blocked", "merged": False,
+                                   "state": "open"},
         )
         verdict, slept, _ = self._wait([], timeout=60.0, interval=15.0)
         assert verdict == VERDICT_WAIT
@@ -149,8 +149,8 @@ class TestTheLoopTerminates:
     def test_a_ready_pr_returns_at_once(self, monkeypatch):
         monkeypatch.setattr(
             wait_for_pr, "fetch",
-            lambda r, p: {"mergeable_state": "clean", "merged": False,
-                          "state": "open"},
+            lambda r, p, timeout: {"mergeable_state": "clean", "merged": False,
+                                   "state": "open"},
         )
         verdict, slept, _ = self._wait([])
         assert verdict == VERDICT_READY
@@ -169,7 +169,7 @@ class TestTheExitCodesAreTheVerdict:
             ({"mergeable_state": "dirty", "merged": False, "state": "open"},
              wait_for_pr.EXIT_STUCK),
         ):
-            monkeypatch.setattr(wait_for_pr, "fetch", lambda r, p, _p=payload: _p)
+            monkeypatch.setattr(wait_for_pr, "fetch", lambda r, p, timeout, _p=payload: _p)
             code = wait_for_pr.main(["--repo", "o/r", "--pr", "1"])
             capsys.readouterr()
             assert code == expected
@@ -177,8 +177,8 @@ class TestTheExitCodesAreTheVerdict:
     def test_a_timeout_has_its_own_code(self, monkeypatch, capsys):
         monkeypatch.setattr(
             wait_for_pr, "fetch",
-            lambda r, p: {"mergeable_state": "blocked", "merged": False,
-                          "state": "open"},
+            lambda r, p, timeout: {"mergeable_state": "blocked", "merged": False,
+                                   "state": "open"},
         )
         monkeypatch.setattr(wait_for_pr.time, "sleep", lambda s: None)
         code = wait_for_pr.main(

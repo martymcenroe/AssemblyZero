@@ -25,16 +25,20 @@ TIMEOUT_TAIL_LINES: int = 50
 _PATTERN_TEST_ID = re.compile(r"([\w/\\.\-]+\.py::[^\s]+)")
 
 # Regex patterns for pytest verbose skip output formats
-# Format 1: "tests/test_foo.py::test_bar SKIPPED (reason)"
+# Format 1: "tests/test_foo.py::TestX::test_bar SKIPPED (reason)                [ 33%]"
+# The progress suffix ("[ 33%]", "[1/3]") is absent only under
+# console_output_style=classic; pytest trims a long reason to "..." or leaves
+# it out when it does not fit the line (#3250).
 _PATTERN_INLINE = re.compile(
-    r"^([\w/\\.\-]+\.py::[\w\[\]\-]+)\s+SKIPPED\s+\((.+?)\)\s*$",
+    r"^([\w/\\.\-]+\.py::\S+)\s+SKIPPED(?:\s+\((.*)\))?(?:\s+\[[^\]]*\])?\s*$",
     re.MULTILINE,
 )
-# Format 2: "SKIPPED [N] path/file.py:line: reason"
+# Format 2: "SKIPPED [N] path/file.py:line: reason" (the -r short summary)
 _PATTERN_BLOCK = re.compile(
-    r"^SKIPPED\s+\[\d+\]\s+([\w/\\.\-]+\.py):(\d+):\s+(.+?)\s*$",
+    r"^SKIPPED\s+\[(\d+)\]\s+([\w/\\.\-]+\.py):(\d+):\s+(.+?)\s*$",
     re.MULTILINE,
 )
+_TRIMMED = "..."
 
 
 def _to_text(chunk: str | bytes | None) -> str:
@@ -162,19 +166,40 @@ def ensure_verbose_flag(args: list[str]) -> list[str]:
     return new_args
 
 
+def _reason_fits(inline_reason: str, block_reason: str) -> bool:
+    """Whether an inline record's reason can be the summary line's reason.
+
+    The inline reason is the summary's reason, trimmed to "..." or left out
+    when it does not fit the terminal line.
+    """
+    if not inline_reason or inline_reason == block_reason:
+        return True
+    if inline_reason.endswith(_TRIMMED):
+        return block_reason.startswith(inline_reason[: -len(_TRIMMED)])
+    return False
+
+
 def parse_skipped_tests(output: str) -> list[SkippedTest]:
     """Parse pytest verbose output for skipped test information.
 
-    Handles two common pytest verbose output formats:
-    1. "tests/test_foo.py::test_bar SKIPPED (reason)"
-    2. "SKIPPED [N] tests/test_foo.py:line: reason"
+    Handles the two pytest skip formats, which `-v` with `-r` (`-ra`) prints
+    for the same skip (#3250):
+    1. "tests/test_foo.py::test_bar SKIPPED (reason)", one line per test (-v)
+    2. "SKIPPED [N] tests/test_foo.py:line: reason", the short summary (-r)
+
+    One record per skip. The inline record carries the node id an audit entry
+    names, so it is the record kept; a summary line only fills in the line
+    number (and a reason the inline line trimmed) of the inline records it
+    describes, matched on file path and reason. A summary line no inline
+    record accounts for, such as a module-level skip at collection, is kept
+    as its own "file:line" record, so no skip goes unreported.
     """
     results: list[SkippedTest] = []
 
     # Pattern 1: inline SKIPPED
     for match in _PATTERN_INLINE.finditer(output):
         test_name = match.group(1)
-        reason = match.group(2)
+        reason = match.group(2) or ""
         # Extract file path from test name (before ::)
         file_path = test_name.split("::")[0] if "::" in test_name else test_name
         results.append(
@@ -187,11 +212,30 @@ def parse_skipped_tests(output: str) -> list[SkippedTest]:
             )
         )
 
+    inline_count = len(results)
+    claimed: set[int] = set()
+
     # Pattern 2: block SKIPPED
     for match in _PATTERN_BLOCK.finditer(output):
-        file_path = match.group(1)
-        line_number = int(match.group(2))
-        reason = match.group(3)
+        count = int(match.group(1))
+        file_path = match.group(2)
+        line_number = int(match.group(3))
+        reason = match.group(4)
+
+        described = [
+            i
+            for i in range(inline_count)
+            if i not in claimed
+            and results[i]["file_path"] == file_path
+            and _reason_fits(results[i]["reason"], reason)
+        ][:count]
+        for i in described:
+            claimed.add(i)
+            results[i]["line_number"] = line_number
+            results[i]["reason"] = reason
+        if len(described) == count:
+            continue
+
         test_name = f"{file_path}:{line_number}"
         results.append(
             SkippedTest(
