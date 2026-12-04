@@ -267,7 +267,8 @@ def main(args: list[str] | None = None) -> int:
         )
         print("=" * 60, file=sys.stderr)
         print(
-            f"\n{len(unverified)} critical test(s) have UNVERIFIED status:\n",
+            f"\n{len(unverified)} critical test(s) have a Status that is not "
+            f"VERIFIED or EXPECTED:\n",
             file=sys.stderr,
         )
         for test in unverified:

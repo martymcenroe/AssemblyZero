@@ -8,6 +8,8 @@
 
 A file is marked read only after every line of it has been read. Each finding is recorded in the Findings section below with file:line, what fails, what the code does now, the property it violates (loud, logged, stops, alerts), and the fix: a PR with its test, or an open issue.
 
+**Closing a batch.** After a sweep batch's PR merges, run `poetry run python tools/open_issues_vs_main.py --repo martymcenroe/AssemblyZero` in the primary checkout on the merged main (#4439). A batch closes its own issues but cannot know that an older audit filed another issue on the same site; the tool lists every open issue whose named file is gone or whose quoted code has mostly changed, with the commit it read. Read each one and close only what the reading proves fixed, naming the PR that fixed it. The tool itself closes nothing.
+
 ## Files
 
 | File | Lines | Read | Findings |

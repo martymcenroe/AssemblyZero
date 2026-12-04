@@ -44,5 +44,5 @@ class GateResult(TypedDict):
     skipped_tests: list[SkippedTest]
     audit: AuditBlock | None
     unaudited: list[SkippedTest]  # Skips without matching audit entries
-    unverified: list[SkippedTest]  # Critical skips with UNVERIFIED status
+    unverified: list[SkippedTest]  # Critical skips whose Status is not VERIFIED or EXPECTED
     errors: list[str]  # Validation error messages

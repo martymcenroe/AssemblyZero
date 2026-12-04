@@ -18,6 +18,10 @@ from tools.test_gate.models import AuditBlock, AuditEntry, SkippedTest
 _AUDIT_START = "<!-- SKIPPED TEST AUDIT -->"
 _AUDIT_END = "<!-- END SKIPPED TEST AUDIT -->"
 
+# The documented Status values, and the two that pass a critical skip (#4924)
+STATUSES = ("VERIFIED", "UNVERIFIED", "EXPECTED")
+VERDICTS = ("VERIFIED", "EXPECTED")
+
 # Regex for parsing a markdown table row (pipe-delimited)
 _TABLE_ROW = re.compile(
     r"^\|\s*(.+?)\s*\|\s*(.+?)\s*\|\s*(.+?)\s*\|\s*(.+?)\s*\|\s*(.*?)\s*\|$"
@@ -205,7 +209,9 @@ def validate_audit(
     Returns (unaudited_tests, unverified_critical_tests).
     - unaudited: skipped tests with no matching audit entry, or whose matching
       entry's Expires date has passed (#3251); each lapse is named on stderr
-    - unverified_critical: critical tests matched to UNVERIFIED entries
+    - unverified_critical: critical tests whose matched entry's Status is not
+      a verdict (VERIFIED or EXPECTED); a Status outside STATUSES is named on
+      stderr (#4924)
 
     ``today`` defaults to the local date.
     """
@@ -235,7 +241,17 @@ def validate_audit(
                 file=sys.stderr,
             )
             unaudited.append(test)
-        elif test["is_critical"] and matched_entry["status"] == "UNVERIFIED":
+        elif test["is_critical"] and matched_entry["status"] not in VERDICTS:
+            # #4924: only a verdict passes a critical skip; TODO, a typo, a
+            # blank cell or any other word counts as unverified, and is named.
+            if matched_entry["status"] not in STATUSES:
+                print(
+                    f"ERROR: audit entry {matched_entry['test_pattern']!r} for "
+                    f"{test['name']} has Status {matched_entry['status']!r}, "
+                    f"which is not one of {', '.join(STATUSES)}; the critical "
+                    f"skip counts as unverified",
+                    file=sys.stderr,
+                )
             unverified_critical.append(test)
 
     return (unaudited, unverified_critical)
