@@ -20,10 +20,21 @@ empty model id is attributed to nothing, which is the one thing this module
 exists to prevent. A run record that cannot take a call's line alerts the
 operator and the call's result is returned untouched, since nothing the run
 produces reads that line.
+
+#3748: a model-judged gate also records what each call ruled.
+:func:`record_verdict` writes one entry per gate call: the gate, the spec and
+resolved model that answered, the sha256 fingerprint of the exact text judged
+(:func:`content_fingerprint`), and the verdict -- ``consistent``,
+``conflicts`` with each conflict's two criteria, or ``no verdict`` with the
+reason. The requirements gate once ruled the same unedited issue consistent
+and, two hours later on the same model, found two conflicts; with the
+fingerprint beside each verdict, a flip on identical content shows across
+runs without reading two logs side by side.
 """
 
 from __future__ import annotations
 
+import hashlib
 from typing import Any, Protocol
 
 from assemblyzero.core import alert
@@ -144,6 +155,90 @@ def record_call(fields: dict[str, Any]) -> bool:
                 f"spec {fields.get('spec') or '(none)'})"
             ),
             spec=str(fields.get("spec") or ""),
+        )
+        return False
+    return True
+
+
+#: The verdicts a gate call can reach (#3748), and nothing else.
+VERDICT_CONSISTENT = "consistent"
+VERDICT_CONFLICTS = "conflicts"
+VERDICT_NONE = "no verdict"
+VERDICTS = (VERDICT_CONSISTENT, VERDICT_CONFLICTS, VERDICT_NONE)
+
+
+def content_fingerprint(text: str) -> str:
+    """The sha256 hex digest of ``text`` as UTF-8: equal for identical text."""
+    return hashlib.sha256((text or "").encode("utf-8")).hexdigest()
+
+
+def verdict_fields(
+    *,
+    gate: str,
+    spec: str,
+    content: str,
+    verdict: str,
+    conflicts: list[dict] | None = None,
+    reason: str = "",
+) -> dict[str, Any]:
+    """One gate call's verdict entry (#3748).
+
+    ``content`` is the exact text the gate handed the model; only its
+    fingerprint is kept. ``conflicts`` keeps each conflict's two criteria.
+    A verdict outside :data:`VERDICTS` raises ``ValueError``: an entry that
+    names no known verdict could not be compared with any other.
+    """
+    if verdict not in VERDICTS:
+        raise ValueError(f"verdict {verdict!r} is not one of {VERDICTS}")
+    fields: dict[str, Any] = {
+        "gate": gate,
+        "spec": spec or "",
+        "model": _resolved_id(spec),
+        "fingerprint": content_fingerprint(content),
+        "verdict": verdict,
+        "conflicts": [
+            {
+                "criterion_a": str(c.get("criterion_a") or ""),
+                "criterion_b": str(c.get("criterion_b") or ""),
+            }
+            for c in conflicts or []
+        ],
+    }
+    if reason:
+        fields["reason"] = reason
+    return fields
+
+
+def record_verdict(**kwargs: Any) -> bool:
+    """Write one gate call's verdict to the open run record; whether it was.
+
+    Takes :func:`verdict_fields`'s arguments. No open record is no write,
+    and False, as for :func:`record_call`. A record that cannot take the
+    line alerts the operator with the cause and returns False: the gate's
+    verdict stands and the run goes on, since nothing the run produces
+    reads this line. An alert the record could not deliver is raised as it
+    came.
+    """
+    sink = _sink
+    if sink is None:
+        return False
+    fields = verdict_fields(**kwargs)
+    try:
+        sink.model(fields)
+    except alert.AlertDeliveryError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - every cause alerts, and the verdict stands
+        alert.alert_operator(
+            what=f"write a {fields['gate']} verdict's line to the run record",
+            where="assemblyzero.core.model_record.record_verdict",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence=(
+                f"the gate's verdict ({fields['verdict']}) stands and the run "
+                "goes on; the run record has no verdict line for this call "
+                f"(spec {fields['spec'] or '(none)'}, fingerprint "
+                f"{fields['fingerprint']})"
+            ),
+            spec=fields["spec"],
         )
         return False
     return True

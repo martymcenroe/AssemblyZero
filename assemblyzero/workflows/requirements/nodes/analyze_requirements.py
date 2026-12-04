@@ -65,6 +65,12 @@ became a note, and the answer read as consistent, even when the model had said
 it was not. A finding the gate cannot read now means no verdict, and so does a
 model that says inconsistent and names no conflict: both retry, then halt
 unverified with the reason named. Only an answer with no conflict in it is clean.
+
+#3748: every call is written down as it returns. The run's model record gets
+one verdict entry per call, with the fingerprint of the text judged, so a flip
+on identical content is visible across runs; and an answer that came back but
+gave no verdict is counted in the prompt telemetry under the model that gave
+it, so the gate's unparseable rate per model is measured, not guessed.
 """
 
 from __future__ import annotations
@@ -510,6 +516,99 @@ def _recording_line() -> str:
     return "  Answers: no recording exists; this run was not recording its calls.\n"
 
 
+#: The gate's name on its verdict entries in the model record (#3748).
+GATE_NAME = "N0c"
+
+#: The prompt-telemetry check an answer the gate cannot use is counted under
+#: (#3748), per model in ``drafter_model``. A call that failed returned no
+#: answer and is not counted here; the model record holds it as no verdict.
+UNPARSEABLE_CHECK = "requirements-unparseable"
+
+
+def _unparseable_kind(reason: str) -> str:
+    """The kind of unusable answer, without the answer quoted after it.
+
+    ``_no_verdict_reason`` quotes the answer after a colon. Each quote is
+    different, so a fingerprint taken over it never repeats and cannot be
+    ranked; the clause before the colon is the kind, and it does repeat.
+    """
+    return reason.split(":", 1)[0].strip()
+
+
+def _count_unparseable(state: dict, spec: str, reason: str, seconds: float) -> None:
+    """One prompt-telemetry row for an answer the gate could not use (#3748).
+
+    A row that cannot be written alerts the operator, beside the alert the
+    telemetry store sends itself, and the gate goes on: the answer is retried
+    or halted on exactly as before, and only the count is short.
+    """
+    from assemblyzero.core import alert
+
+    repo = state.get("target_repo") or "."
+    issue_number = int(state.get("issue_number") or 0)
+    try:
+        from assemblyzero.speedrun.must_resolve import run_context
+        from assemblyzero.speedrun.prompt_telemetry import record_failure
+
+        record_failure(
+            repo,
+            stage="lld",
+            check=UNPARSEABLE_CHECK,
+            detail=_unparseable_kind(reason),
+            issue=issue_number or None,
+            drafter_model=spec,
+            run_id=run_context()[0],
+            duration_seconds=round(seconds, 1),
+        )
+    except Exception as exc:  # noqa: BLE001 - alerted; the gate goes on
+        alert.alert_operator(
+            what=f"count an unparseable requirements-gate answer for issue #{issue_number} in {repo}",
+            where="assemblyzero.workflows.requirements.nodes.analyze_requirements._count_unparseable (N0c)",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence=(
+                f"the gate retries or halts as before; this answer from {spec} "
+                "is missing from the per-model unparseable count"
+            ),
+            repo=repo,
+            issue=issue_number or None,
+            spec=spec,
+        )
+
+
+def _record_answer(
+    state: dict, spec: str, content: str, result: Any, seconds: float,
+) -> None:
+    """Write down what one gate call ruled (#3748).
+
+    One verdict entry in the run's model record for every call, whatever it
+    returned; and, for an answer that came back and gave no verdict, one row
+    in the prompt telemetry under the model that gave it.
+    """
+    from assemblyzero.core import model_record
+
+    parsed = _verdict_of(result)
+    if parsed is None:
+        reason = _no_verdict_reason(result)
+        model_record.record_verdict(
+            gate=GATE_NAME, spec=spec, content=content,
+            verdict=model_record.VERDICT_NONE, reason=reason,
+        )
+        if not _call_failed(result):
+            _count_unparseable(state, spec, reason, seconds)
+        return
+    conflicts = parsed.get("conflicts") or []
+    if parsed.get("is_consistent") is True and not conflicts:
+        model_record.record_verdict(
+            gate=GATE_NAME, spec=spec, content=content,
+            verdict=model_record.VERDICT_CONSISTENT,
+        )
+        return
+    model_record.record_verdict(
+        gate=GATE_NAME, spec=spec, content=content,
+        verdict=model_record.VERDICT_CONFLICTS, conflicts=conflicts,
+    )
+
+
 def _halt_unverified(
     state: dict, answered_by: str, reason: str, *, retried: bool = True,
     waited: int | None = None, storm_seen: bool = False,
@@ -694,16 +793,21 @@ def analyze_requirements(state: dict) -> dict[str, Any]:
         )
     content = f"# Issue: {issue_title}\n\n{judged}"
 
-    def _invoke(active_provider):
-        return active_provider.invoke(
+    def _invoke(active_provider, spec):
+        # #3748: ``spec`` is the model this call is asked of, so its verdict
+        # entry and any unparseable count are attributed to it.
+        started = time.monotonic()
+        answer = active_provider.invoke(
             system_prompt=ANALYSIS_SYSTEM_PROMPT,
             content=content,
             timeout_seconds=REQUIREMENTS_GATE_TIMEOUT_SECONDS,
             json_schema=ANALYSIS_SCHEMA,
         )
+        _record_answer(state, spec, content, answer, time.monotonic() - started)
+        return answer
 
     answered_by = drafter_spec
-    result = _invoke(provider)
+    result = _invoke(provider, answered_by)
 
     # One retry, and only for a timeout on a healthy transport (#2290). A
     # storm is the condition fail-open exists for -- retrying into it burns
@@ -746,7 +850,7 @@ def analyze_requirements(state: dict) -> dict[str, Any]:
                 f"  [N0c] analysis timed out at {REQUIREMENTS_GATE_TIMEOUT_SECONDS}s "
                 "and the transport is healthy -- retrying once."
             )
-        result = _invoke(provider)
+        result = _invoke(provider, answered_by)
 
     # #2474: no verdict is a halt condition, not a warning -- but not before
     # the attempts below, because the outage that prompted this ruling cleared
@@ -784,7 +888,7 @@ def analyze_requirements(state: dict) -> dict[str, Any]:
                     f"now, retry {attempt} of {retries}: the answer came back and "
                     f"the gate cannot use it, so waiting would not change it (#4485)."
                 )
-            result = _invoke(provider)
+            result = _invoke(provider, answered_by)
             parsed = _verdict_of(result)
             storm_seen = storm_seen or _provider_storm_active()
             if parsed is not None:
@@ -869,7 +973,7 @@ def analyze_requirements(state: dict) -> dict[str, Any]:
         f"  [N0c] {len(conflicts)} conflict(s) reported; asking again to "
         "confirm before halting (#3747)."
     )
-    second_result = _invoke(provider)
+    second_result = _invoke(provider, answered_by)
     second = _verdict_of(second_result)
     confirm_failure = ""
     if second is None:
