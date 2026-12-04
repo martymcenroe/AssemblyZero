@@ -575,7 +575,11 @@ GATE_REGISTRY: tuple[Gate, ...] = (
         # an issue-only body with no test plan or no files (ledger 0908,
         # load_lld.py:896, :1001, :1146, :1182, :1224). Each used to be a
         # warning or nothing, and the run spent its reviews against it.
-        + _s(f"{_TS}/nodes/load_lld.py::_halt_spec_unusable::return", 0),
+        + _s(f"{_TS}/nodes/load_lld.py::_halt_spec_unusable::return", 0)
+        # #3056: a plan over N4's MAX_PLAN_FILES cap stops N4 naming the files
+        # past it ("Split the issue"); it used to be cut to fifty in silence.
+        # A site on this row, not a new row, so the halt-row ratchet holds.
+        + _s(f"{_TS}/nodes/implementation/orchestrator.py::implement_code::return", 5),
     ),
     Gate(
         "impl.no_files_to_implement", "impl", JUDGES_UPSTREAM, ACTION_HALT,

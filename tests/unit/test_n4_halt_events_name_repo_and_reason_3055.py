@@ -253,7 +253,7 @@ class TestStrikeOneNamesTheRepo:
         # Four levels under tmp_path: the old arithmetic lands on tmp_path.
         audit_dir = tmp_path / "runs" / "a" / "b" / "c"
         model.replies = [("Here's a summary of what I did.", "")]
-        code, ok = _generate(repo_root, max_retries=2, audit_dir=audit_dir)
+        _code, ok = _generate(repo_root, max_retries=2, audit_dir=audit_dir)
         assert ok
         strikes = [e for e in events if e[0] == "retry.strike_one"]
         assert len(strikes) == 1, events

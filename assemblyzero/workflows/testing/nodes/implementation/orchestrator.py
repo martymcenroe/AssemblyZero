@@ -98,6 +98,10 @@ CODE_GEN_PROMPT_CAP = 60_000
 # Issue #647: Maximum files per batch call
 BATCH_SIZE = 5
 
+#: #3056: the most files one plan may hold. A plan over it is a runaway and
+#: stops N4 naming the files past the cap; a plan of exactly this many proceeds.
+MAX_PLAN_FILES: int = 50
+
 #: The module, as an alert's ``where`` names it.
 _WHERE = "assemblyzero/workflows/testing/nodes/implementation/orchestrator.py"
 
@@ -968,8 +972,23 @@ def implement_code(state: TestingWorkflowState) -> dict[str, Any]:
             }
         test_content += f"# From {tf}\n{content}\n\n"
 
-    # Limit files to prevent runaway
-    files_to_modify = files_to_modify[:50]
+    # Runaway guard (#3056): a plan over the cap stops N4, naming every file
+    # past it. It used to be cut to its first fifty in silence, so the stage
+    # reported success on part of the plan and the import validator refused
+    # imports of the files it dropped. A plan of exactly the cap proceeds, so
+    # planned_paths below is the whole plan.
+    if len(files_to_modify) > MAX_PLAN_FILES:
+        dropped = [f.get("path", "?") for f in files_to_modify[MAX_PLAN_FILES:]]
+        message = (
+            f"[N4] Plan has {len(files_to_modify)} files, over the "
+            f"{MAX_PLAN_FILES} cap. Not implemented: {', '.join(dropped)}. "
+            f"Split the issue."
+        )
+        print(f"ERROR {message}", file=sys.stderr, flush=True)
+        return {
+            "error_message": message,
+            "implementation_files": [],
+        }
 
     # #2883: the whole plan, captured before the batch split below, so the
     # validator can tell a planned sibling from a hallucination. Run 27 of

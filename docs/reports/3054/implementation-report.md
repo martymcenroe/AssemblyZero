@@ -84,6 +84,35 @@ Effect on `tools/mine_quality_patterns.py` (not changed): its pattern key is
 `event_type|node|reason`, so the one `workflow.halt_and_plan` bucket now
 splits into one bucket per reason.
 
+## 3056: a plan over fifty files was cut in silence
+
+Built: a module constant `MAX_PLAN_FILES: int = 50`. Where `implement_code`
+cut the plan to its first fifty, a plan over the cap now prints an ERROR line
+to stderr and returns `{"error_message": message, "implementation_files": []}`,
+the shape of the unreadable-test-file return above it. The message is
+`[N4] Plan has N files, over the 50 cap. Not implemented: <every path past the
+fiftieth, comma-separated>. Split the issue.` A plan of exactly fifty
+proceeds. Nothing is cut any more, so `planned_paths` is the whole plan and
+`Files to implement: N` is true.
+
+Effect: a plan over fifty files, which used to run on its first fifty, now
+stops N4 with `error_message` and routes to HALT. `validate_files_to_modify`
+runs before the cap and creates parent directories for Add files, so a halted
+over-cap plan may leave empty directories; the check was not moved earlier,
+because that would renumber the registered `implement_code::return` sites 0 to
+4. Whether a real plan ever exceeded fifty was not measured.
+
+Registry (departure from the order's decision 5): the new return is
+`implement_code::return` index 5, as the walker reports. The order asked for a
+new `impl.plan_over_cap` row; a new halt row raises the impl halt-row count
+from 50 to 51, over `tests/fixtures/gate_registry_baseline.json`, and
+`TestRatchet` says such a row needs an operator ruling named in its
+`created_by` and the baseline raised. No ruling exists, so the site is
+registered on the existing `impl.lld_not_usable` row (upstream, halt: the plan
+cannot be used as written), as #4300 registered its N4 returns on an existing
+row. No baseline changed. Reversing it means a new row, the baseline at 51 and
+the operator's ruling.
+
 ## Not built
 
 - #3036 (the provider's `retryable` flag and `call_claude_for_file`'s return).

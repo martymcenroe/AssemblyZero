@@ -23,6 +23,10 @@ in the primary checkout).
   goes). A static test parses `orchestrator.py` with `ast` and fails if any
   halt emit sends a constant repo or reuses a reason.
 
+- `tests/unit/test_n4_plan_over_cap_halts_3056.py` (6 tests): real git
+  repository and real `implement_code`, plans of 50, 51 and 55 Add files; one
+  test runs the registry walker and checks a halt row names the site.
+
 ## Against the untouched code
 
 `new-tests-before-fix.txt` (the three new files together): 33 failed,
@@ -46,6 +50,11 @@ in the primary checkout).
   1 passes as a guard: with `repo_root` equal to `audit_dir`'s fourth parent
   the old arithmetic gave the same answer.
 
+- 3056: 5 fail. Plans of 51 and 55 run on their first fifty (the model is
+  called, files are written, no message names a dropped path), no ERROR line,
+  no `MAX_PLAN_FILES`, and the walker finds no "Plan has" site. 1 passes as a
+  guard: a plan of fifty reaches the model.
+
 `existing-tests-before.txt`: the existing files named by the order and the
 three audit tests, before any edit: 340 passed.
 
@@ -64,6 +73,18 @@ three audit tests, before any edit: 340 passed.
   one failure is the named assertion in `test_telemetry_events.py`
   (`'retry_gate_halt' == 'max_retries_exceeded'`). After that one string was
   edited (`3055-after-fix.txt`): 207 passed.
+- 3056, before registering (`3056-walker-unregistered.txt`): the walker
+  reports `implement_code::return::5` unregistered (2 failed, 2 passed).
+- After the last edit (`all-targeted-after.txt`): the three new files, every
+  existing file the order names and the three audit tests
+  (`test_fail_open_audit.py`, `test_gate_registry.py`,
+  `test_audit_gate_hygiene_4248.py`): 378 passed.
+
+## Ruff
+
+On the branch and on origin/main, per file: `orchestrator.py` 4 and 4,
+`gate_registry.py` 1 and 1, `test_telemetry_events.py` 1 and 1; the three new
+test files 0. No finding added.
 
 ## Full unit suite
 
