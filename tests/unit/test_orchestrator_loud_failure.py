@@ -42,7 +42,7 @@ from assemblyzero.workflows.testing.nodes.implementation.claude_client import (
 from assemblyzero.workflows.testing.nodes.implementation.routing import SMALL_SEAT
 
 ISSUE = 7
-VALID = "```python\ndef value():\n    return 1\n```"
+VALID = "```python\ndef value():\n    return 1\n\n\ndef double():\n    return value() * 2\n```"  # five lines or more (#3049)
 BIG = "# " + ("x" * 900) + "\n" + "def value():\n    return 0\n"  # over MIN_BYTES_FOR_EDIT_SCRIPT
 WIDGET_CORPUS = """\
 test_widget_value
@@ -565,7 +565,7 @@ class TestTheBatchFallbackAlerts:
 
     def test_717_a_batch_file_that_fails_validation_alerts(self, repo, model, operator_alerts):
         model.replies = [(
-            "=== FILE: src/pkg/small.py ===\n```python\ndef broken(:\n    pass\n```\n", "",
+            "=== FILE: src/pkg/small.py ===\n```python\ndef broken(:\n    pass\n\n\ndef other():\n    return 1\n```\n", "",
         )]
 
         orchestrator.implement_code(_state(repo, [dict(SMALL)]))
