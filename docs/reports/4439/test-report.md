@@ -48,4 +48,4 @@ The tool was run once, read-only, against this repository's open issues with the
 
 ## Full unit suite
 
-`PYTHONUNBUFFERED=1 poetry run pytest tests/unit/ -q`: pending.
+`PYTHONUNBUFFERED=1 poetry run pytest tests/unit/ -q`, on commit `aab2af41`: exit 0. 17032 passed, 0 failed, 66 skipped, 7 deselected, 6 xfailed, 37 warnings, in 559.15s.
