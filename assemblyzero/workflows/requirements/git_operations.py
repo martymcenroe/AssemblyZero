@@ -10,12 +10,15 @@ new helpers `lld_worktree_path_for`, `setup_lld_worktree`, and
 issue-workflow path which still commits to the operator's checkout.
 """
 
+import logging
 import os
 
 from assemblyzero.core import merge_driver
 from assemblyzero.utils.shell import run_command
 from pathlib import Path
 from typing import Optional
+
+logger = logging.getLogger(__name__)
 
 #: What git writes, under LC_ALL=C, when origin does not carry the branch:
 #: "fatal: couldn't find remote ref <branch>". An answer, not a failure: the
@@ -184,33 +187,78 @@ def lld_start_point(target_repo: Path | str, base_branch: str) -> str:
 
 def setup_lld_worktree(
     target_repo: Path | str, issue_number: int, base_branch: str = "",
+    report: list[str] | None = None,
 ) -> tuple[Path, str]:
     """Carve (or reuse) a worktree for the LLD workflow.
 
     Branch name is ``{issue_number}-lld``. If the worktree path already
     exists (e.g. a prior LLD run for the same issue), it is reused; we do
-    not re-create. Closes #1459.
+    not re-create (#1459). Since #2972 the reuse is measured first: the
+    worktree must hold ``{issue_number}-lld`` (not another branch, not a
+    detached HEAD) and, with a base, that branch must still descend from the
+    arc. Commits AHEAD of the arc are allowed there: the later nodes reuse
+    this worktree and finalize's draft commits ride on it.
 
     With ``base_branch`` the branch is cut from the arc (``origin/<base>``,
     fetched first — #2684); without it, from the checkout's HEAD as before.
+    A leftover branch with no worktree is adopted only when it is
+    pointer-identical to the arc; one carrying commits of its own is refused.
 
     Args:
         target_repo: Path to the target repository.
         issue_number: GitHub issue number.
         base_branch: The attempt/integration branch the run declared, or "".
+        report: When given, one short phrase is appended saying what was
+            done: ``cut from <start>``, ``adopted leftover branch <b>
+            (pointer-identical to <start>)`` or ``adopted existing worktree
+            <path> on <b>``.
 
     Returns:
         (worktree_path, branch_name)
 
     Raises:
-        GitOperationError: If worktree creation fails, or the base does not resolve.
+        GitOperationError: If worktree creation fails, the base does not
+            resolve, or what would be adopted is not this run's to adopt.
     """
     target_repo = Path(target_repo)
     worktree_path = lld_worktree_path_for(target_repo, issue_number)
     branch_name = f"{issue_number}-lld"
 
+    def _say(phrase: str) -> None:
+        logger.info("LLD worktree for #%s: %s", issue_number, phrase)
+        if report is not None:
+            report.append(phrase)
+
     if worktree_path.is_dir():
-        # Reuse existing worktree from a prior LLD run for the same issue.
+        # #2972: adoption is the unmeasured reuse #2972 removed. Reuse an
+        # existing worktree only when it holds this run's branch and, with a
+        # base, that branch still carries the arc. Divergence is NOT refused
+        # here: the worktree N0b cut legitimately carries the draft commits.
+        held = run_command(
+            ["git", "-C", str(worktree_path), "symbolic-ref", "-q", "--short", "HEAD"],
+            capture_output=True, text=True,
+        )
+        if held.returncode not in (0, 1):
+            raise GitOperationError(
+                f"cannot tell which branch the existing LLD worktree {worktree_path} "
+                f"holds: git symbolic-ref rc={held.returncode}, stderr: "
+                f"{(held.stderr or '').strip() or '(empty)'}"
+            )
+        holds = (held.stdout or "").strip() if held.returncode == 0 else ""
+        if holds != branch_name:
+            what = f"branch {holds}" if holds else "a detached HEAD"
+            raise GitOperationError(
+                f"the existing LLD worktree {worktree_path} holds {what}, not "
+                f"{branch_name}; it is not this run's to reuse. Inspect it, then "
+                f"remove it or switch it to {branch_name} before relaunching."
+            )
+        if base_branch:
+            # lld_start_point fetches the base first.
+            _require_branch_on_arc(
+                target_repo, branch_name, lld_start_point(target_repo, base_branch),
+                f"the existing worktree {worktree_path} holds it",
+            )
+        _say(f"adopted existing worktree {worktree_path} on {branch_name}")
         return worktree_path, branch_name
 
     # #2684: cut from the ARC, never from the checkout's HEAD. The checkout stands
@@ -233,8 +281,41 @@ def setup_lld_worktree(
         # #3585: the reuse ignores the start point, so a reused branch must
         # already carry the arc, or the worktree would be cut from wherever
         # that branch happens to be.
+        # Without a base there is nothing to measure against: today's
+        # behaviour, kept exactly.
+        adopted = f"adopted leftover branch {branch_name} (no base given, not measured)"
         if start_point:
-            _require_branch_on_arc(target_repo, branch_name, start_point[0], result.stderr)
+            first = (result.stderr or "").strip() or "(empty)"
+            _require_branch_on_arc(
+                target_repo, branch_name, start_point[0], f"worktree add said: {first}",
+            )
+            # #2972: adoption is the unmeasured reuse #2972 removed. Descending
+            # from the arc is not enough; the branch must hold nothing of its
+            # own. Reused, never reimplemented: the impl stage's #2310 classifier,
+            # imported here, at call time, as stages imports this module.
+            from assemblyzero.workflows.orchestrator.stages import (
+                _classify_leftover_branch,
+            )
+
+            verdict = _classify_leftover_branch(
+                str(target_repo), branch_name, start_point[0],
+            )
+            if verdict.divergent:
+                raise GitOperationError(
+                    f"the LLD branch '{branch_name}' already exists and carries "
+                    f"{verdict.describe_unique()} not on '{start_point[0]}'. It is "
+                    f"not this run's to reuse or delete. Archive or inspect "
+                    f"'{branch_name}' with tools/speedrun_archive.py and resolve "
+                    f"it before relaunching."
+                )
+            if verdict.reusable:
+                adopted = (
+                    f"adopted leftover branch {branch_name} "
+                    f"(pointer-identical to {start_point[0]})"
+                )
+            # verdict.absent cannot happen here (_require_branch_on_arc just
+            # read the branch); if it does, the retry below runs as before and
+            # git answers for it.
         result2 = run_command(
             ["git", "-C", str(target_repo), "worktree", "add", "--relative-paths",
              str(worktree_path), branch_name],
@@ -246,18 +327,21 @@ def setup_lld_worktree(
                 f"Failed to create LLD worktree at {worktree_path}: "
                 f"{result.stderr or result2.stderr}"
             )
+        _say(adopted)
+        return worktree_path, branch_name
+    _say(f"cut from {start_point[0] if start_point else 'HEAD'}")
     return worktree_path, branch_name
 
 
 def _require_branch_on_arc(
-    target_repo: Path, branch_name: str, start_point: str, first_stderr: str,
+    target_repo: Path, branch_name: str, start_point: str, why: str,
 ) -> None:
     """Refuse to reuse ``branch_name`` unless it descends from ``start_point``.
 
     ``git merge-base --is-ancestor`` answers 0 (it does) or 1 (it does not);
     anything else, such as a branch that does not exist, is a git failure.
-    Either refusal names the first ``worktree add`` failure too, since that is
-    why a reuse was tried.
+    Either refusal ends with ``why`` a reuse was tried: the first ``worktree
+    add`` failure, or the existing worktree that holds the branch (#2972).
     """
     probe = run_command(
         ["git", "-C", str(target_repo), "merge-base", "--is-ancestor",
@@ -266,17 +350,16 @@ def _require_branch_on_arc(
     )
     if probe.returncode == 0:
         return
-    first = (first_stderr or "").strip() or "(empty)"
     if probe.returncode == 1:
         raise GitOperationError(
             f"the LLD branch {branch_name} already exists and does not descend "
             f"from the arc {start_point}, so a worktree reusing it would not "
-            f"carry the arc; remove or rebase that branch (worktree add said: {first})"
+            f"carry the arc; remove or rebase that branch ({why})"
         )
     raise GitOperationError(
         f"cannot tell whether {branch_name} descends from {start_point}: git "
         f"merge-base rc={probe.returncode}, stderr: "
-        f"{(probe.stderr or '').strip() or '(empty)'} (worktree add said: {first})"
+        f"{(probe.stderr or '').strip() or '(empty)'} ({why})"
     )
 
 
