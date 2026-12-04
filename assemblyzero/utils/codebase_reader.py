@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
-from typing import TypedDict
+from typing import Literal, TypedDict
 
 try:
     import tomllib
@@ -52,13 +52,40 @@ class CodebaseReadError(RuntimeError):
     """
 
 
+_ReadOutcome = Literal[
+    "read", "skipped_sensitive", "skipped_binary", "missing", "not_a_file"
+]
+
+
 class FileReadResult(TypedDict):
-    """Result of reading a single file with budget tracking."""
+    """Result of reading a single file with budget tracking.
+
+    ``outcome`` says which way the read went (#2935), since every path but
+    ``read`` returns the same empty content and 0 tokens:
+
+    - ``read``: the text was read, truncated or not (an empty file too).
+    - ``skipped_sensitive``: the path matches SENSITIVE_PATTERNS (policy).
+    - ``skipped_binary``: the suffix is in BINARY_EXTENSIONS (policy).
+    - ``missing``: nothing exists at the path.
+    - ``not_a_file``: the path exists but is not a regular file.
+    """
 
     path: str
     content: str
     truncated: bool
     token_estimate: int
+    outcome: _ReadOutcome
+
+
+def _no_text(file_path: Path, outcome: _ReadOutcome) -> FileReadResult:
+    """The result for a path that yields no text: empty content, 0 tokens."""
+    return FileReadResult(
+        path=str(file_path),
+        content="",
+        truncated=False,
+        token_estimate=0,
+        outcome=outcome,
+    )
 
 
 def _estimate_tokens(text: str) -> int:
@@ -125,8 +152,10 @@ def read_file_with_budget(
     Uses approximate token counting (chars / 4).
 
     Returns FileReadResult with empty content and token_estimate=0 when the
-    file does not exist, is not a regular file, has a binary extension, or
-    matches SENSITIVE_PATTERNS. Those are answers: there is no text to read.
+    file matches SENSITIVE_PATTERNS, does not exist, is not a regular file, or
+    has a binary extension. Those are answers, not failures: there is no text
+    to read. Its ``outcome`` names which one (``skipped_sensitive``,
+    ``missing``, ``not_a_file``, ``skipped_binary``); a read is ``read``.
 
     Args:
         file_path: Path to the file to read.
@@ -135,33 +164,26 @@ def read_file_with_budget(
         repo_root: Optional repo root path for symlink boundary validation.
 
     Returns:
-        FileReadResult with file content and metadata.
+        FileReadResult with file content, metadata and outcome.
 
     Raises:
         CodebaseReadError: the file exists but cannot be stat'd, resolved,
             decoded or read, or it resolves outside ``repo_root``.
     """
-    empty_result = FileReadResult(
-        path=str(file_path),
-        content="",
-        truncated=False,
-        token_estimate=0,
-    )
-
     # Check sensitive patterns
     if is_sensitive_file(file_path):
         logger.debug("Skipping sensitive file: %s", file_path)
-        return empty_result
+        return _no_text(file_path, "skipped_sensitive")
 
     # Check file exists
     try:
         if not file_path.exists():
             logger.debug("File does not exist: %s", file_path)
-            return empty_result
+            return _no_text(file_path, "missing")
 
         if not file_path.is_file():
             logger.debug("Not a regular file: %s", file_path)
-            return empty_result
+            return _no_text(file_path, "not_a_file")
     except OSError as e:
         raise CodebaseReadError(
             f"cannot stat {file_path}: {type(e).__name__}: {e}"
@@ -184,7 +206,7 @@ def read_file_with_budget(
     # Check binary extensions
     if file_path.suffix.lower() in BINARY_EXTENSIONS:
         logger.debug("Skipping binary file: %s", file_path)
-        return empty_result
+        return _no_text(file_path, "skipped_binary")
 
     # Read file content
     try:
@@ -203,6 +225,7 @@ def read_file_with_budget(
             content=content,
             truncated=truncated,
             token_estimate=token_estimate,
+            outcome="read",
         )
     except (UnicodeDecodeError, OSError) as e:
         # A binary extension never reaches here; this file was taken to be
@@ -221,7 +244,10 @@ def read_files_within_budget(
     """Read multiple files respecting per-file and total token budgets.
 
     Files are read in order; stops when total budget is exhausted.
-    Skips files that match SENSITIVE_PATTERNS.
+    Skips files that match SENSITIVE_PATTERNS or have a binary extension, at
+    debug: those are policy. A listed path that is missing or is not a regular
+    file is left out too, and one WARNING names every such path (#2935), so a
+    shorter list is never a silent one.
 
     Args:
         file_paths: List of file paths to read, in priority order.
@@ -230,14 +256,16 @@ def read_files_within_budget(
         repo_root: Optional repo root path for symlink boundary validation.
 
     Returns:
-        List of FileReadResult for files that were actually read
-        (excluding missing, binary, sensitive and empty files).
+        List of FileReadResult for files that were actually read, each with
+        outcome ``read`` (excluding missing, not-a-file, binary, sensitive and
+        empty files).
 
     Raises:
         CodebaseReadError: a listed file exists but cannot be read; the batch
             stops rather than return a context that silently lacks it.
     """
     results: list[FileReadResult] = []
+    not_read: list[str] = []
     tokens_used = 0
 
     for file_path in file_paths:
@@ -265,10 +293,23 @@ def read_files_within_budget(
             repo_root=repo_root,
         )
 
-        # Only include files that were actually read (non-empty content)
-        if result["content"]:
-            results.append(result)
-            tokens_used += result["token_estimate"]
+        # Only include files that were actually read (non-empty content).
+        # A missing path or a non-file is recorded; a policy skip (binary)
+        # was logged at debug by the reader.
+        outcome = result["outcome"]
+        if outcome == "read":
+            if result["content"]:
+                results.append(result)
+                tokens_used += result["token_estimate"]
+        elif outcome in ("missing", "not_a_file"):
+            not_read.append(f"{file_path} ({outcome})")
+
+    if not_read:
+        logger.warning(
+            "Codebase reader: %d listed path(s) not read and left out: %s",
+            len(not_read),
+            ", ".join(not_read),
+        )
 
     return results
 
@@ -356,7 +397,17 @@ def parse_project_metadata(repo_path: Path) -> dict[str, str]:
 
             return result
 
-        except Exception as e:
+        # A real file reaches each: unreadable or a directory (OSError), not
+        # TOML (TOMLDecodeError), not UTF-8 (UnicodeDecodeError), and a table
+        # of the wrong shape, ``project = "x"`` (AttributeError) or
+        # ``dependencies = 5`` (TypeError). #2935
+        except (
+            OSError,
+            tomllib.TOMLDecodeError,
+            UnicodeDecodeError,
+            AttributeError,
+            TypeError,
+        ) as e:
             raise CodebaseReadError(
                 f"cannot parse {pyproject_path}: {type(e).__name__}: {e}"
             ) from e
@@ -387,7 +438,11 @@ def parse_project_metadata(repo_path: Path) -> dict[str, str]:
 
             return result
 
-        except Exception as e:
+        # A real file reaches each: unreadable or a directory (OSError), not
+        # JSON (JSONDecodeError), not UTF-8 (UnicodeDecodeError), and a top
+        # level that is not an object, ``5`` or ``null`` (TypeError). A
+        # non-object ``dependencies`` is guarded above. #2935
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError, TypeError) as e:
             raise CodebaseReadError(
                 f"cannot parse {package_json_path}: {type(e).__name__}: {e}"
             ) from e
