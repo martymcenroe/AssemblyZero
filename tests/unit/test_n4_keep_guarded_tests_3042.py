@@ -184,7 +184,7 @@ class TestAGuardedMethodKeepsItsClass:
         found = _test_functions(ast.parse(GUARDED_METHOD))
 
         assert sorted(found) == ["TestGroup.test_plain", "TestGroup.test_win"]
-        node, owner = found["TestGroup.test_win"]
+        _node, owner = found["TestGroup.test_win"]
         assert owner is not None and owner.name == "TestGroup"
 
     def test_a_rewritten_guarded_method_is_restored(self):
