@@ -78,14 +78,10 @@ def test_pointer_identical_branch_name_is_freed(repo: Path) -> None:
     assert "issue-7" not in _branches(repo)
 
 
-def test_branch_with_unique_commits_is_preserved_not_deleted(
+def test_branch_with_unique_commits_is_refused_not_deleted_or_parked(
     repo: Path,
 ) -> None:
-    """Unique work is renamed under graveyard/, never deleted.
-
-    The name is still freed -- that is what unblocks the relaunch -- but
-    every commit survives under the new name.
-    """
+    """#4797: unique work is refused loudly, never deleted and never parked under graveyard/."""
     _git(repo, "checkout", "-b", "issue-7")
     (repo / "work.txt").write_text("unique work\n", encoding="utf-8")
     _git(repo, "add", "work.txt")
@@ -95,14 +91,12 @@ def test_branch_with_unique_commits_is_preserved_not_deleted(
 
     failures = reset.dispose_pipeline_branches(repo, 7)
 
-    assert failures == []
+    assert len(failures) == 1
+    assert "issue-7" in failures[0] and "1 commit(s)" in failures[0]
     names = _branches(repo)
-    assert "issue-7" not in names, "the colliding name must be freed"
-
-    parked = [n for n in names if n.startswith("graveyard/issue-7")]
-    assert len(parked) == 1, f"expected one preserved branch, got {names}"
-    preserved_tip = _git(repo, "rev-parse", parked[0]).stdout.strip()
-    assert preserved_tip == tip, "the commit must survive the rename"
+    assert "issue-7" in names, "branch holding unique commits must remain untouched"
+    assert not [n for n in names if n.startswith("graveyard/")], names
+    assert _git(repo, "rev-parse", "issue-7").stdout.strip() == tip
 
 
 def test_checked_out_branch_is_never_disposed(repo: Path) -> None:
@@ -165,30 +159,27 @@ def test_branch_with_upstream_and_unique_work_is_preserved(
 
     failures = reset.dispose_pipeline_branches(root, 7, "main")
 
-    assert failures == []
+    assert len(failures) == 1
+    assert "issue-7" in failures[0]
     names = _branches(root)
-    assert "issue-7" not in names, "the name must still be freed"
-    parked = [n for n in names if n.startswith("graveyard/issue-7")]
-    assert len(parked) == 1, f"work must be preserved, got {names}"
-    assert _git(root, "rev-parse", parked[0]).stdout.strip() == tip
+    assert "issue-7" in names, "unique work must remain untouched rather than deleted or parked"
+    assert not [n for n in names if n.startswith("graveyard/")], names
+    assert _git(root, "rev-parse", "issue-7").stdout.strip() == tip
 
 
-def test_unmeasurable_comparison_preserves(repo: Path) -> None:
-    """#2325: an unknown count preserves rather than deletes.
-
-    A base that cannot be resolved makes the count unknowable. Preserving
-    costs a less tidy graveyard; deleting could cost the work.
-    """
+def test_unmeasurable_comparison_refuses_not_deletes(repo: Path) -> None:
+    """#2325 / #4797: an unknown count refuses loudly rather than deleting or parking."""
     _git(repo, "branch", "issue-7")
 
     failures = reset.dispose_pipeline_branches(
         repo, 7, "no-such-base-ref-exists",
     )
 
-    assert failures == []
+    assert len(failures) == 1
+    assert "issue-7" in failures[0]
     names = _branches(repo)
-    assert "issue-7" not in names
-    assert any(n.startswith("graveyard/issue-7") for n in names)
+    assert "issue-7" in names
+    assert not any(n.startswith("graveyard/") for n in names)
 
 
 def test_disposal_never_force_deletes() -> None:

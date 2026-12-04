@@ -5,8 +5,7 @@
 attempt branch (#1762 -- a reset must not cut the branch out from under the run
 standing on it). Nothing else did either, so after an arc completed the
 integration branch permanently carried every merged phase and the repo stayed
-parked on it. A roll was idempotent only if a human remembered to graveyard the
-branch and cut a fresh one.
+parked on it.
 
 That ritual was performed by hand on 2026-07-30 and got wrong:
 `git checkout -b hardening-run-12 origin/main` sets the upstream to
@@ -18,9 +17,12 @@ spec stages had already burned. Nothing local showed a symptom.
 Every failure mode here is silent until mid-run, so this tool asserts its own
 postconditions (step 6) instead of assuming them.
 
-Dry-run by default; `--apply` mutates. No banned commands appear here -- the old
-branch is renamed, never deleted, and the new branch is pushed as a fresh ref,
-never force-pushed -- so `--apply` is the correct flag per standard 0017.
+Dry-run by default; `--apply` mutates. No banned commands appear here -- the
+tool never deletes or force-pushes branches and never parks prior attempts
+under a graveyard namespace (ADR-0217 Option G' was withdrawn on 2026-11-15,
+#4797). If the checkout stands on a prior attempt holding commits beyond the
+default branch, this tool refuses with a clear message so no work is silently
+lost or parked. `--apply` is the correct flag per standard 0017.
 
 Usage:
     poetry run python tools/speedrun_new_attempt.py --repo /c/.../boostgauge \
@@ -42,8 +44,6 @@ from assemblyzero.speedrun.leavings import (
     classify_dirt,
     preserve_and_clear,
 )
-
-GRAVEYARD_PREFIX = "graveyard/"
 
 
 def _run(cmd: list[str], cwd: Path | None = None) -> subprocess.CompletedProcess:
@@ -216,17 +216,35 @@ def check_preconditions(repo_root: Path, new_name: str) -> list[str]:
                 f"{', '.join(Path(p).name for p in extra)}"
             )
 
-    # A detached HEAD is NOT a blocker. There is simply no branch to graveyard,
-    # so the rename step is skipped and the fresh attempt is cut from the
-    # default branch as usual. Refusing here (as this tool first did) told a
-    # human to "check out the attempt branch first" -- an instruction the tool
-    # can carry out itself, which makes it a ritual rather than a safeguard.
-
-    if not default_branch(repo_root):
+    # A detached HEAD is NOT a blocker: there is no checked-out attempt branch,
+    # so the fresh attempt is cut from the default branch as usual (#1919).
+    # However, standing on a non-default branch that holds commits beyond
+    # origin/<base> is refused rather than parked under a graveyard ref
+    # (ADR-0217 Option G' was withdrawn on 2026-11-15, #4797).
+    base = default_branch(repo_root)
+    if not base:
         problems.append(
             "cannot resolve origin/HEAD -- run "
             "`git remote set-head origin --auto` so the default branch is known"
         )
+    elif worktrees.returncode == 0:
+        old_name = current_branch(repo_root)
+        if old_name and old_name != base:
+            ahead = commits_ahead(repo_root, old_name, f"origin/{base}")
+            if ahead != 0:
+                tip_res = _run(["git", "rev-parse", "--short", old_name], cwd=repo_root)
+                tip = tip_res.stdout.strip() if tip_res.returncode == 0 and tip_res.stdout.strip() else "unknown"
+                count_desc = (
+                    f"{ahead} commit(s)"
+                    if ahead is not None
+                    else "commits (count unavailable)"
+                )
+                problems.append(
+                    f"checked-out branch '{old_name}' (tip {tip}) carries {count_desc} "
+                    f"beyond origin/{base}; ADR-0217 Option G' was withdrawn on 2026-11-15 "
+                    f"so prior attempts are not parked -- archive '{old_name}' with "
+                    f"tools/speedrun_archive.py and switch to '{base}' before creating '{new_name}'"
+                )
 
     if local_branch_exists(repo_root, new_name):
         problems.append(f"local branch '{new_name}' already exists")
@@ -300,20 +318,13 @@ def verify_postconditions(
 def plan_steps(old_name: str, new_name: str, base: str) -> list[list[str]]:
     """The exact git commands, in order. Printed on dry runs, executed on --apply.
 
-    ``old_name`` is empty on a detached HEAD: there is no branch to graveyard,
-    so that step is simply absent rather than being a reason to stop.
+    Never renames a branch into a graveyard namespace (ADR-0217 Option G' was
+    withdrawn on 2026-11-15, #4797). When the checkout is not on ``base``, steps
+    onto ``base`` first, then creates and pushes ``new_name`` from ``origin/<base>``.
     """
     steps: list[list[str]] = [["git", "fetch", "origin"]]
-    # #2012: step off the branch BEFORE renaming it. `git branch -m` moves the
-    # checkout along with the branch, so graveyarding the branch you are
-    # standing on lands you on `graveyard/<name>` -- worse than where you
-    # started. Ending on the default branch is the guarantee, so take it first.
     if old_name != base:
         steps.append(["git", "checkout", base])
-    if old_name and old_name != base:
-        steps.append(
-            ["git", "branch", "-m", old_name, f"{GRAVEYARD_PREFIX}{old_name}"]
-        )
     # #2012: create the ref WITHOUT checking it out. Nothing needs the main
     # checkout to stand on the attempt branch -- the worktree is cut from an
     # explicit base and PRs target it by name. Parking the operator on it was a
@@ -326,8 +337,7 @@ def plan_steps(old_name: str, new_name: str, base: str) -> list[list[str]]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=(
-            "Graveyard the current speedrun attempt branch and establish a "
-            "fresh one from origin's default (#1986)."
+            "Establish a fresh speedrun attempt branch from origin's default (#1986, #4797)."
         )
     )
     parser.add_argument("--repo", required=True, help="Target repo root path")
@@ -377,23 +387,16 @@ def main(argv: list[str] | None = None) -> int:
     old_name = current_branch(repo_root)
     base = default_branch(repo_root)
 
-    # #2163: standing on the DEFAULT branch means there is no previous
-    # attempt. plan_steps already refuses to graveyard it; the display must
-    # not claim otherwise -- a VERIFIED block asserting an action that never
-    # happened teaches the operator to distrust verification prose.
-    graveyarding = bool(old_name) and old_name != base
-
     print(f"Repo:            {repo_root}")
-    if graveyarding:
-        print(f"Current attempt: {old_name}")
-        print(f"Graveyard as:    {GRAVEYARD_PREFIX}{old_name}")
-    elif old_name:
+    if old_name and old_name != base:
         print(
-            f"Current attempt: (none -- checkout is on '{old_name}', the "
-            "default branch; nothing to graveyard)"
+            f"Current branch:  {old_name} (level with origin/{base}; "
+            f"stepping onto '{base}')"
         )
+    elif old_name:
+        print(f"Current branch:  {old_name} (default branch)")
     else:
-        print("Current attempt: (detached HEAD -- nothing to graveyard)")
+        print("Current branch:  (detached HEAD)")
     print(f"New attempt:     {new_name} (from origin/{base})")
     print()
 
@@ -432,15 +435,6 @@ def main(argv: list[str] | None = None) -> int:
             return 2
 
     failures = verify_postconditions(repo_root, new_name, base)
-    # #2163: a preservation may only be claimed after the ref is verified to
-    # exist -- and only when a rename actually ran.
-    if graveyarding and not local_branch_exists(
-        repo_root, f"{GRAVEYARD_PREFIX}{old_name}"
-    ):
-        failures.append(
-            f"expected preserved branch '{GRAVEYARD_PREFIX}{old_name}' "
-            "does not exist"
-        )
     if failures:
         print(f"\nUNVERIFIED: '{new_name}' was created but is not usable:")
         for f in failures:
@@ -462,8 +456,6 @@ def main(argv: list[str] | None = None) -> int:
     print(f"\nVERIFIED: {repo_root.name} is on '{new_name}'.")
     print(f"  exists on origin, tracks origin/{new_name}, level with origin/{base}.")
     print(f"  checkout on '{current_branch(repo_root)}' -- an attempt is a ref, not a place to stand.")
-    if graveyarding:
-        print(f"  previous attempt preserved as '{GRAVEYARD_PREFIX}{old_name}'.")
     print(
         f"\nPass --base-branch {new_name} to BOTH speedrun_clean_check.py and "
         f"orchestrate.py\n  so the gate and the roll judge the same tree "

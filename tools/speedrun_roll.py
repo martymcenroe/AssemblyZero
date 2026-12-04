@@ -923,7 +923,8 @@ def replace_or_refuse(
     log.write(
         "  Clear the finding(s) above and roll again. A branch carrying commits "
         "reachable from nowhere else refuses a safe delete, which is correct -- "
-        "rename it under graveyard/ to keep the commits and free the name."
+        "archive or inspect it with tools/speedrun_archive.py and resolve it "
+        "before retrying (ADR-0217 Option G' parking was withdrawn on 2026-11-15)."
     )
     return None
 
@@ -2538,14 +2539,13 @@ def _dispose_after_kill(repo_root: Path, issue: int | None) -> list[str]:
             )
         else:
             lines.append(
-                f"Attempt branch for #{issue} disposed (preserved under "
-                f"graveyard/ if it held work); the next launch recovers it."
+                f"Attempt branch for #{issue} disposed (pointer-identical to base); "
+                f"no unmerged commits were left behind."
             )
     except Exception as exc:  # noqa: BLE001 - report, alert, and signal non-zero exit
         msg = (
-            f"ERROR: could not dispose #{issue}'s worktree/branch ({exc}); if "
-            f"`issue-{issue}` is still standing, rename it under graveyard/ "
-            f"before relaunching"
+            f"ERROR: could not dispose #{issue}'s worktree/branch ({exc}); "
+            f"inspect `issue-{issue}` and archive or resolve it before relaunching"
         )
         _emit_error(msg)
         alert_operator(
@@ -4268,8 +4268,9 @@ def build_parser() -> argparse.ArgumentParser:
             "(#2193), AND reset each issue first (#2409): close the pipeline's "
             "own open PRs, delete its pipeline branches locally and on "
             "origin, remove its worktrees, reopen the issue. Every deleted "
-            "branch tip is first proven to be on the base branch or kept "
-            "under graveyard/ (pushed, for a branch on origin) (#4215); "
+            "branch tip is first proven to be on the base branch, or the reset "
+            "refuses loudly leaving the branch untouched (ADR-0217 Option G' "
+            "withdrawn, #4797); "
             "ignored worktree files, displaced lineage and LLD/spec copies "
             "are archived to data/speedrun/reset-artifacts/ (#4219); any "
             "checkpoint is pinned to a rescue ref first. The reset is "

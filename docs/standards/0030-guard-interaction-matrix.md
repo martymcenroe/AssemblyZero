@@ -82,11 +82,11 @@ Untracked pipeline emissions on disk, and who may remove them.
 | pair | ruling | invariant |
 |---|---|---|
 | leavings-janitor × loaders | `test_leavings_janitor.py` | A file a later stage reads on entry is never removable by the sweep — and the exemption is scoped to the ROLLING issue, because a blanket one re-creates #2144. |
-| leavings-janitor × restore-machinery | `test_restore_from_graveyard.py` | Preserve-then-clear is structural: whatever the sweep clears is recoverable from the refs the restorer searches. |
+| leavings-janitor × restore-machinery | `test_restore_preserved_leavings.py` | Preserve-then-clear is structural: whatever the sweep clears is recoverable from the preserved evidence the restorer searches (ADR-0217 Option G' was withdrawn on 2026-11-15; no new parked branches). |
 | loaders × restore-machinery | `test_restore_best_on_failure.py` | A working copy is a cache: the loader rebuilds a missing input from refs before concluding absence. |
 | launch-sweep × leavings-janitor | `test_leavings_janitor.py` | The exemption is applied at BOTH sweep sites, and it is issue-scoped at each. |
 | launch-sweep × loaders | `test_mock_roll.py` | A launch never clears the input the loader is about to read on entry. #2551's kill, replayed end to end against a real repo. |
-| launch-sweep × restore-machinery | `test_restore_from_graveyard.py` | Whatever a launch sweeps is recoverable: the ref is pushed before the file is removed. |
+| launch-sweep × restore-machinery | `test_restore_preserved_leavings.py` | Whatever a launch sweeps is recoverable: preservation completes before the file is removed (no parked branch creation, #4797). |
 | settlement × launch-sweep | `test_stage_finality_launcher.py` | A settled artifact survives `--fresh` and is stated as preserved; an unsettled one is archived and the mismatch that unsettled it is stated too. Settledness decides, never branch contents. |
 | settlement × leavings-janitor | `test_stage_finality_launcher.py` | Preservation is a named-file veto on the reset's archiving step, never a widening of the janitor's input exemption — #2551's issue-scoping is untouched, and a preserved file is still re-verified against its inputs at the next stage entry. |
 | settlement × loaders | `test_stage_finality_skip.py` | A loader reads what settlement preserved: reuse requires the artifact on disk to hash as the one that settled, so a file edited after settling is redrawn rather than loaded. |

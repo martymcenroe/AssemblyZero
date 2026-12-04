@@ -23,7 +23,7 @@ TOOLS = Path(__file__).resolve().parents[2] / "tools"
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
-import speedrun_new_attempt as sna  # noqa: E402
+import speedrun_new_attempt as sna
 
 
 def _git(cwd, *args):
@@ -35,7 +35,7 @@ def _git(cwd, *args):
 
 @pytest.fixture
 def repo(tmp_path):
-    """A repo on attempt branch `hardening-run-11`, with that branch on origin."""
+    """A repo on `main`, with prior attempt branch `hardening-run-11` holding arc work."""
     upstream = tmp_path / "upstream.git"
     upstream.mkdir()
     _git(upstream, "init", "--bare", "-b", "main")
@@ -55,6 +55,7 @@ def repo(tmp_path):
     _git(r, "add", "-A")
     _git(r, "commit", "-m", "arc work")
     _git(r, "push", "-u", "origin", "hardening-run-11")
+    _git(r, "checkout", "main")
     return r
 
 
@@ -87,19 +88,22 @@ class TestTheHandRunDefect:
 
 class TestOutcome:
     def test_the_checkout_ends_on_the_default_branch(self, repo):
-        """#2012: an attempt is a REF, and the operator is never parked on one.
-        The repo starts this test standing on hardening-run-11, which is also
-        the branch being graveyarded -- `git branch -m` would drag the checkout
-        to `graveyard/hardening-run-11`, worse than where it began."""
-        assert sna.current_branch(repo) == "hardening-run-11"
+        """#2012 / #4797: standing on a level attempt branch steps back onto main without parking."""
+        _git(repo, "checkout", "-b", "level-attempt", "origin/main")
+        assert sna.current_branch(repo) == "level-attempt"
 
         assert _apply(repo) == 0
 
         assert sna.current_branch(repo) == "main"
 
-    def test_the_graveyarded_branch_is_not_where_you_land(self, repo):
+    def test_no_graveyard_branch_is_created(self, repo):
         assert _apply(repo) == 0
         assert not sna.current_branch(repo).startswith("graveyard/")
+        branches = subprocess.run(
+            ["git", "branch", "--list", "--format=%(refname:short)"],
+            cwd=str(repo), capture_output=True, text=True, check=True,
+        ).stdout.splitlines()
+        assert not [b for b in branches if b.startswith("graveyard/")]
 
     def test_the_new_attempt_exists_as_a_local_ref(self, repo):
         assert _apply(repo) == 0
@@ -109,23 +113,32 @@ class TestOutcome:
         assert _apply(repo) == 0
         assert sna.commits_ahead(repo, "hardening-run-12", "origin/main") == 0
 
-    def test_previous_attempt_is_graveyarded_not_deleted(self, repo):
-        assert _apply(repo) == 0
-        assert sna.local_branch_exists(repo, "graveyard/hardening-run-11")
-        assert not sna.local_branch_exists(repo, "hardening-run-11")
+    def test_previous_attempt_with_unique_commits_is_refused_without_graveyard(self, repo, capsys):
+        """#4797: standing on a prior attempt with commits ahead of origin/main refuses cleanly."""
+        _git(repo, "checkout", "hardening-run-11")
+
+        assert _apply(repo) == 1
+
+        out = capsys.readouterr().out
+        assert "hardening-run-11" in out
+        assert "1 commit(s)" in out
+        assert sna.local_branch_exists(repo, "hardening-run-11")
+        assert not sna.local_branch_exists(repo, "graveyard/hardening-run-11")
+        assert not sna.local_branch_exists(repo, "hardening-run-12")
 
     def test_the_old_attempts_work_is_still_reachable(self, repo):
-        """The graveyard is a lab notebook, not a bin."""
+        """#4797: the old attempt's work stays reachable under its own branch name."""
         assert _apply(repo) == 0
         show = subprocess.run(
-            ["git", "show", "graveyard/hardening-run-11:src.py"],
-            cwd=str(repo), capture_output=True, text=True,
+            ["git", "show", "hardening-run-11:src.py"],
+            cwd=str(repo), capture_output=True, text=True, check=False,
         )
         assert show.returncode == 0
         assert "merged phase work" in show.stdout
+        assert not sna.local_branch_exists(repo, "graveyard/hardening-run-11")
 
     def test_old_attempt_remains_on_origin_under_its_original_name(self, repo):
-        """Matching the existing convention: graveyarding is a LOCAL rename."""
+        """#4797: the old attempt stays on origin under its original name."""
         assert _apply(repo) == 0
         assert sna.remote_branch_exists(repo, "hardening-run-11")
 
@@ -134,7 +147,7 @@ class TestOutcome:
         assert _apply(repo) == 0
         shown = subprocess.run(
             ["git", "show", "hardening-run-12:src.py"],
-            cwd=str(repo), capture_output=True, text=True,
+            cwd=str(repo), capture_output=True, text=True, check=False,
         )
         assert shown.returncode != 0, "new attempt must not carry the old work"
 
@@ -150,7 +163,7 @@ class TestPreconditions:
         out = capsys.readouterr().out
         assert "uncommitted.txt" in out
         assert "not machinery-owned" in out
-        assert sna.current_branch(repo) == "hardening-run-11", "must not mutate"
+        assert sna.current_branch(repo) == "main", "must not mutate"
 
     def test_extra_worktree_is_refused(self, repo, tmp_path, capsys):
         _git(repo, "worktree", "add", str(tmp_path / "wt"), "-b", "issue-4")
@@ -176,7 +189,7 @@ class TestPreconditions:
         out itself, which makes it a ritual rather than a safeguard (#1919)."""
         sha = subprocess.run(
             ["git", "rev-parse", "HEAD"], cwd=str(repo),
-            capture_output=True, text=True,
+            capture_output=True, text=True, check=True,
         ).stdout.strip()
         _git(repo, "checkout", sha)
 
@@ -200,29 +213,30 @@ class TestPreconditions:
 
 class TestDryRunIsDefault:
     def test_without_apply_nothing_changes(self, repo):
+        _git(repo, "checkout", "-b", "level-attempt", "origin/main")
         assert sna.main(["--repo", str(repo), "--name", "hardening-run-12"]) == 0
 
-        assert sna.current_branch(repo) == "hardening-run-11"
+        assert sna.current_branch(repo) == "level-attempt"
         assert not sna.local_branch_exists(repo, "hardening-run-12")
         assert not sna.remote_branch_exists(repo, "hardening-run-12")
 
     def test_dry_run_prints_the_exact_commands(self, repo, capsys):
-        sna.main(["--repo", str(repo), "--name", "hardening-run-12"])
+        assert sna.main(["--repo", str(repo), "--name", "hardening-run-12"]) == 0
         out = capsys.readouterr().out
 
         assert "DRY RUN" in out
-        assert "git branch -m hardening-run-11 graveyard/hardening-run-11" in out
+        assert "git branch -m" not in out
+        assert "graveyard/" not in out
         assert "git branch hardening-run-12 origin/main" in out
         assert "git push -u origin hardening-run-12" in out
 
     def test_no_banned_command_appears_in_the_plan(self, repo):
         """--apply rather than --execute is only correct if this stays true
-        (standard 0017). The old branch is renamed, never deleted; the new one
-        is pushed as a fresh ref, never forced."""
+        (standard 0017). No branch is deleted, force-pushed, or parked."""
         flat = " ".join(
             " ".join(c) for c in sna.plan_steps("old", "new", "main")
         )
-        for banned in ("--force", "-D ", "reset --hard", "clean -fd", "-f "):
+        for banned in ("--force", "-D ", "reset --hard", "clean -fd", "-f ", "branch -m", "graveyard/"):
             assert banned not in flat, f"{banned!r} in plan: {flat}"
 
 
@@ -268,10 +282,7 @@ class TestDefaultBranchIsReadNotAssumed:
 
 
 class TestDefaultBranchDisplay:
-    """#2163: standing on the default branch, there is no previous attempt,
-    and the display must not fabricate one. Live 2026-08-09: the VERIFIED
-    block claimed "previous attempt preserved as 'graveyard/main'" while no
-    rename ran and no such branch existed."""
+    """#2163 / #4797: no graveyard ref is ever created or claimed."""
 
     def test_no_graveyard_is_claimed_from_the_default_branch(self, repo, capsys):
         _git(repo, "checkout", "main")
@@ -280,31 +291,25 @@ class TestDefaultBranchDisplay:
 
         out = capsys.readouterr().out
         assert "Graveyard as:" not in out
-        assert "preserved as" not in out
-        assert "nothing to graveyard" in out
+        assert "graveyard/" not in out
+        assert "default branch" in out
         assert sna.local_branch_exists(repo, "main")
         assert not sna.local_branch_exists(repo, "graveyard/main")
 
-    def test_a_real_attempt_still_claims_its_verified_graveyard(self, repo, capsys):
+    def test_level_attempt_steps_onto_default_without_parking(self, repo, capsys):
+        _git(repo, "checkout", "-b", "empty-attempt", "origin/main")
+
         assert _apply(repo) == 0
         out = capsys.readouterr().out
-        assert "preserved as 'graveyard/hardening-run-11'" in out
+        assert "graveyard/" not in out
+        assert sna.current_branch(repo) == "main"
+        assert not sna.local_branch_exists(repo, "graveyard/empty-attempt")
 
-    def test_a_missing_graveyard_ref_fails_verification(self, repo, monkeypatch, capsys):
-        """The claim requires the ref: sabotage the plan to skip the rename
-        and the run must end UNVERIFIED, never assert the preservation."""
-        def _no_rename(old_name, new_name, base):
-            return [
-                ["git", "fetch", "origin"],
-                ["git", "checkout", base],
-                ["git", "branch", new_name, f"origin/{base}"],
-                ["git", "push", "-u", "origin", new_name],
-            ]
+    def test_divergent_attempt_refuses_without_creating_graveyard(self, repo, capsys):
+        _git(repo, "checkout", "hardening-run-11")
 
-        monkeypatch.setattr(sna, "plan_steps", _no_rename)
-
-        assert _apply(repo) == 2
-
+        assert _apply(repo) == 1
         out = capsys.readouterr().out
-        assert "does not exist" in out
-        assert "preserved as" not in out
+        assert "BLOCKED:" in out
+        assert "hardening-run-11" in out
+        assert not sna.local_branch_exists(repo, "graveyard/hardening-run-11")

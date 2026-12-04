@@ -2,10 +2,11 @@
 """Archive a completed speedrun into one restorable record (#2076).
 
 An arc is deliberately never merged to main, so a run's product lives only on
-integration and `graveyard/*` branches, in the log triplets, and in lineage and
-reset artifacts. This captures all of it under
-`<repo>/data/speedrun/archives/<run>/` -- already gitignored, per-repo, and it
-adds nothing to `~/Projects` (see #2077).
+integration branches (plus any pre-existing legacy archived branches until
+fleet-wide removal lands; ADR-0217 Option G' was withdrawn on 2026-11-15,
+#4797), in the log triplets, and in lineage and reset artifacts. This captures
+all of it under `<repo>/data/speedrun/archives/<run>/` -- already gitignored,
+per-repo, and it adds nothing to `~/Projects` (see #2077).
 
     # archive a run
     poetry run python tools/speedrun_archive.py \\
@@ -237,7 +238,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--branch",
         action="append",
-        help="extra branch to bundle, repeatable; for attempts outside the graveyard/<run>* rule",
+        help="extra branch to bundle, repeatable",
     )
     parser.add_argument("--dry-run", action="store_true", help="report what would be captured")
     parser.add_argument("--restore", nargs=2, metavar=("ARCHIVE", "DEST"))

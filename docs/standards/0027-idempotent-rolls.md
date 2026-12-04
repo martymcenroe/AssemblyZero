@@ -18,18 +18,19 @@ Every exit a roll controls — success, failure, gate refusal, storm exit,
 deliberate stop — does two things, in this order:
 
 1. **Save every emission.** Logs, drafted LLDs, branch content, telemetry,
-   the stage tables — all of it, preserved on refs and files that persist
-   (graveyard branches, archives, `data/speedrun/`), tracked, forever. A
-   failed run's clues are the product of the failure; they are why the
-   failure was worth paying for.
+   the stage tables — all of it, preserved in run archives, rescue refs, and
+   `data/speedrun/`, tracked, forever (ADR-0217 Option G' was withdrawn on
+   2026-11-15; do not park branches). A failed run's clues are the product of
+   the failure; they are why the failure was worth paying for.
 2. **Restore the borrowed state.** The target repo and AssemblyZero end
    exactly as the roll found them: default branch checked out, no untracked
    files the pipeline made, no stray sibling folders in `~/Projects`, no
-   stashes, no extra worktrees, no leftover branches beyond the deliberate
-   graveyard. "Restore verified" may only be claimed when the verification
-   actually covers all of that — a restore that checks only tracked
-   modifications and worktree counts while pipeline-emitted untracked files
-   sit in `docs/` is reporting a wish (that gap is #2145).
+   stashes, no extra worktrees, no leftover empty branches (any branch holding
+   unmerged commits stops disposal loudly rather than being parked). "Restore
+   verified" may only be claimed when the verification actually covers all of
+   that — a restore that checks only tracked modifications and worktree counts
+   while pipeline-emitted untracked files sit in `docs/` is reporting a wish
+   (that gap is #2145).
 
 ## 2. Janitor on entry
 
@@ -45,10 +46,11 @@ this standard exists to end (run-16's LLD droppings blocked two launches,
 eight days later, and a human had to clear them; that gap is #2144/#2146).
 
 The worktree sweep (#2077) is the reference janitor: preserve dirty content
-to a graveyard branch, remove clean registered worktrees plainly, relocate
-what git no longer knows, never use force, never delete unpreserved content,
-never abort the roll over a janitor problem. Extend that posture to every
-class of leavings, not only worktrees.
+without parking branches (ADR-0217 Option G' was withdrawn on 2026-11-15),
+remove clean registered worktrees plainly, relocate what git no longer knows,
+never use force, never delete unpreserved content, never abort the roll over a
+janitor problem. Extend that posture to every class of leavings, not only
+worktrees.
 
 ## 3. The bound: cleanliness never destroys evidence
 
@@ -72,7 +74,7 @@ and whose it is. That refusal is the safeguard working.
 |---|---|---|
 | `restore_repo` (#2005), launcher `finally` | checkout branch, this roll's worktrees, tracked modifications | untracked pipeline emissions invisible to its verification — #2145 |
 | Worktree sweep (#2077), launcher start | all pipeline worktrees, both locations | files are not worktrees — #2144 |
-| Graveyard branches / run archiver (#2076) | preservation targets | nothing routes file leavings into them automatically — #2144/#2145 |
+| Run archiver (#2076) / rescue refs | preservation targets | file leavings routed through non-branch archives rather than parked branches — #2144/#2145, #4797 |
 | `speedrun_new_attempt` preconditions | last-line defense of a settled tree | refuse-first posture hands machinery-owned dirt to the operator — #2146 |
 
 ## Origin

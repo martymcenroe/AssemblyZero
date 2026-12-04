@@ -226,36 +226,17 @@ Local branch refs cost essentially nothing. If `-D` is forbidden and `--graft` i
 - `git branch --list` accumulates dead refs over time
 - Tooling that operates on the branch list (e.g., automated cleanup, branch counters) sees noise
 
-### Option G' — Refinement: Namespace segregation for parked orphans
+### Option G' — WITHDRAWN (2026-11-15, operator ruling, #4797)
 
-A refinement of Option G that addresses the noise problem without crossing into bypass territory. When the graft-equivalence check fails AND the rebase-and-retry path produces a non-empty remnant (so the branch genuinely holds content that isn't on main), rename the orphan into a `graveyard/` namespace:
+**Status:** Withdrawn on 2026-11-15 by operator ruling. Do not rename branches into a `graveyard/` namespace and do not push `graveyard/*` refs to any remote.
 
-```bash
-git branch -m <orphan-branch-name> graveyard/<orphan-branch-name>
-```
+**Why withdrawn:** Option G' proposed relocating unmerged or leftover branches into `graveyard/*` so cleanup tooling could hide them instead of resolving them. In practice, parking branches accumulated hundreds of stale refs across repositories with no value. On 2026-11-15 the operator ruled that graveyard branches are to be eliminated and ordered the code and instructions that create them purged (#4797).
 
-Or with a date prefix for easier aging:
+**Replacement design (recorded here for `tools/speedrun_new_attempt.py` and `tools/speedrun_reset.py`):**
 
-```bash
-git branch -m <orphan-branch-name> graveyard/$(date +%Y-%m-%d)/<orphan-branch-name>
-```
-
-The rename is a **non-destructive ref operation** — the tip stays at the same commit, no content is destroyed, no force flag is involved. The branch continues to exist; it is just relocated to a namespace the operator's tooling can filter out by default.
-
-**Pros over plain Option G:**
-- Visually segregates "intentional active work" from "stuck orphans" — `git branch --list` (without `-a` and without the namespace pattern) hides parked orphans
-- Automated cleanup tooling can be taught one line — "skip `graveyard/*`" — and stop re-surfacing the same noise every run
-- Periodic re-check is trivial: `git branch -d graveyard/*` over the whole namespace tries plain delete on every parked orphan; any whose underlying commit has since become reachable from main (e.g., via subsequent merges that pull in equivalent content) will succeed and be cleaned. The namespace is a holding area with a natural-decay sweep, not a permanent grave.
-- Optional `git branch --edit-description graveyard/<name>` records why it's parked, preserving operator intent for future review.
-
-**Cons (acknowledged — same shape as Option F):**
-- The branch ref persists; the underlying commit is held alive until manual cleanup
-- Accumulates over time without the periodic re-check discipline
-- GUI git clients (GitHub Desktop, GitKraken, GitLens) render branches with slashes as collapsible folders, so the namespace surfaces there — usually desirable as visual grouping, but worth flagging
-
-This is **not** the same as Option F (rejected). Option F proposed pushing the orphan to `refs/archive/<branch>` and reconfiguring upstream — that's an actual ref-class change plus an upstream reconfiguration. Option G' is a plain rename within `refs/heads/`, no upstream changes, no new ref class. It works on the safety surface the no-force policy is concerned with.
-
-**Validated:** first applied 2026-06-07 to `1443-revise-with-context`, where the rebase-and-retry produced a 14-line duplicate-code remnant. The `git branch -m` succeeded without any flag; the cleanup skill was updated the same session to skip `graveyard/*` in orphan detection.
+- **Zero commits beyond the base ref:** safe-delete the branch (`git branch -d` locally, `git push origin --delete` on origin). No force flag, no parked ref.
+- **One or more commits beyond the base ref (or count unavailable):** **refuse loudly** with a clear message naming the branch, commit count, and tip SHA, leaving the branch untouched in place. No commits are silently lost, no force-delete (`-D`) is issued, and no parked branch is created. The operator archives the run with `tools/speedrun_archive.py` or inspects and resolves the branch explicitly before retrying.
+- **Squash-merged orphans:** continue to use Option A (`git replace --graft` decomposition) above, or Option G (leave the original branch untouched under its own name without renaming).
 
 ## 4. Rationale
 
