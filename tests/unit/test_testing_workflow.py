@@ -7,6 +7,7 @@ Issue #93: N8 Documentation Node
 
 import json
 import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -37,6 +38,7 @@ from assemblyzero.workflows.testing.nodes.review_test_plan import (
     extract_requirement_ids,
 )
 from assemblyzero.workflows.testing.nodes.scaffold_tests import (
+    MOCK_STUB_MESSAGE,
     _extract_impl_module,
     generate_test_file_content,
 )
@@ -395,8 +397,13 @@ class TestTestScaffolding:
         assert "ImportError" in content or "TDD" in content
         assert "import pytest" in content
 
-    def test_generate_test_file_content_with_mock(self):
-        """generate_test_file_content includes mock fixture."""
+    def test_generate_test_file_content_with_mock(self, tmp_path):
+        """#3290: the scaffolded mock fixture raises until implemented.
+
+        The file the generator writes is run by a real pytest: the test that
+        requests the stub errors at setup with the stub's message, so an
+        unimplemented mock is a red test, never a silent pass-through.
+        """
         scenarios: list[TestScenario] = [
             {
                 "name": "test_with_mock",
@@ -410,8 +417,21 @@ class TestTestScaffolding:
 
         content = generate_test_file_content(scenarios, "example", 42)
 
-        assert "mock_external_service" in content
-        assert "@pytest.fixture" in content
+        assert "def test_with_mock(mock_external_service):" in content
+        assert "yield None" not in content.split("def mock_external_service():")[1].split("def test_")[0]
+
+        test_file = tmp_path / "test_scaffold_3290.py"
+        test_file.write_text(content, encoding="utf-8")
+        run = subprocess.run(
+            [sys.executable, "-m", "pytest", str(test_file), "-q", "-p", "no:cacheprovider",
+             "--rootdir", str(tmp_path)],
+            capture_output=True, text=True, cwd=tmp_path, timeout=120, check=False,
+        )
+        output = run.stdout + run.stderr
+        assert run.returncode == 1, output
+        assert "1 error" in output, output
+        assert "NotImplementedError" in output, output
+        assert MOCK_STUB_MESSAGE in output, output
 
     def test_generate_test_file_content_multiple_types(self):
         """generate_test_file_content groups by type."""

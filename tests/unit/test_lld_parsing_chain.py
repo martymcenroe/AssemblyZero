@@ -149,17 +149,51 @@ class TestParsingChainIntegration:
         assert len(reqs) >= 5, f"Expected >=5 requirements, got {len(reqs)}: {reqs}"
 
 
-class TestRealLLDParsing:
-    """Parse actual LLD files from the repo to catch real-world format issues."""
+ACTIVE_LLD_DIR = Path(__file__).resolve().parents[2] / "docs" / "lld" / "active"
 
-    @pytest.fixture(params=["LLD-641.md", "LLD-642.md"])
+# Active LLDs without the template's Section 3 requirements and Section 10
+# scenario table, found when #3293 widened this class to the whole directory.
+# Each fails all three tests. Strict: a document brought into shape turns this
+# red until its entry is removed. Tracked in #4897.
+NONCONFORMING_LLDS = {
+    "LLD-190.md": "a mock draft ('# Mock Issue Title'), not a drafted LLD",
+    "LLD-825.md": "hand-written; no Section 3 and no Section 10",
+    "LLD-1688.md": "no Section 3; Section 10 holds prose lists, not a scenario table",
+}
+
+
+def _active_llds() -> list[Path]:
+    """Every LLD in docs/lld/active, so the sample keeps pace with drafting (#3293)."""
+    return sorted(ACTIVE_LLD_DIR.glob("LLD-*.md"))
+
+
+def _lld_params() -> list:
+    params = []
+    for path in _active_llds():
+        reason = NONCONFORMING_LLDS.get(path.name)
+        marks = [pytest.mark.xfail(reason=f"#4897: {reason}", strict=True)] if reason else []
+        params.append(pytest.param(path, id=path.name, marks=marks))
+    return params
+
+
+def test_nonconforming_llds_are_all_present():
+    """#3293: a stale entry here would otherwise xfail nothing and go unnoticed."""
+    names = {path.name for path in _active_llds()}
+    assert set(NONCONFORMING_LLDS) <= names, set(NONCONFORMING_LLDS) - names
+
+
+def test_active_lld_directory_is_not_empty():
+    """#3293: an empty directory fails here rather than parametrizing to nothing."""
+    assert _active_llds(), f"no LLD-*.md under {ACTIVE_LLD_DIR}"
+
+
+class TestRealLLDParsing:
+    """Parse every active LLD in the repo to catch real-world format drift."""
+
+    @pytest.fixture(params=_lld_params())
     def lld_content(self, request):
-        """Load a real LLD from the active directory."""
-        repo_root = Path(__file__).resolve().parents[2]
-        lld_path = repo_root / "docs" / "lld" / "active" / request.param
-        if not lld_path.exists():
-            pytest.skip(f"{request.param} not found")
-        return lld_path.read_text(encoding="utf-8")
+        """Load one real LLD from the active directory."""
+        return request.param.read_text(encoding="utf-8")
 
     def test_extract_requirements_nonempty(self, lld_content):
         reqs = extract_requirements(lld_content)

@@ -6,6 +6,21 @@ Issue #352: Multi-Model Adversarial Testing Node (Gemini vs Claude)
 import json
 
 
+# The cap both prompts state on generated test cases (#3315).
+MAX_ADVERSARIAL_TEST_CASES = 15
+
+# The no-mock rule, the premise of the adversarial node: each line is one
+# bullet of the system prompt's CRITICAL CONSTRAINTS, built from here so the
+# tests pin the sentences the prompt sends, not the words in it (#3315).
+NO_MOCK_RULES = (
+    "NEVER generate mocks, stubs, fakes, or monkey-patches in your test code",
+    "NEVER use unittest.mock, MagicMock, Mock, AsyncMock, @patch, or monkeypatch",
+)
+
+# The same rule restated in the analysis prompt's IMPORTANT REMINDERS (#3315).
+NO_MOCK_REMINDER = "NO mocks, stubs, fakes, or monkey-patches"
+
+
 _ADVERSARIAL_ANALYSIS_SCHEMA = {
     "type": "object",
     "required": [
@@ -94,9 +109,9 @@ def build_adversarial_system_prompt() -> str:
         "BREAK the implementation by finding edge cases, false claims, "
         "missing error handling, and implicit assumptions.\n\n"
         "CRITICAL CONSTRAINTS:\n"
-        "- NEVER generate mocks, stubs, fakes, or monkey-patches in your test code\n"
+        f"- {NO_MOCK_RULES[0]}\n"
         "- Every test MUST exercise real code paths with real function calls\n"
-        "- NEVER use unittest.mock, MagicMock, Mock, AsyncMock, @patch, or monkeypatch\n"
+        f"- {NO_MOCK_RULES[1]}\n"
         "- Tests must contain at least one assert statement\n"
         "- Each test function name MUST start with 'test_'\n\n"
         "OUTPUT FORMAT:\n"
@@ -113,7 +128,8 @@ def build_adversarial_system_prompt() -> str:
         "- critical: Would cause data loss or security vulnerability\n"
         "- high: Would cause incorrect behavior or crashes\n"
         "- medium: Could cause issues under specific conditions\n\n"
-        "Generate a maximum of 15 test cases. Focus on quality over quantity."
+        f"Generate a maximum of {MAX_ADVERSARIAL_TEST_CASES} test cases. "
+        "Focus on quality over quantity."
     )
 
 
@@ -169,11 +185,11 @@ def build_adversarial_analysis_prompt(
         "Your response MUST be valid JSON matching this schema:\n\n"
         f"```json\n{schema_json}\n```\n\n"
         "IMPORTANT REMINDERS:\n"
-        "- NO mocks, stubs, fakes, or monkey-patches\n"
+        f"- {NO_MOCK_REMINDER}\n"
         "- Every test must call real functions\n"
         "- Every test must have at least one assert\n"
         "- All four analysis categories must be populated\n"
-        "- Maximum 15 test cases\n"
+        f"- Maximum {MAX_ADVERSARIAL_TEST_CASES} test cases\n"
         "- Respond with ONLY the JSON object, no surrounding text"
     )
 
