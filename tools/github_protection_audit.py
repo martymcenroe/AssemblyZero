@@ -1652,5 +1652,15 @@ def _cli_entry() -> int:
 
 
 if __name__ == "__main__":
+    # #4913: exit after the block closes. A SystemExit raised inside it (an
+    # argument error) is not an Exception, so track_tool would record neither
+    # tool.complete nor the duration. The exit is not swallowed: sys.exit
+    # raises it again with the same code. The repo stays this one (#3232):
+    # the audit takes no --repo, scans every repository of --owner, and
+    # writes its report here.
     with track_tool("github_protection_audit", repo="AssemblyZero"):
-        sys.exit(_cli_entry())
+        try:
+            exit_code = _cli_entry()
+        except SystemExit as exc:
+            exit_code = exc.code
+    sys.exit(exit_code)

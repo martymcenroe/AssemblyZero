@@ -1338,6 +1338,23 @@ def _write_status_file(
         ) from exc
 
 
+def emit_run_cost(
+    repo_root: Path, issue_number: int, total_cost: float, *, status: str | None = None,
+) -> None:
+    """Emit the run's ``workflow.cost`` event (#646), attributed to the
+    target repository: the one ``--repo`` named, never the worktree cut from
+    it and never this tool's own repository (#3232). A failed run passes
+    ``status="failed"``."""
+    metadata = {
+        "workflow_type": "implementation",
+        "issue_number": issue_number,
+        "total_cost_usd": round(total_cost, 6),
+    }
+    if status is not None:
+        metadata["status"] = status
+    emit("workflow.cost", repo=repo_root.name, metadata=metadata)
+
+
 def main():
     """The entry point. #4097 (ADR 0236, ledger 0908, line 1489): one handler
     owns every failure below it that nothing else has reported. It prints
@@ -1891,16 +1908,7 @@ def _main(args: argparse.Namespace):
         total_cost = get_cumulative_cost()
         if total_cost > 0:
             print(f"Cost:   ${total_cost:.4f}")
-            emit(
-                "workflow.cost",
-                repo="AssemblyZero",
-                metadata={
-                    "workflow_type": "implementation",
-                    "issue_number": args.issue,
-                    "total_cost_usd": round(total_cost, 6),
-                    "status": "failed",
-                },
-            )
+            emit_run_cost(original_repo_root, args.issue, total_cost, status="failed")
         _write_status_file(
             repo_root, args.issue, "FAILED", reason, state=values,
             out_dir=runs_dir,
@@ -2053,15 +2061,7 @@ def _main(args: argparse.Namespace):
             total_cost = get_cumulative_cost()
             if total_cost > 0:
                 print(f"Cost:   ${total_cost:.4f}")
-                emit(
-                    "workflow.cost",
-                    repo="AssemblyZero",
-                    metadata={
-                        "workflow_type": "implementation",
-                        "issue_number": args.issue,
-                        "total_cost_usd": round(total_cost, 6),
-                    },
-                )
+                emit_run_cost(original_repo_root, args.issue, total_cost)
             _write_status_file(
                 repo_root, args.issue, "SUCCESS", state=values,
                 out_dir=runs_dir,
@@ -2126,6 +2126,34 @@ def _main(args: argparse.Namespace):
         return 1
 
 
+def _target_repo_name(argv: list[str]) -> str:
+    """The name of the repository the run targets, for its telemetry (#3232).
+
+    Resolved as ``_main`` resolves it: ``--repo``, else the repository that
+    holds the working directory. Empty when git names none; ``_main`` then
+    refuses the run and alerts, as it always has.
+    """
+    args = create_argument_parser().parse_args(argv)
+    if args.repo:
+        return Path(args.repo).resolve().name
+    proc = subprocess.run(
+        ["git", "rev-parse", "--show-toplevel"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    return Path(proc.stdout.strip()).name if proc.returncode == 0 else ""
+
+
 if __name__ == "__main__":
-    with track_tool("run_implement_from_lld", repo="AssemblyZero"):
-        sys.exit(main())
+    # #4913: exit after the block closes. A SystemExit raised inside it (the
+    # alert-channel refusal, a refused resume) is not an Exception, so
+    # track_tool would record neither tool.complete nor the duration. The
+    # exit is not swallowed: sys.exit raises it again with the same code.
+    with track_tool("run_implement_from_lld", repo=_target_repo_name(sys.argv[1:])):
+        try:
+            exit_code = main()
+        except SystemExit as exc:
+            exit_code = exc.code
+    sys.exit(exit_code)

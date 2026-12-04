@@ -986,7 +986,7 @@ def run_single_workflow(
             record.finish("halt", str(e))
         raise
 
-    print_result(final_state)
+    print_result(final_state, target_repo)
 
     failure = _run_failure(final_state)
     if failure is not None:
@@ -1289,7 +1289,7 @@ def run_resume_review(
         record.finish("halt", str(e))
         raise
 
-    print_result(final_state)
+    print_result(final_state, target_repo)
 
     failure = _run_failure(final_state)
     if failure is not None:
@@ -1665,11 +1665,13 @@ def print_header(args: argparse.Namespace) -> None:
     print()
 
 
-def print_result(final_state: dict[str, Any]) -> None:
+def print_result(final_state: dict[str, Any], target_repo: Path) -> None:
     """Print workflow result.
 
     Args:
         final_state: Final workflow state.
+        target_repo: The repository the run targets; its cost event is
+            attributed to it (#3232).
     """
     print()
     print("=" * 60)
@@ -1716,7 +1718,7 @@ def print_result(final_state: dict[str, Any]) -> None:
                 print(f"  {node_name}: ${cost:.4f}")
         emit(
             "workflow.cost",
-            repo="AssemblyZero",
+            repo=target_repo.name,
             metadata={
                 "workflow_type": final_state.get("workflow_type", "unknown"),
                 "issue_number": final_state.get("issue_number", 0),
@@ -1890,6 +1892,32 @@ def _run(args: argparse.Namespace) -> int:
     return run_single_workflow(args, assemblyzero_root, target_repo)
 
 
+def _target_repo_name(argv: list[str]) -> str:
+    """The name of the repository the run targets, for its telemetry (#3232).
+
+    The order is ``resolve_roots``'s: ``--repo``, then the repository that
+    holds ``--brief``, then the working directory's. Empty when git names
+    none; ``_run`` then refuses the run and alerts, as it always has.
+    """
+    args = parse_args(argv)
+    if args.repo:
+        return Path(args.repo).resolve().name
+    starts = [Path(args.brief).resolve()] if args.brief else []
+    for start in [*starts, Path.cwd()]:
+        found = _detect_repo_from_path(start)
+        if found is not None:
+            return found.name
+    return ""
+
+
 if __name__ == "__main__":
-    with track_tool("run_requirements_workflow", repo="AssemblyZero"):
-        sys.exit(main())
+    # #4913: exit after the block closes. A SystemExit raised inside it (the
+    # alert-channel refusal) is not an Exception, so track_tool would record
+    # neither tool.complete nor the duration. The exit is not swallowed:
+    # sys.exit raises it again with the same code.
+    with track_tool("run_requirements_workflow", repo=_target_repo_name(sys.argv[1:])):
+        try:
+            exit_code = main()
+        except SystemExit as exc:
+            exit_code = exc.code
+    sys.exit(exit_code)

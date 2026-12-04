@@ -363,5 +363,15 @@ def _cli_entry(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    # #4913: exit after the block closes. A SystemExit raised inside it (the
+    # alert-channel refusal, an argument error) is not an Exception, so
+    # track_tool would record neither tool.complete nor the duration. The
+    # exit is not swallowed: sys.exit raises it again with the same code. The
+    # repo stays this one (#3232): the scout takes no --repo and targets no
+    # repository; it searches public ones and writes a brief.
     with track_tool("run_scout_workflow", repo="AssemblyZero"):
-        sys.exit(_cli_entry())
+        try:
+            exit_code = _cli_entry()
+        except SystemExit as exc:
+            exit_code = exc.code
+    sys.exit(exit_code)
