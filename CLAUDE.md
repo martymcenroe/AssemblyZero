@@ -53,11 +53,11 @@ Land every PR with the merge driver, as the root CLAUDE.md "Merging PRs (Univers
 **The one override: archive the lineage before the driver runs.** Inside the worktree, after the last test run:
 
 ```bash
-poetry run python tools/archive_worktree_lineage.py --worktree . --issue {ID} --main-repo .
+poetry run python tools/archive_worktree_lineage.py --worktree . --issue {ID} --main-repo . --evict-venv
 git commit -m "chore: archive workflow lineage (Closes #{ID})"
 ```
 
-It copies the lineage and stages it. It leaves the worktree's poetry environment alone unless given `--evict-venv`, which removes the environment and refuses while anything runs from the worktree (#3614, #3626).
+It copies the lineage and stages it. Without `--evict-venv`, it leaves the worktree's poetry environment alone so it can run safely while tests are still running (#3614, #3626). On Ubuntu (`virtualenvs.in-project = false`), Poetry caches each worktree's environment under `~/.cache/pypoetry/virtualenvs`, outside the worktree where `git worktree remove` cannot reach it (#4498); passing `--evict-venv` after the last test run removes it (and the merge driver also evicts Ubuntu worktree environments before removing the worktree). On Windows (`virtualenvs.in-project = true`), `.venv` lives inside the worktree and `git worktree remove` deletes it with the worktree, so `--evict-venv` is unnecessary. Eviction always refuses while any other process runs from the worktree or its cached Poetry environment (#3614, #3626, #4498).
 
 **Never put `[skip ci]` in a commit on a branch the driver lands.** GitHub skips the `test` check when the head commit carries it, and the PR merges anyway: PR #3683 merged with only the two pr-sentinel checks run. The driver pushes a branch once, which is what keeps the Actions bill down.
 
