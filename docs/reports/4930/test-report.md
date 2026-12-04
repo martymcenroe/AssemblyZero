@@ -30,4 +30,4 @@ The new tests were run in the worktree before any code change (log `old-code-new
 
 ## Full unit suite
 
-`PYTHONUNBUFFERED=1 poetry run pytest tests/unit/ -q`, run once after the last code edit: pending.
+`PYTHONUNBUFFERED=1 poetry run pytest tests/unit/ -q`, run once after the last code edit: 17047 passed, 0 failed, 66 skipped, 7 deselected, 6 xfailed, in 632 seconds.
