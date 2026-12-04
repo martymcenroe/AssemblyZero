@@ -23,7 +23,8 @@ class TestParseArgs:
         args = parse_args([])
         assert args.scope == "all"
         assert args.auto_fix is True
-        assert args.dry_run is False
+        assert args.apply is False  # #3235: a dry run unless --apply
+        assert not hasattr(args, "dry_run")
         assert args.silent is False
         assert args.create_pr is False
         assert args.reporter == "github"
@@ -32,13 +33,13 @@ class TestParseArgs:
         """T250/T370: parse_args handles all flag combinations."""
         args = parse_args([
             "--scope", "links",
-            "--dry-run",
+            "--apply",
             "--silent",
             "--create-pr",
             "--reporter", "local",
         ])
         assert args.scope == "links"
-        assert args.dry_run is True
+        assert args.apply is True
         assert args.silent is True
         assert args.create_pr is True
         assert args.reporter == "local"
@@ -94,8 +95,8 @@ class TestBuildInitialState:
         assert state["exit_code"] == 0
 
     def test_build_initial_state_single_scope(self):
-        """build_initial_state converts single scope correctly."""
-        args = parse_args(["--scope", "links", "--dry-run"])
+        """build_initial_state converts single scope; no --apply is a dry run."""
+        args = parse_args(["--scope", "links"])
 
         with patch("subprocess.run") as mock_run:
             mock_run.return_value = MagicMock(
