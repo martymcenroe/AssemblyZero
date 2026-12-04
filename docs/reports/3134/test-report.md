@@ -12,7 +12,7 @@ test reads the real home, a real repository or the network. No batch tool was
 run, not even as a dry run. Logs are in the batch's scratch folder
 (`data/scratch-2026-12-04-d45/` in the primary checkout).
 
-Full unit suite: SUITE_PENDING
+Full unit suite: 17715 passed, 0 failed, 66 skipped, 7 deselected, 6 xfailed (994.08s), on the branch rebased onto origin/main 199d6f34, rootdir the worktree (`full-suite.txt`)
 
 ## New test files
 

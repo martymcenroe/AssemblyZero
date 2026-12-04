@@ -5,7 +5,7 @@ Base: origin/main 2ac0e9d5. Worktree `../AssemblyZero-3134`, branch
 The three tools' files were unchanged between the order's base (a56a961c)
 and 2ac0e9d5, so every line number in the order held.
 
-Full unit suite: SUITE_PENDING
+Full unit suite: 17715 passed, 0 failed, 66 skipped, 7 deselected, 6 xfailed (994.08s), on the branch rebased onto origin/main 199d6f34, rootdir the worktree (`full-suite.txt`)
 
 ## Commits (one per step, in the order's sequence)
 
