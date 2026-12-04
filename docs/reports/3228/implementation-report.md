@@ -27,7 +27,7 @@ Not changed: `tools/new_repo.py` still spells its file name literally. The issue
 
 Callers and docs of the retired flag: none outside the tool and `tests/unit/test_janitor/test_cli.py`. Nothing under `.github/workflows/` runs the janitor. The only other mentions are under `ideas/done/` and `docs/audit/done/`, which are not edited.
 
-Found and filed, not fixed here: the dry run still files or updates the GitHub report of unfixable findings, because `n2_reporter` in `assemblyzero/workflows/janitor/graph.py` never reads `dry_run` (#4930). The help text says so.
+Found and filed, not fixed here: the dry run still files or updates the GitHub report of unfixable findings, because `n2_reporter` in `assemblyzero/workflows/janitor/graph.py` never reads `dry_run` (#4930). The help text says so. Also filed: `--apply` still commits on whatever branch is checked out, with no branch guard (#4932).
 
 ## #4927: the drift check's docstring gives all four exit codes
 

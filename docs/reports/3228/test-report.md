@@ -14,7 +14,11 @@ Changed: three tests in `tests/unit/test_janitor/test_cli.py` that passed `--dry
 
 ## Against the code on origin/main
 
-Run with the three tool files restored from origin/main and the new tests kept: OLD_CODE_FIGURES.
+origin/main's `tools/`, `tests/` and `pyproject.toml` were extracted with `git archive` into the session scratchpad, the three new test files copied in, and pytest run there with this branch's environment (`assemblyzero/` is unchanged by this batch). 22 of the 30 new tests failed and 8 passed:
+
+- #3228: all 8 failed (0844 SKIPs a 5-digit inventory, names no file, and words the skip as a missing 4-digit file).
+- #4927: all 4 failed (the docstring lists 0 to 2 and says 2 covers every check error).
+- #3235: 10 of 18 failed (a bare run fixes and commits, `--apply` is unknown, `--dry-run` is accepted, `--auto-fix ture` reads as false). The 8 that passed are the `--auto-fix` known-value cases, which the old parser also read correctly; they guard the new parser against refusing a value the old one took.
 
 ## Targeted runs on the new code
 
@@ -24,4 +28,4 @@ The new tests, the janitor, run_audit and drift-check suites, `test_utility_tool
 
 ## Full unit suite
 
-`PYTHONUNBUFFERED=1 poetry run pytest tests/unit/ -q`: FULL_SUITE_FIGURES.
+`PYTHONUNBUFFERED=1 poetry run pytest tests/unit/ -q`, run once after the last code edit: 17010 passed, 0 failed, 66 skipped, 7 deselected, 6 xfailed, in 552 seconds.
