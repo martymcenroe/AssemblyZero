@@ -71,3 +71,7 @@ The three audit tests (`test_fail_open_audit.py`, `test_gate_registry.py`, `test
 | `requirements/nodes/ponder.py` | 0 | 0 |
 
 The two new test files: 0 findings. The change adds no finding.
+
+## Full unit suite
+
+`PYTHONUNBUFFERED=1 poetry run pytest tests/unit/ -q` in the worktree, run after the last code edit (`full-suite.txt`): exit 0; 17287 passed, 0 failed, 66 skipped, 7 deselected, 6 xfailed, in 632.45 s.
