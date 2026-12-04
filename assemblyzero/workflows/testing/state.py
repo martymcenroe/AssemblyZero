@@ -58,7 +58,6 @@ class TestScenario(TypedDict):
 
 
 class TestingWorkflowState(TypedDict, total=False):
-    __test__ = False
     """State for the TDD testing workflow.
 
     Attributes:
@@ -82,7 +81,8 @@ class TestingWorkflowState(TypedDict, total=False):
         audit_dir: Path to docs/lineage/active/{issue}-testing/.
         file_counter: Sequential number for audit files (001, 002, ...).
         iteration_count: Total loop iterations.
-        max_iterations: Maximum allowed iterations (default 10).
+        max_iterations: Maximum N5 measurement rounds (DEFAULT_MAX_ITERATIONS;
+            a converging loop may be carried to GREEN_ITERATION_CEILING, #2841).
 
         # Test artifacts
         test_files: List of generated test file paths.
@@ -149,6 +149,10 @@ class TestingWorkflowState(TypedDict, total=False):
         cleanup_skipped_reason: Reason cleanup was skipped.
     """
 
+    #: Not a test class, whatever its name says. #3010: it stands below the
+    #: docstring, so the docstring above is the class's `__doc__`.
+    __test__ = False
+
     # Input
     issue_number: int
     lld_path: str  # legacy name: in this workflow it holds the SPEC (#2024)
@@ -197,7 +201,6 @@ class TestingWorkflowState(TypedDict, total=False):
     audit_dir: str
     file_counter: int
     iteration_count: int
-    max_iterations: int
 
     # Test artifacts
     test_files: list[str]
@@ -313,7 +316,7 @@ class TestingWorkflowState(TypedDict, total=False):
     context_content: str
 
     # Mode flags
-    config_reviewer: str  # Issue #773: Reviewer LLM spec (e.g., "claude:opus")
+    config_reviewer: str  # Issue #773: Reviewer LLM spec (e.g., "gemini:3.1-pro"); the seat table (core/seats.py) chooses it
     config_effort: str  # Issue #779: Effort level for Claude reviewer
     config_retry_policy: str  # Issue #1071: "default" | "aggressive" | "none"
     config_drafter: str  # Issue #1072: drafter spec for test-plan revision

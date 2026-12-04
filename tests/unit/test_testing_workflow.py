@@ -142,6 +142,55 @@ class TestTestTypeDetection:
 
         assert "unit" in result
 
+    def test_3005_r1_a_pure_python_plan_detects_unit_only(self):
+        """#3005 R1: "suite" holds `ui`, "format" holds `form`, "client" holds
+        `cli`; none is a mention, so a plan that names only pytest work is unit."""
+        content = "## Test Suite\nThe format of the report is checked. The client is a helper."
+
+        assert detect_test_types(content) == ["unit"]
+
+    @pytest.mark.parametrize(
+        "content, wrong_type",
+        [
+            ("## Test Suite", "browser"),
+            ("The format is fixed.", "browser"),
+            ("The client is fixed.", "terminal"),
+            ("The note was authored.", "security"),
+            ("The change was rapid.", "integration"),
+        ],
+    )
+    def test_3005_r1_a_pattern_inside_a_word_is_not_a_mention(self, content, wrong_type):
+        """#3005 R1: a pattern found inside a longer word detects nothing."""
+        result = detect_test_types(content)
+
+        assert wrong_type not in result
+        assert result == ["unit"]
+
+    @pytest.mark.parametrize(
+        "content, expected_type",
+        [
+            ("Render the web ui.", "browser"),
+            ("Press a button.", "browser"),
+            ("Two forms are shown.", "browser"),
+            ("Run the cli.", "terminal"),
+            ("Call the apis.", "integration"),
+            ("Rotate the tokens.", "security"),
+            ("Log the accesses.", "security"),
+            ("Check the user flow.", "e2e"),
+            ("Read the command line.", "terminal"),
+            ("Run it end-to-end.", "e2e"),
+            ("Ship the react-native build.", "mobile"),
+            ("The tool calls input(), then exits.", "terminal"),
+            ("The tool calls input()", "terminal"),
+        ],
+    )
+    def test_3005_r2_whole_words_plurals_and_punctuated_patterns_still_detect(
+        self, content, expected_type
+    ):
+        """#3005 R2: a whole word, its plural (`s` or `es`), a multi-word
+        pattern and one ending in `)` still detect their type."""
+        assert expected_type in detect_test_types(content)
+
     def test_get_required_tools(self):
         """get_required_tools returns tools for types."""
         result = get_required_tools(["unit", "browser"])
