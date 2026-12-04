@@ -3,6 +3,10 @@
 Uses XML fencing to protect against prompt injection from external content.
 """
 
+from html import escape
+
+from assemblyzero.workflows.scout.security import sanitize_external_content
+
 
 def build_gap_analysis_prompt(
     internal_code: str,
@@ -10,6 +14,14 @@ def build_gap_analysis_prompt(
     topic: str,
 ) -> str:
     """Build prompt for gap analysis.
+
+    #2997: this is the live prompt (``gap_analyst_node`` calls it), so the
+    sanitizing sits here, where every caller passes. Each externally sourced
+    field (``name``, ``description``, ``license_type``, ``readme_summary``)
+    goes through ``sanitize_external_content``; ``name`` is then escaped with
+    ``html.escape(..., quote=True)`` so a double quote cannot end the
+    ``name="..."`` attribute; ``stars`` is rendered through ``int()``.
+    ``internal_code`` is the operator's own file and is not sanitized.
 
     Args:
         internal_code: Internal code to compare (optional).
@@ -28,12 +40,20 @@ Topic: {topic}
 <external_repositories>
 """
     for repo in external_repos:
+        name = escape(sanitize_external_content(repo.get("name", "unknown")), quote=True)
+        stars = int(repo.get("stars", 0))
+        license_type = sanitize_external_content(repo.get("license_type", "Unknown"))
+        description = sanitize_external_content(repo.get("description", ""))
+        readme = sanitize_external_content(
+            repo.get("readme_summary", "No README available")
+        )[:2000]
         prompt += f"""
-<repository name="{repo.get('name', 'unknown')}">
-<stars>{repo.get('stars', 0)}</stars>
-<license>{repo.get('license_type', 'Unknown')}</license>
+<repository name="{name}">
+<stars>{stars}</stars>
+<license>{license_type}</license>
+<description>{description}</description>
 <readme>
-{repo.get('readme_summary', 'No README available')[:2000]}
+{readme}
 </readme>
 </repository>
 """

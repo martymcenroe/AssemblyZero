@@ -768,7 +768,14 @@ class TestScribeNode:
 
         assert "final_brief" in result
         assert "Empty Topic" in result["final_brief"]
-        assert "Analyzed 0" in result["final_brief"]
+        # #2997: the brief is generate_innovation_brief's; its empty-repos text.
+        assert "**Repositories Analyzed:** 0" in result["final_brief"]
+        assert (
+            "No external repositories were analyzed. Consider adjusting search parameters."
+            in result["final_brief"]
+        )
+        assert "*No repositories analyzed.*" in result["final_brief"]
+        assert "No external matches found for this query." in result["final_brief"]
 
     def test_handles_missing_gap_analysis(self):
         """Missing gap analysis returns error_message routed to HALT (#4608)."""
