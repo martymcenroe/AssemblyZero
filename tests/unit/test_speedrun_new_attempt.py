@@ -96,6 +96,18 @@ class TestOutcome:
 
         assert sna.current_branch(repo) == "main"
 
+    def test_the_verified_headline_does_not_claim_the_checkout_moved(self, repo, capsys):
+        """#3245: the checkout ends on the default branch, so the headline says
+        the attempt was established, never that the repo is on it."""
+        assert _apply(repo) == 0
+        assert sna.current_branch(repo) == "main"
+
+        out = capsys.readouterr().out
+        verified = [line for line in out.splitlines() if line.startswith("VERIFIED:")]
+        assert verified == ["VERIFIED: 'hardening-run-12' is established for boostgauge."]
+        assert "is on 'hardening-run-12'" not in out
+        assert "checkout on 'main'" in out
+
     def test_no_graveyard_branch_is_created(self, repo):
         assert _apply(repo) == 0
         assert not sna.current_branch(repo).startswith("graveyard/")
