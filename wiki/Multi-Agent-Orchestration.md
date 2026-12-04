@@ -55,7 +55,7 @@ All agents operate under one user's identity and context:
 
 | Aspect | How It Works |
 |--------|--------------|
-| **API Credentials** | Shared across agents with rotation |
+| **Gemini Access** | Shared across agents through `agy` on the subscription |
 | **Git Identity** | Same committer, different branches |
 | **Permission Patterns** | Learned once, applied everywhere |
 | **Context Files** | `CLAUDE.md` rules apply to all agents |
@@ -92,8 +92,8 @@ Claude agents build. Gemini reviews. This separation provides:
 
 - **Adversarial verification** - Different model catches different mistakes
 - **Enforced gates** - Can't skip to PR without review
-- **Model verification** - Detects silent downgrades to lesser models
-- **Credential rotation** - Auto-rotates when quota exhausted
+- **Forbidden models** - Refused before the call; nothing falls back to a lesser model
+- **Quota exhaustion** - The call fails and the workflow halts; review is never skipped
 
 See: [Gemini Verification](Gemini-Verification) for details.
 

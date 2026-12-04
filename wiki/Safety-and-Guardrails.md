@@ -18,7 +18,7 @@ graph TD
     end
 
     subgraph L2["Level 2: Budget"]
-        K2["--budget 0<br/>Unlimited budget (opt-in only)<br/>Default: $5.00 hard limit"]
+        K2["--budget 0<br/>Unlimited budget (opt-in only)<br/>Default: $3.00 hard limit"]
     end
 
     subgraph L3["Level 3: Circuit Breaker"]
@@ -42,7 +42,7 @@ graph TD
 | Level | Mechanism | Default State | Override |
 |-------|-----------|---------------|---------|
 | 1. Telemetry kill | `ASSEMBLYZERO_TELEMETRY=0` | Enabled (1) | Env var |
-| 2. Budget limit | `--budget` CLI flag | $5.00 USD | `--budget 0` for unlimited |
+| 2. Budget limit | `--budget` CLI flag | $3.00 USD | `--budget 0` for unlimited |
 | 3. Circuit breaker | Token cost estimation | Active when budget > 0 | Cannot be disabled |
 | 4. Max iterations | Hard iteration cap | 10 (testing), 20 (requirements) | CLI flag |
 | 5. Cascade prevention | Pattern-based detection | Active in auto-approve mode | Config override |
@@ -60,11 +60,13 @@ graph LR
     O["Claude Output"] --> D["Cascade Detector<br/>15+ patterns<br/>4 categories"]
     D --> S{"Risk Score"}
     S -->|"< 0.3"| A["NONE<br/>→ Allow"]
-    S -->|"0.3-0.7"| M["LOW/MEDIUM<br/>→ Allow + Log"]
+    S -->|"0.3-0.6"| M["LOW<br/>→ Allow + Log"]
+    S -->|"0.6-0.7"| MB["MEDIUM<br/>→ Block + Prompt"]
     S -->|"0.7-0.9"| H["HIGH<br/>→ Block + Prompt"]
     S -->|"≥ 0.9"| C["CRITICAL<br/>→ Block + Alert"]
 
-    H --> L["JSONL Event Log<br/>tmp/cascade-events.jsonl"]
+    MB --> L["JSONL Event Log<br/>~/.claude/assemblyzero/cascade-events.jsonl"]
+    H --> L
     C --> L
     M --> L
 ```
@@ -84,7 +86,7 @@ graph LR
 |-------|------------|--------|
 | **NONE** | < 0.3 | Allow — no risk detected |
 | **LOW** | 0.3 - 0.5 | Allow + log to JSONL |
-| **MEDIUM** | 0.5 - 0.7 | Allow + log to JSONL |
+| **MEDIUM** | 0.5 - 0.7 | **Block** auto-approve + prompt human (a score below the default threshold of 0.6 is allowed and logged as LOW) |
 | **HIGH** | 0.7 - 0.9 | **Block** auto-approve + prompt human |
 | **CRITICAL** | ≥ 0.9 | **Block** auto-approve + alert |
 
@@ -94,7 +96,7 @@ The cascade detector runs as a Claude Code `PostToolUse` hook:
 - Reads model output from stdin (JSON format)
 - Returns exit code 0 (allow) or 2 (block)
 - **Fail-open**: if the hook itself crashes, Claude Code continues normally
-- All events logged to `tmp/cascade-events.jsonl` with timestamp, risk level, matched patterns, and action taken
+- All events logged to `~/.claude/assemblyzero/cascade-events.jsonl` with timestamp, risk level, matched patterns, and action taken
 
 ---
 
@@ -224,11 +226,11 @@ Claude builds. Gemini reviews. Different model families catch different mistakes
 
 ### Model Verification
 
-The system confirms the actual model matches the requested model:
+The system refuses a forbidden model before it makes the call:
 
-- **Gemini**: `model_verified` field in `GeminiCallResult` confirms the response came from the requested model
-- **Forbidden models**: Flash and Lite models are rejected for reviews (fail-closed). Only Pro-tier models are permitted
-- **Fallback chain**: `gemini-3-pro-preview` only (never downgrades to Flash)
+- **Gemini**: the `model_verified` field in `GeminiCallResult` records the model that was requested; the reply from `agy` is not checked for the model that answered
+- **Forbidden models**: `GeminiClient` refuses every id the `[policy]` table in `config/fleet-models.toml` lists (fail-closed), including the Flash, Lite and `gemini-3-pro` ids
+- **No fallback**: a role on a model that is not live stops its tool; nothing falls back to another model
 
 ---
 
@@ -246,9 +248,9 @@ Iteration 2: 3/25 tests passing  ← Strike 2: same result
 
 This applies to everything: workflow runs, API calls, test executions. Zero progress across 2 iterations = broken, not flaky.
 
-### Credential Rotation Without Shortcuts
+### Quota Exhaustion Without Shortcuts
 
-When Gemini quota is exhausted on one credential, the system rotates to the next (max 3 retries per credential). But it **never skips review** — if all credentials are exhausted, the workflow halts rather than proceeding without governance.
+Gemini is reached through `agy` on the subscription, so there are no credentials to rotate. When the quota is exhausted the call fails. It **never skips review** — the workflow halts rather than proceeding without governance.
 
 ### Production Safety Protocol
 

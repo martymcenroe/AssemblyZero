@@ -156,9 +156,9 @@ Agents must use approved models:
 |-------|--------------|
 | claude-opus-4 | Complex reasoning, architecture |
 | claude-sonnet-4 | General development tasks |
-| gemini-3-pro-preview | Review and verification |
+| gemini-4-neon-high | Review and verification |
 
-**Silent downgrades are detected and rejected.**
+**Forbidden models are refused before the call.** `GeminiClient` records the model it requested; the reply from `agy` is not checked for the model that answered.
 
 ---
 
@@ -283,7 +283,7 @@ Before approving AI coding assistant adoption:
 - [ ] Destructive commands blocked outside Projects
 - [ ] Session logging enabled
 - [ ] Retention policy defined
-- [ ] Model verification active (no silent downgrades)
+- [ ] Forbidden models refused before the call
 
 ### Risk Assessment
 
@@ -292,7 +292,7 @@ Before approving AI coding assistant adoption:
 | AI introduces vulnerability | Medium | High | Gemini security review |
 | Unauthorized code changes | Low | High | PR workflow required |
 | Sensitive data exposure | Medium | High | PII detection audit |
-| Silent model degradation | Low | Medium | Model verification |
+| Silent model degradation | Low | Medium | Forbidden models refused before the call |
 | Audit trail gaps | Low | High | Session logging |
 
 ### Residual Risk
