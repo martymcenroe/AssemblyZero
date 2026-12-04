@@ -68,8 +68,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from new_repo import GITIGNORE_TEMPLATE
 
 from assemblyzero.core import alert
-
-PROJECTS_ROOT = Path(__file__).resolve().parents[2]  # #3536: derived from the checkout, never spelled
+from assemblyzero.core.projects_root import missing_roots, projects_roots, repositories
 
 # Repos whose .gitignore is deliberately its own thing.
 SKIP_REPOS = {"AssemblyZero"}
@@ -150,6 +149,7 @@ def audit_repo(path: Path, wanted: list[str]) -> dict:
     gitignore = path / ".gitignore"
     row = {
         "repo": path.name,
+        "path": path,
         "has_gitignore": gitignore.exists(),
         "missing": [],
         "ignores_data_g": ignores_data_g(path),
@@ -178,7 +178,13 @@ def backfill(path: Path, missing: list[str], today: str) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--root", type=Path, default=PROJECTS_ROOT)
+    ap.add_argument(
+        "--root",
+        type=Path,
+        action="append",
+        default=None,
+        help="Projects root to scan (repeatable; default from projects_roots())",
+    )
     ap.add_argument("--apply", action="store_true", help="append missing patterns (default: report only)")
     ap.add_argument("--include-dirty", action="store_true", help="do not skip repos with a dirty working tree")
     args = ap.parse_args(argv)
@@ -186,8 +192,23 @@ def main(argv: list[str] | None = None) -> int:
     wanted = patterns(GITIGNORE_TEMPLATE)
     today = dt.date.today().isoformat()
 
-    if not args.root.is_dir():
-        cause = f"{args.root} is not a directory"
+    try:
+        roots = args.root if args.root else projects_roots()
+    except RuntimeError as exc:
+        cause = str(exc)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="gitignore drift audit failed: broken roots configuration",
+            where="tools/audit_gitignore_drift.py:main",
+            cause=cause,
+            consequence="audit aborted with exit 2",
+        )
+        return 2
+
+    missing = missing_roots(roots)
+    if missing:
+        joined = ", ".join(str(r) for r in missing)
+        cause = f"{joined} is not a directory"
         print(f"ERROR: {cause}", file=sys.stderr)
         alert.alert_operator(
             what="gitignore drift audit failed: root missing",
@@ -198,11 +219,21 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     try:
+        found, twice = repositories(roots)
         rows = []
-        for child in sorted(args.root.iterdir()):
-            if not child.is_dir() or child.name in SKIP_REPOS or not is_repo(child):
+        for child in found:
+            if child.name in SKIP_REPOS or not is_repo(child):
                 continue
             rows.append(audit_repo(child, wanted))
+
+        if twice:
+            print(
+                "ERROR: duplicate repository name(s) under multiple Projects roots (not judged or modified):",
+                file=sys.stderr,
+            )
+            for name, dup_roots in sorted(twice.items()):
+                copies = ", ".join(str(r / name) for r in dup_roots)
+                print(f"  {name}: {copies}", file=sys.stderr)
 
         drifted = [r for r in rows if r["missing"] or not r["has_gitignore"]]
         data_g_broken = [r for r in rows if r["ignores_data_g"]]
@@ -234,7 +265,7 @@ def main(argv: list[str] | None = None) -> int:
             print()
             applied = skipped = 0
             for r in drifted:
-                path = args.root / r["repo"]
+                path = r["path"]
                 if r["dirty"] and not args.include_dirty:
                     print(f"  SKIP {r['repo']}: working tree dirty")
                     skipped += 1
@@ -249,7 +280,7 @@ def main(argv: list[str] | None = None) -> int:
         elif drifted:
             print("\nRead-only. Re-run with --apply to append. Nothing was changed.")
 
-        return 0
+        return 2 if twice else 0
     except Exception as exc:  # noqa: BLE001
         cause = f"{type(exc).__name__}: {exc}"
         print(f"ERROR: gitignore drift audit failed: {cause}", file=sys.stderr)

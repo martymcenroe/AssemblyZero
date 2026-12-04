@@ -14,10 +14,43 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from assemblyzero.core.projects_root import spellings
+from assemblyzero.core.projects_root import projects_roots, spellings
 
-# #3609: the Projects root as a transcript spells it, derived, never written out.
+# #3609, #4774: import-time safe default spellings (checkout parent, reads no config).
 _ROOT = spellings()
+
+
+def build_path_patterns(roots: list[Path] | None = None) -> list[re.Pattern]:
+    """Build path-only status-line patterns across every configured Projects root (#4774)."""
+    unix_prefixes: list[str] = []
+    win_prefixes: list[str] = []
+    seen_unix: set[str] = set()
+    seen_win: set[str] = set()
+
+    effective = projects_roots() if roots is None else list(roots)
+    spelling_sets = [spellings(r) for r in effective]
+    spelling_sets.append(_ROOT)
+
+    for sp in spelling_sets:
+        for key in ("git_bash", "wsl"):
+            prefix = sp[key]
+            if prefix not in seen_unix:
+                seen_unix.add(prefix)
+                unix_prefixes.append(prefix)
+        win = sp["windows"]
+        if win not in seen_win:
+            seen_win.add(win)
+            win_prefixes.append(win)
+
+    unix_alts = "|".join([r"s/", *(re.escape(p) + "/" for p in unix_prefixes)])
+    patterns = [
+        re.compile(r"^(?:" + unix_alts + r")\S+\s*(?:\(main\)\s*)?.{0,5}$"),
+        re.compile(r"^\s*~\\Projects\\\S+\s*.{0,5}$"),
+    ]
+    patterns.extend(
+        re.compile("^" + re.escape(w) + r"\\\S+\s*.{0,5}$") for w in win_prefixes
+    )
+    return patterns
 
 
 # --- Compiled patterns (order matters — most frequent first) ---
@@ -83,13 +116,8 @@ GARBAGE_PATTERNS = [
     re.compile(r'^\s*⎿\s*\[Image #\d+\]'),
     re.compile(r'^Wait$'),
 
-    # 12. Path-only status lines
-    re.compile(
-        r'^(?:s/|' + re.escape(_ROOT["git_bash"]) + '/|' + re.escape(_ROOT["wsl"]) + r'/)'
-        r'\S+\s*(?:\(main\)\s*)?.{0,5}$'
-    ),
+    # 12. Path-only status lines (multi-root patterns checked dynamically in is_garbage, #4774)
     re.compile(r'^\s*~\\Projects\\\S+\s*.{0,5}$'),
-    re.compile('^' + re.escape(_ROOT["windows"]) + r'\\\S+\s*.{0,5}$'),
 
     # 13. Running N agents lines
     re.compile(r'^Running\s+\d+\s+Bash\s+ag[ne]+ts'),
@@ -350,7 +378,7 @@ COMPACTION_KEEP = [
 ]
 
 
-def is_garbage(line: str) -> bool:
+def is_garbage(line: str, *, roots: list[Path] | None = None) -> bool:
     """Return True if line is TUI garbage that should be removed."""
     stripped = line.strip()
     if not stripped:
@@ -361,6 +389,10 @@ def is_garbage(line: str) -> bool:
     for marker in COMPACTION_KEEP:
         if marker in lower:
             return False
+
+    for pattern in build_path_patterns(roots):
+        if pattern.search(stripped):
+            return True
 
     for pattern in GARBAGE_PATTERNS:
         if pattern.search(stripped):

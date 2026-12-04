@@ -496,7 +496,7 @@ class TestBackfillTelemetryLoudFailure:
             telem_mod.parse_workflow_logs(wdir)
 
     def test_210_dynamo_client_unavailable_stderr_alerts_and_exits_1(
-        self, monkeypatch, capsys, operator_alerts
+        self, monkeypatch, capsys, operator_alerts, temporary_projects_roots
     ):
         monkeypatch.setattr(telem_mod, "parse_usage_log", lambda _p: [])
         monkeypatch.setattr(telem_mod, "parse_friction_logs", lambda _p: [])
@@ -508,7 +508,7 @@ class TestBackfillTelemetryLoudFailure:
         assert len(operator_alerts) == 1
 
     def test_219_put_item_failure_stderr_alerts_and_exits_1(
-        self, monkeypatch, capsys, operator_alerts
+        self, monkeypatch, capsys, operator_alerts, temporary_projects_roots
     ):
         class _BadClient:
             def put_item(self, **_kw):

@@ -309,3 +309,31 @@ def spellings(path: Path | str = REPO_ROOT.parent) -> dict[str, str]:
         "git_bash": f"/{letter}{rest}",
         "wsl": f"/mnt/{letter}{rest}",
     }
+
+
+def _cli(argv: list[str] | None = None) -> int:
+    """Print configured Projects roots, one per line, for shell tools (#4774)."""
+    import argparse
+
+    parser = argparse.ArgumentParser(
+        description="Print configured Projects roots, one per line.",
+    )
+    parser.add_argument(
+        "--require-all",
+        action="store_true",
+        help="Fail with exit 1 if any configured Projects root does not exist.",
+    )
+    args = parser.parse_args(argv)
+    try:
+        roots = projects_roots()
+        if args.require_all:
+            _require_all(roots)
+    except RuntimeError as exc:
+        raise SystemExit(f"ERROR: {exc}") from exc
+    for root in roots:
+        print(root)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(_cli())

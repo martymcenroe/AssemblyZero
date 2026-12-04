@@ -41,8 +41,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from assemblyzero.core import alert
-
-PROJECTS_ROOT = Path(__file__).resolve().parents[2]  # #3536: derived from the checkout, never spelled
+from assemblyzero.core.projects_root import missing_roots, projects_roots
 
 # Fixed relative globs per repo. Deliberately NOT a recursive walk: the
 # hazard class lives in rendered agent-facing command/skill files, and a
@@ -113,12 +112,42 @@ def scan_file(path: Path, repo_name: str) -> list[dict]:
     return hits
 
 
-def sweep(root: Path) -> list[dict]:
-    """Scan every repo under root. Returns all hits, both classes."""
+def _collect_repo_dirs(roots: list[Path]) -> tuple[list[Path], dict[str, list[Path]]]:
+    """Discover non-hidden project directories across all roots, isolating duplicates (#4774)."""
+    missing = missing_roots(roots)
+    if missing:
+        joined = ", ".join(str(r) for r in missing)
+        raise RuntimeError(f"root is not a directory: {joined}")
+    per_root: list[list[Path]] = []
+    held: dict[str, list[Path]] = {}
+    for root in roots:
+        here: list[Path] = []
+        for repo_dir in sorted(root.iterdir()):
+            if not repo_dir.is_dir() or repo_dir.name.startswith("."):
+                continue
+            # Skip linked worktrees (.git is a file) so worktrees don't trigger false duplicates
+            if (repo_dir / ".git").is_file():
+                continue
+            here.append(repo_dir)
+            held.setdefault(repo_dir.name, []).append(root)
+        per_root.append(here)
+    twice = {name: where for name, where in held.items() if len(where) > 1}
+    found = [d for here in per_root for d in here if d.name not in twice]
+    return found, twice
+
+
+def sweep(
+    root: Path | list[Path] | None = None,
+    *,
+    duplicates_out: dict[str, list[Path]] | None = None,
+) -> list[dict]:
+    """Scan every repo under one or more Projects roots. Returns all hits, both classes."""
+    roots = projects_roots() if root is None else ([root] if isinstance(root, Path) else list(root))
+    found, twice = _collect_repo_dirs(roots)
+    if duplicates_out is not None:
+        duplicates_out.update(twice)
     hits: list[dict] = []
-    for repo_dir in sorted(root.iterdir()):
-        if not repo_dir.is_dir() or repo_dir.name.startswith("."):
-            continue
+    for repo_dir in found:
         for rel_glob in SCAN_GLOBS:
             base, _, pattern = rel_glob.rpartition("/")
             target_dir = repo_dir / base
@@ -158,14 +187,31 @@ def main(argv: list[str] | None = None) -> int:
         description="Sweep rendered per-repo command/skill files for banned-command instructions",
     )
     parser.add_argument(
-        "--root", type=Path, default=PROJECTS_ROOT,
-        help="Projects root to scan (default: the fleet root)",
+        "--root",
+        type=Path,
+        action="append",
+        default=None,
+        help="Projects root to scan (repeatable; default: configured Projects roots)",
     )
     parser.add_argument("--json", action="store_true", help="Emit all hits as JSON")
     args = parser.parse_args(argv)
 
-    if not args.root.is_dir():
-        cause = f"root is not a directory: {args.root}"
+    try:
+        roots = args.root if args.root else projects_roots()
+    except RuntimeError as exc:
+        cause = str(exc)
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="banned-command sweep failed: broken roots configuration",
+            where="tools/banned_command_sweep.py:main",
+            cause=cause,
+            consequence="sweep aborted with exit 2",
+        )
+        return 2
+
+    missing = missing_roots(roots)
+    if missing:
+        cause = f"root is not a directory: {', '.join(str(r) for r in missing)}"
         print(f"ERROR: {cause}", file=sys.stderr)
         alert.alert_operator(
             what="banned-command sweep failed: root missing",
@@ -176,11 +222,27 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     try:
-        hits = sweep(args.root)
+        twice: dict[str, list[Path]] = {}
+        hits = sweep(roots, duplicates_out=twice)
         findings = [h for h in hits if h["class"] == "instructor"]
 
+        if twice:
+            print(
+                "ERROR: duplicate repository name(s) under multiple Projects roots (not judged):",
+                file=sys.stderr,
+            )
+            for name, dup_roots in sorted(twice.items()):
+                copies = ", ".join(str(r / name) for r in dup_roots)
+                print(f"  {name}: {copies}", file=sys.stderr)
+
         if args.json:
-            print(json.dumps({"hits": hits, "finding_count": len(findings)}, indent=2))
+            payload: dict = {"hits": hits, "finding_count": len(findings)}
+            if twice:
+                payload["duplicates"] = {
+                    name: [str(r / name) for r in dup_roots]
+                    for name, dup_roots in sorted(twice.items())
+                }
+            print(json.dumps(payload, indent=2))
         else:
             print(format_report(hits))
     except Exception as exc:  # noqa: BLE001
@@ -194,7 +256,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
 
-    return 1 if findings else 0
+    return 1 if (findings or twice) else 0
 
 
 if __name__ == "__main__":

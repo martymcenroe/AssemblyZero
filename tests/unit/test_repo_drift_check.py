@@ -131,11 +131,14 @@ def test_the_root_is_derived_not_spelled(tmp_path, monkeypatch):
 
     source = Path(repo_drift_check.__file__).read_text(encoding="utf-8")
     assert not re.search(r"""Path\(\s*["'][A-Za-z]:""", source)
-    assert repo_drift_check.PROJECTS_ROOT == pr.PROJECTS
+    assert repo_drift_check._effective_roots() == pr.projects_roots()
 
     # Without a host config pointer, the fallback derives the checkout's parent (#4826).
     monkeypatch.setattr(pr, "CONFIG_PATH", tmp_path / "no-config.json")
     assert pr.PROJECTS == Path(repo_drift_check.__file__).resolve().parents[2]
+    assert repo_drift_check._effective_roots() == [
+        Path(repo_drift_check.__file__).resolve().parents[2]
+    ]
 
 
 def test_extract_repo_names_keeps_suffix_name_when_full_path_exists(tmp_path, monkeypatch):

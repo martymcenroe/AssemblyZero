@@ -77,13 +77,7 @@ if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
 from assemblyzero.core import alert
-
-# Import AssemblyZero config for projects-root resolution.
-try:
-    from assemblyzero_config import config
-except ImportError:
-    sys.path.insert(0, str(Path(__file__).parent))
-    from assemblyzero_config import config
+from assemblyzero.core.projects_root import projects_roots, repositories
 
 # ────────────────────────────────────────────────────────────────────
 # Detector regexes
@@ -495,51 +489,64 @@ def load_allowlist(allowlist_path: Path | None) -> set[str]:
 
 
 def scan_fleet(
-    projects_root: Path,
+    projects_root: Path | list[Path],
     allowlist: set[str],
     show_skipped: bool = False,
     source: str = "working-tree",
 ) -> list[RepoResult]:
-    """Scan every {projects_root}/*/CLAUDE.md (one level deep) and return results.
+    """Scan every {root}/*/CLAUDE.md across all Projects roots (#4774).
 
     #1343 filters (silently excluded unless show_skipped=True):
     - Non-git directories (no .git present) — not a repo
     - Worktree directories (.git is a file, not a dir) — already linted via parent
     - Wiki sidecar repos (name ends in .wiki) — out of ADR 0219 scope
 
+    #4774 multi-root guarantees:
+    - Any missing root raises RuntimeError naming the missing root before scanning.
+    - Any repository name present under more than one root is reported as
+      DUPLICATE and is never judged on either copy.
+
     Existing behavior (visible regardless of show_skipped):
     - Allowlisted repos — explicit operator-curated skip, shown as SKIPPED
 
     The `source` kwarg is passed through to `detect_drift` (see #1302).
     """
+    roots = [projects_root] if isinstance(projects_root, Path) else list(projects_root)
+    found, twice = repositories(roots)
+
     results: list[RepoResult] = []
-    for repo_dir in sorted(projects_root.iterdir()):
-        if not repo_dir.is_dir():
-            continue
+    for name, dup_roots in sorted(twice.items()):
+        copies = ", ".join(str(r / name) for r in dup_roots)
+        results.append(RepoResult(
+            repo_name=name,
+            claude_md_path=dup_roots[0] / name / "CLAUDE.md",
+            status="DUPLICATE",
+            skipped_reason=f"present under multiple roots: {copies}",
+        ))
+
+    if show_skipped:
+        for root in roots:
+            for entry in sorted(root.iterdir()):
+                if not entry.is_dir() or entry.name.startswith("."):
+                    continue
+                git_path = entry / ".git"
+                if not git_path.exists():
+                    results.append(RepoResult(
+                        repo_name=entry.name,
+                        claude_md_path=entry / "CLAUDE.md",
+                        status="SKIPPED",
+                        skipped_reason="not-a-git-repo",
+                    ))
+                elif git_path.is_file():
+                    results.append(RepoResult(
+                        repo_name=entry.name,
+                        claude_md_path=entry / "CLAUDE.md",
+                        status="SKIPPED",
+                        skipped_reason="worktree",
+                    ))
+
+    for repo_dir in found:
         if repo_dir.name.startswith("."):
-            continue
-
-        # #1343: filter non-git directories (not a repo at all)
-        git_path = repo_dir / ".git"
-        if not git_path.exists():
-            if show_skipped:
-                results.append(RepoResult(
-                    repo_name=repo_dir.name,
-                    claude_md_path=repo_dir / "CLAUDE.md",
-                    status="SKIPPED",
-                    skipped_reason="not-a-git-repo",
-                ))
-            continue
-
-        # #1343: filter worktrees (.git is a file pointing at parent's gitdir)
-        if git_path.is_file():
-            if show_skipped:
-                results.append(RepoResult(
-                    repo_name=repo_dir.name,
-                    claude_md_path=repo_dir / "CLAUDE.md",
-                    status="SKIPPED",
-                    skipped_reason="worktree",
-                ))
             continue
 
         # #1343: filter wiki sidecars (name ends in .wiki)
@@ -586,6 +593,8 @@ def format_text(results: list[RepoResult]) -> str:
             errs = sum(1 for f in r.findings if f.severity == "ERROR")
             warns = sum(1 for f in r.findings if f.severity == "WARNING")
             tag = f"DRIFT(markers: {marker_ids}; E:{errs}/W:{warns})"
+        elif r.status == "DUPLICATE":
+            tag = f"DUPLICATE ({r.skipped_reason})"
         else:
             tag = r.status
         lines.append(f"{r.repo_name}: {tag}")
@@ -650,8 +659,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--projects-root",
         type=Path,
+        action="append",
         default=None,
-        help="Override projects root (default from config.projects_root())",
+        help="Override projects root (repeatable; default from projects_roots())",
     )
     parser.add_argument(
         "--allowlist",
@@ -688,34 +698,23 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    projects_root = args.projects_root or Path(config.projects_root())
-    if not projects_root.exists():
-        print(f"ERROR: projects root not found: {projects_root}", file=sys.stderr)
-        alert.alert_operator(
-            what="open projects root for per-repo CLAUDE.md lint",
-            where="tools/lint_per_repo_claude_md.py main",
-            cause=f"projects root not found: {projects_root}",
-            consequence="fleet CLAUDE.md lint aborted with exit code 1",
-        )
-        return 1
-
     try:
+        roots = args.projects_root if args.projects_root else projects_roots()
         allowlist = load_allowlist(args.allowlist)
-    except FileNotFoundError as e:
+        results = scan_fleet(
+            roots, allowlist,
+            show_skipped=args.show_skipped,
+            source=args.source,
+        )
+    except (FileNotFoundError, RuntimeError) as e:
         print(f"ERROR: {e}", file=sys.stderr)
         alert.alert_operator(
-            what="load allowlist for per-repo CLAUDE.md lint",
+            what="scan Projects roots for per-repo CLAUDE.md lint",
             where="tools/lint_per_repo_claude_md.py main",
-            cause=f"FileNotFoundError: {e}",
+            cause=f"{type(e).__name__}: {e}",
             consequence="fleet CLAUDE.md lint aborted with exit code 1",
         )
         return 1
-
-    results = scan_fleet(
-        projects_root, allowlist,
-        show_skipped=args.show_skipped,
-        source=args.source,
-    )
 
     if args.format == "json":
         print(format_json(results))
@@ -723,7 +722,7 @@ def main(argv: list[str] | None = None) -> int:
         print(format_text(results))
 
     has_drift = any(
-        r.status in ("DRIFT", "STUB", "MISSING") for r in results
+        r.status in ("DRIFT", "STUB", "MISSING", "DUPLICATE") for r in results
     )
     return 2 if has_drift else 0
 

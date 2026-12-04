@@ -22,9 +22,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from assemblyzero.core import alert
-from assemblyzero.core.projects_root import PROJECTS as PROJECTS_ROOT  # #3609
+from assemblyzero.core.projects_root import REPO_ROOT, locate_repo, projects_roots
 
-ASSEMBLY_ZERO = PROJECTS_ROOT / "AssemblyZero"
+# Optional single-root test override; None reads assemblyzero.core.projects_root.projects_roots().
+PROJECTS_ROOT: Path | None = None
+ASSEMBLY_ZERO = REPO_ROOT
 HOOKS_SOURCE = ASSEMBLY_ZERO / ".claude" / "hooks"
 
 # Already patched -- skip these
@@ -112,9 +114,19 @@ def repo_has_hooks(repo_path: Path) -> bool:
         raise ValueError(msg) from exc
 
 
-def ensure_cloned(owner: str, repo_name: str) -> Path:
-    """Ensure repo is cloned locally. Returns the path."""
-    repo_path = PROJECTS_ROOT / repo_name
+def ensure_cloned(
+    owner: str,
+    repo_name: str,
+    *,
+    roots: list[Path] | None = None,
+) -> Path:
+    """Ensure repo is cloned locally, locating across all Projects roots (#4774)."""
+    effective_roots = (
+        list(roots)
+        if roots is not None
+        else ([PROJECTS_ROOT] if PROJECTS_ROOT is not None else projects_roots())
+    )
+    repo_path = locate_repo(repo_name, roots=effective_roots)
     if repo_path.exists() and (repo_path / ".git").exists():
         return repo_path
 

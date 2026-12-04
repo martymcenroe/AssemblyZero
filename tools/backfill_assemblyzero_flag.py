@@ -52,9 +52,11 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from assemblyzero.core import alert
+from assemblyzero.core.projects_root import missing_roots, projects_roots
 
 ISSUE_NUMBER = 1212
-PROJECTS_ROOT = Path(__file__).resolve().parents[2]  # #3536: derived from the checkout, never spelled
+# Optional single-root test override; None reads assemblyzero.core.projects_root.projects_roots().
+PROJECTS_ROOT: Path | None = None
 SKIP_REPOS = {"AssemblyZero"}  # governance layer; not a governed project
 BRANCH_NAME = f"chore-{ISSUE_NUMBER}-set-assemblyzero-flag"
 COMMIT_MESSAGE = (
@@ -128,23 +130,57 @@ def flip_file(unleashed_path: Path) -> None:
     )
 
 
-def discover_repos(projects_root: Path) -> list[Path]:
-    """List repo paths under projects_root that contain .unleashed.json.
+def _effective_roots(roots: Path | list[Path] | None = None) -> list[Path]:
+    if roots is not None:
+        return [roots] if isinstance(roots, Path) else list(roots)
+    if PROJECTS_ROOT is not None:
+        return [PROJECTS_ROOT]
+    return projects_roots()
 
-    Filters out the AssemblyZero governance layer (SKIP_REPOS) and
-    non-directory entries. Raises FileNotFoundError if projects_root is missing (#4662).
+
+def discover_repos_across_roots(
+    roots: Path | list[Path] | None = None,
+) -> tuple[list[Path], dict[str, list[Path]]]:
+    """List repo paths across all Projects roots containing .unleashed.json (#4774).
+
+    Raises FileNotFoundError if any configured root is missing (#4662, #4774).
+    Excludes duplicate repo names held under more than one root from `found`
+    and reports them in `twice` so no stale copy is judged or modified.
     """
-    if not projects_root.exists():
-        raise FileNotFoundError(f"Projects root does not exist: {projects_root}")
-    repos: list[Path] = []
-    for entry in sorted(projects_root.iterdir()):
-        if not entry.is_dir():
-            continue
-        if entry.name in SKIP_REPOS:
-            continue
-        if (entry / ".unleashed.json").exists():
-            repos.append(entry)
-    return repos
+    given = _effective_roots(roots)
+    missing = missing_roots(given)
+    if missing:
+        joined = ", ".join(str(r) for r in missing)
+        raise FileNotFoundError(f"Projects root does not exist: {joined}")
+    per_root: list[list[Path]] = []
+    held: dict[str, list[Path]] = {}
+    for root in given:
+        here: list[Path] = []
+        for entry in sorted(root.iterdir()):
+            if not entry.is_dir():
+                continue
+            if entry.name in SKIP_REPOS:
+                continue
+            if (entry / ".git").is_file():
+                continue
+            if (entry / ".unleashed.json").exists():
+                here.append(entry)
+                held.setdefault(entry.name, []).append(root)
+        per_root.append(here)
+    twice = {name: where for name, where in held.items() if len(where) > 1}
+    found = [entry for here in per_root for entry in here if entry.name not in twice]
+    return found, twice
+
+
+def discover_repos(projects_root: Path | list[Path] | None = None) -> list[Path]:
+    """List repo paths under one or more Projects roots that contain .unleashed.json.
+
+    Filters out the AssemblyZero governance layer (SKIP_REPOS), linked worktrees,
+    duplicate names across roots, and non-directory entries. Raises
+    FileNotFoundError if any root is missing (#4662, #4774).
+    """
+    found, _twice = discover_repos_across_roots(projects_root)
+    return found
 
 
 def run(cmd: list[str], cwd: Path | None = None, check: bool = False) -> subprocess.CompletedProcess:
@@ -415,20 +451,51 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.strip().split("\n")[0])
     parser.add_argument("--apply", action="store_true",
                         help="Actually run the PR flow. Default is dry-run.")
+    parser.add_argument(
+        "--root",
+        type=Path,
+        action="append",
+        default=None,
+        help="Projects root to scan (repeatable; default from projects_roots()).",
+    )
     parser.add_argument("--repos",
                         help="Comma-separated repo names to limit scope. "
-                             "Default: all repos with .unleashed.json under "
-                             f"{PROJECTS_ROOT}.")
+                             "Default: all repos with .unleashed.json across configured Projects roots.")
     args = parser.parse_args(argv)
 
     try:
-        all_repos = discover_repos(PROJECTS_ROOT)
+        roots = _effective_roots(args.root)
+        roots_desc = ", ".join(str(r) for r in roots)
+        all_repos, twice = discover_repos_across_roots(roots)
+
+        if twice:
+            print(
+                "ERROR: duplicate repository name(s) under multiple Projects roots (not judged or modified):",
+                file=sys.stderr,
+            )
+            for name, dup_roots in sorted(twice.items()):
+                copies = ", ".join(str(r / name) for r in dup_roots)
+                print(f"  {name}: {copies}", file=sys.stderr)
+
         if args.repos:
             wanted = {r.strip() for r in args.repos.split(",") if r.strip()}
+            dup_requested = sorted(wanted & set(twice))
+            if dup_requested:
+                cause = (
+                    f"requested repos are present under more than one Projects root: {dup_requested}"
+                )
+                print(f"ERROR: {cause}", file=sys.stderr)
+                alert.alert_operator(
+                    what="backfill_assemblyzero_flag refused duplicated repos",
+                    where="tools/backfill_assemblyzero_flag.py:main",
+                    cause=cause,
+                    consequence="backfill aborted with exit 1",
+                )
+                return 1
             found_by_name = {r.name: r for r in all_repos}
             missing = sorted(wanted - set(found_by_name))
             if missing:
-                cause = f"requested repos not found under {PROJECTS_ROOT}: {missing}"
+                cause = f"requested repos not found under {roots_desc}: {missing}"
                 print(f"ERROR: {cause}", file=sys.stderr)
                 alert.alert_operator(
                     what="backfill_assemblyzero_flag requested missing repos",
@@ -440,7 +507,7 @@ def main(argv: list[str] | None = None) -> int:
             all_repos = [r for r in all_repos if r.name in wanted]
 
         if not all_repos:
-            cause = f"No repos with .unleashed.json found under {PROJECTS_ROOT}"
+            cause = f"No repos with .unleashed.json found under {roots_desc}"
             print(f"ERROR: {cause}", file=sys.stderr)
             alert.alert_operator(
                 what="backfill_assemblyzero_flag found zero repos",
@@ -451,7 +518,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1
 
         print(f"Mode: {'APPLY' if args.apply else 'DRY-RUN'}")
-        print(f"Scanned: {len(all_repos)} repo(s) under {PROJECTS_ROOT}")
+        print(f"Scanned: {len(all_repos)} repo(s) under {roots_desc}")
         print()
 
         results: list[RepoResult] = []
@@ -496,7 +563,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         if args.apply:
             print(f"\nMerged: {merged_count} | Errors: 0")
-        return 0
+        return 2 if twice else 0
     except Exception as exc:  # noqa: BLE001
         cause = f"{type(exc).__name__}: {exc}"
         print(f"ERROR: backfill_assemblyzero_flag failed: {cause}", file=sys.stderr)
