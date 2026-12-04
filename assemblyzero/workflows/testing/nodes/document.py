@@ -12,7 +12,7 @@ Auto-generates documentation artifacts after successful implementation:
 
 import re
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from assemblyzero.workflows.testing.audit import (
@@ -108,6 +108,10 @@ def is_operational_feature(state: TestingWorkflowState) -> bool:
 def is_cli_tool(state: TestingWorkflowState) -> bool:
     """Check if implementation includes a CLI tool.
 
+    Decided on path components (#3023): a file is a CLI entry point when
+    ``tools`` is one of its directory components, never because its name
+    holds the letters ``cli`` (every ``*client*.py`` does) or ``tools``.
+
     Args:
         state: Current workflow state.
 
@@ -115,7 +119,10 @@ def is_cli_tool(state: TestingWorkflowState) -> bool:
         True if c/p documentation should be generated.
     """
     impl_files = state.get("implementation_files", [])
-    return any("tools/" in f or "cli" in f.lower() for f in impl_files)
+    return any(
+        "tools" in PurePosixPath(f.replace("\\", "/")).parts[:-1]
+        for f in impl_files
+    )
 
 
 def should_update_readme(state: TestingWorkflowState) -> bool:

@@ -1,0 +1,57 @@
+# Test report: batch D30 (issues 3023, 3025, 3026)
+
+Every new test drives the real `document.py` functions with real strings and,
+where a file is involved, real files in pytest's `tmp_path`. No mock is
+written to make a test pass. The end-to-end tests run the real `document()`
+node, with the real lessons-learned template, execution log, runbook and c/p
+templates writing under `tmp_path`.
+
+Logs are kept in the batch's scratch folder (`data/scratch-2026-12-04-d30/`
+in the primary checkout).
+
+## Against the untouched code
+
+`tests-before-fix.txt`: 26 failed, 13 passed (the three new files).
+
+- 3023: 8 fail (the three client paths, the three together, `tools\run.py`,
+  `mytools/x.py`, `src/feature_cli.py`, and the end-to-end test, which wrote
+  `docs/skills/907c-tool-cli.md` and its prompt pair).
+- 3025: 9 fail. The order predicted case (d), `## LLD: Something Long`, would
+  pass before the fix; it failed: the old pattern matched the first `#` and
+  captured `# LLD: Something Long`, which the prefix strip does not reach.
+  `### LLD Widget workflow` failed the same way.
+- 3026: 9 fail, each for the outcome the issue names: a name in the prose or a
+  later section's list returned False, an entry under Features said "no update
+  needed" without "already listed", and prose with no Features section said
+  "no update needed" instead of "no Features section".
+- The passing 13 are the guards: `tools/new_tool.py`, `src/tools/x.py`, a
+  tools file among others, empty and missing `implementation_files`,
+  `tools` and `src/tools.py`, the tools end-to-end pair, `# 93 - Title`, the
+  too-short first heading, two prefix-strip forms, no hash at all, and a
+  `* widget workflow: ...` entry already under Features (the old whole-file
+  test also returned False there).
+
+## New test files
+
+- `tests/unit/test_n8_cli_detection_3023.py`
+- `tests/unit/test_n8_feature_name_3025.py`
+- `tests/unit/test_n8_readme_entry_3026.py`
+
+## Existing test rewritten (stricter)
+
+`tests/unit/test_testing_workflow.py::TestDocumentNode::test_is_cli_tool_cli_file`
+asserted `src/feature_cli.py` is a CLI tool: the substring behaviour issue
+3023 removes. It now asserts False on the same input, and its docstring says
+why (spelling is not a declaration). It was not deleted.
+
+## After each fix
+
+SUITE_PENDING
+
+## Audits and lint
+
+SUITE_PENDING
+
+## Full unit suite
+
+SUITE_PENDING

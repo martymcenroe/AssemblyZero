@@ -976,13 +976,18 @@ class TestDocumentNode:
         assert is_cli_tool(state) is True
 
     def test_is_cli_tool_cli_file(self):
-        """is_cli_tool returns True for cli in filename."""
+        """is_cli_tool returns False for cli in a filename outside tools/.
+
+        #3023: spelling is not a declaration. The letters ``cli`` in a file
+        name used to make it a CLI tool, and every ``*client*.py`` holds
+        them; a CLI entry point is a file under a ``tools`` directory.
+        """
         from assemblyzero.workflows.testing.nodes.document import is_cli_tool
 
         state: TestingWorkflowState = {
             "implementation_files": ["src/feature_cli.py"],
         }
-        assert is_cli_tool(state) is True
+        assert is_cli_tool(state) is False
 
     def test_is_cli_tool_not_cli(self):
         """is_cli_tool returns False for non-CLI file."""
