@@ -124,14 +124,11 @@ By Category:
 ### 3. Get template recommendations
 
 ```bash
-# Preview recommendations for LLD template
+# Preview recommendations for LLD template (the default: nothing is written)
 poetry run python tools/verdict-analyzer.py recommend docs/templates/0102-feature-lld-template.md
 
-# Apply recommendations (dry-run first)
+# Write them into the template (it must lie under the current directory)
 poetry run python tools/verdict-analyzer.py recommend docs/templates/0102-feature-lld-template.md --apply
-
-# Actually apply (no dry-run)
-poetry run python tools/verdict-analyzer.py recommend docs/templates/0102-feature-lld-template.md --apply --no-dry-run
 ```
 
 ---
@@ -153,7 +150,7 @@ poetry run python tools/verdict-analyzer.py recommend docs/templates/0102-featur
 | `scan` | Scan repositories and parse verdicts into database |
 | `stats` | Display blocking pattern statistics |
 | `recommend` | Generate template improvement recommendations |
-| `clear` | Clear the database |
+| `clear` | Report the database's row counts; `--apply` deletes every row |
 
 ### scan options
 
@@ -169,8 +166,13 @@ poetry run python tools/verdict-analyzer.py recommend docs/templates/0102-featur
 |--------|-------------|
 | `TEMPLATE` | Path to template file (required) |
 | `--min-count N` | Minimum pattern occurrences (default: 3) |
-| `--apply` | Apply recommendations to template |
-| `--no-dry-run` | Actually modify files (with --apply) |
+| `--apply` | Write the recommendations into the template, which must lie under the current directory; without it, preview only |
+
+### clear options
+
+| Option | Description |
+|--------|-------------|
+| `--apply` | Delete every verdict and blocking-issue row; without it, report the counts and exit |
 
 ---
 
@@ -191,14 +193,14 @@ poetry run python tools/verdict-analyzer.py recommend \
 
 # 4. Review and apply (if appropriate)
 poetry run python tools/verdict-analyzer.py recommend \
-  docs/templates/0102-feature-lld-template.md --apply --no-dry-run
+  docs/templates/0102-feature-lld-template.md --apply
 ```
 
 ### After Major Governance Changes
 
 ```bash
-# Clear old data
-poetry run python tools/verdict-analyzer.py clear
+# Clear old data (without --apply it only reports the row counts)
+poetry run python tools/verdict-analyzer.py clear --apply
 
 # Re-scan everything
 poetry run python tools/verdict-analyzer.py scan --force
@@ -246,7 +248,7 @@ poetry run python tools/verdict-analyzer.py recommend \
 
 Clear and re-scan:
 ```bash
-poetry run python tools/verdict-analyzer.py clear
+poetry run python tools/verdict-analyzer.py clear --apply
 poetry run python tools/verdict-analyzer.py scan --force
 ```
 
