@@ -298,6 +298,23 @@ class Aligned(NamedTuple):
     imports_added: list[str]
 
 
+def _bound(node: ast.Import | ast.ImportFrom) -> set[str]:
+    """What an import binds, as `align_spec_twins` compares it (#3043).
+
+    `import a.b` binds `a`, `import a as b` binds `b`; `from x import a`
+    binds `a` (never `x`), `as b` binds `b`, relative or not. A star import
+    binds nothing nameable, so it stands for itself: `*` with its level and
+    module, equal only to a star import from the same place.
+    """
+    if isinstance(node, ast.Import):
+        return {alias.asname or alias.name.split(".")[0] for alias in node.names}
+    return {
+        f"*{'.' * node.level}{node.module or ''}" if alias.name == "*"
+        else alias.asname or alias.name
+        for alias in node.names
+    }
+
+
 def align_spec_twins(
     plan_source: str, spec_source: str, plan_path: str = "", spec_path: str = "",
 ) -> Aligned:
@@ -317,9 +334,12 @@ def align_spec_twins(
     and the plan's `test_req_N` copies are module-level as the spec's are. A
     function under a module-level guard is indented as a method is, so it is
     neither aligned nor used as the spec's text (#3042).
-    Import statements the spec suite has and the plan file lacks (verbatim)
-    are copied in after the plan file's imports, so a copied body resolves
-    the names its own file resolved. No spec source aligns nothing. Either
+    Import statements of the spec suite that bind a name the plan file's
+    imports do not (`_bound`, #3043) are copied in verbatim after the plan
+    file's imports, so a copied body resolves the names its own file
+    resolved; a `from __future__` import is never copied (it binds nothing a
+    body resolves, and after other imports it does not compile). No spec
+    source aligns nothing. Either
     side failing to parse is an ERROR line naming it (`plan_path`,
     `spec_path`) and a SyntaxError: a drifted copy cannot be found in a file
     that does not parse (#3585; it used to align nothing).
@@ -354,12 +374,19 @@ def align_spec_twins(
     plan_imports = [
         node for node in plan_tree.body if isinstance(node, (ast.Import, ast.ImportFrom))
     ]
-    present = set(plan_lines)
+    # #3043: present means bound, read from the parse -- never a line of
+    # text, which a docstring could hold and a multi-line import never
+    # equals. The plan's imports under a module-level guard bind too.
+    plan_bound: set[str] = set().union(*(
+        _bound(node) for node in _walk_block(plan_tree.body)
+        if isinstance(node, (ast.Import, ast.ImportFrom))
+    ))
     imports_added = [
         _text(spec_lines, _span(node))
         for node in spec_tree.body
         if isinstance(node, (ast.Import, ast.ImportFrom))
-        and _text(spec_lines, _span(node)) not in present
+        and getattr(node, "module", None) != "__future__"
+        and not _bound(node) <= plan_bound
     ]
     if imports_added:
         if plan_imports:
