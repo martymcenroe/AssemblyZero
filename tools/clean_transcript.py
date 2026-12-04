@@ -114,6 +114,23 @@ def dedup_blocks(lines: list[str], window: int = 5, min_block: int = 8) -> tuple
     return result, removed
 
 
+# What ends an operator turn: the assistant's reply, a tool call, tool output,
+# a box, or a spinner glyph no one types (#4921). A blank line ends it too.
+TURN_END_PREFIXES = ('●', 'Bash(', 'Read(', 'Write(', 'Edit(', 'Search(', 'Grep(',
+                     'Glob(', 'Explore(', '⎿', '┌', '├', '│', '└', 'plugin:', 'Error:',
+                     '·', '✶', '✻', '✽', '✢')
+
+
+def continues_operator_turn(stripped: str) -> bool:
+    """Whether a stripped line inside an operator turn is still the operator's.
+
+    The ``❯`` line opens the turn; each following line belongs to it until a
+    blank line or a line starting with one of ``TURN_END_PREFIXES``. Both
+    ``clean_transcript`` and ``extract_user_input`` use this one boundary.
+    """
+    return bool(stripped) and not stripped.startswith(TURN_END_PREFIXES)
+
+
 def extract_user_input(lines: list[str]) -> list[str]:
     """Extract only user input lines from cleaned transcript."""
     user_lines = []
@@ -129,13 +146,8 @@ def extract_user_input(lines: list[str]) -> list[str]:
             if content:
                 user_lines.append(content)
             in_user_block = True
-        elif in_user_block and stripped and not stripped.startswith('●'):
-            if any(stripped.startswith(p) for p in ('●', 'Bash(', 'Read(', 'Write(',
-                    'Edit(', 'Search(', 'Grep(', 'Glob(', 'Explore(', '⎿', '┌', '├',
-                    '│', '└', 'plugin:', 'Error:')):
-                in_user_block = False
-            else:
-                user_lines.append(stripped)
+        elif in_user_block and continues_operator_turn(stripped):
+            user_lines.append(stripped)
         else:
             in_user_block = False
 
@@ -280,13 +292,28 @@ def clean_transcript(input_path: Path, fix_spaces: bool = False) -> tuple[Path, 
     lines = raw.splitlines()
     total = len(lines)
 
-    # Pass 1: Remove garbage lines
+    # Pass 1: Remove garbage lines. A continuation line of an operator turn
+    # carries no glyph, so alone it can read as chrome ("Wait", "Merged 3 PRs
+    # today"); only its place after a kept ❯ line shows it is the operator's,
+    # and there it is kept unjudged (#4921). The ❯ line itself is still judged:
+    # a menu line such as "❯ 1. Yes" is chrome and opens no turn.
     kept = []
     removed_garbage = 0
     prev_blank = False
+    in_operator_turn = False
 
     for line in lines:
-        if is_garbage(line):
+        stripped = line.strip()
+        if stripped.startswith('❯'):
+            garbage = is_garbage(line)
+            in_operator_turn = not garbage
+        elif in_operator_turn and continues_operator_turn(stripped):
+            garbage = False
+        else:
+            in_operator_turn = False
+            garbage = is_garbage(line)
+
+        if garbage:
             removed_garbage += 1
             if kept and not prev_blank:
                 prev_blank = True
