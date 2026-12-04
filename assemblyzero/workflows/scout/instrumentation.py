@@ -15,30 +15,69 @@ from assemblyzero.core.alert import alert_operator
 
 logger = logging.getLogger(__name__)
 
+SCOUT_LOGGER_NAME = "assemblyzero.workflows.scout"
+LOG_FILE_NAME = "scout-workflow.log"
+
+
+def default_log_dir(assemblyzero_root: Path | None) -> Path:
+    """Return Scout's default log folder, ``<root>/data/telemetry/scout``.
+
+    #2998: the log lives in the repo's gitignored ``data/``, beside the
+    hallucination log's ``data/telemetry`` sink, never under the home
+    directory (the #1970 ruling: per repo, visible to the operator, wiped by
+    repo cleanup). The root is the one threaded in; without one it is
+    ``ASSEMBLYZERO_ROOT`` if set, else the repository this package sits in,
+    the rule ``resolve_roots`` in ``tools/run_implementation_spec_workflow.py``
+    uses for the root that ``record_hallucination_event`` is handed.
+    """
+    if assemblyzero_root is None:
+        env_root = os.environ.get("ASSEMBLYZERO_ROOT")
+        if env_root:
+            assemblyzero_root = Path(env_root).resolve()
+        else:
+            assemblyzero_root = Path(__file__).resolve().parents[3]
+    return Path(assemblyzero_root) / "data" / "telemetry" / "scout"
+
 
 def setup_tracing(
     project_name: str = "scout-workflow",
     enable_langsmith: bool = True,
     log_to_file: bool = True,
     log_dir: Path | None = None,
+    assemblyzero_root: Path | None = None,
 ) -> dict[str, Any]:
     """Configure tracing for the Scout workflow.
+
+    Enabling LangSmith sets ``LANGCHAIN_TRACING_V2`` and ``LANGCHAIN_PROJECT``
+    in ``os.environ`` for the whole process and does not restore them; the
+    caller owns the process and that change (#2998 left the writes here;
+    moving them is #4993).
+
+    The file handler is attached to the ``assemblyzero.workflows.scout``
+    logger once per log file: a second call for the same file reuses it. It is
+    returned as ``config["file_handler"]`` so the caller can ``removeHandler``
+    and ``close`` it.
 
     Args:
         project_name: LangSmith project name.
         enable_langsmith: Whether to enable LangSmith tracing.
         log_to_file: Whether to log to local file.
-        log_dir: Directory for log files.
+        log_dir: Directory for log files; defaults to
+            :func:`default_log_dir` of ``assemblyzero_root``.
+        assemblyzero_root: AssemblyZero repo root anchoring the default
+            log directory.
 
     Returns:
-        Configuration dict with callbacks and settings.
+        Configuration dict with callbacks and settings, and ``file_handler``
+        (the attached handler, or None when file logging is off).
     """
     callbacks = []
-    config = {
+    config: dict[str, Any] = {
         "project_name": project_name,
         "langsmith_enabled": False,
         "file_logging_enabled": False,
         "callbacks": callbacks,
+        "file_handler": None,
     }
 
     # LangSmith setup
@@ -72,24 +111,36 @@ def setup_tracing(
     # File logging setup
     if log_to_file:
         if log_dir is None:
-            log_dir = Path.home() / ".assemblyzero" / "logs" / "scout"
+            log_dir = default_log_dir(assemblyzero_root)
 
         log_dir.mkdir(parents=True, exist_ok=True)
+        log_file = log_dir / LOG_FILE_NAME
 
-        # Configure file handler
-        file_handler = logging.FileHandler(
-            log_dir / "scout-workflow.log",
-            encoding="utf-8",
+        # #2998: attach once per file. A second call reuses the handler already
+        # on the logger; stacking another one wrote every later line twice.
+        scout_logger = logging.getLogger(SCOUT_LOGGER_NAME)
+        target = os.path.abspath(log_file)
+        file_handler = next(
+            (
+                handler
+                for handler in scout_logger.handlers
+                if isinstance(handler, logging.FileHandler)
+                and handler.baseFilename == target
+            ),
+            None,
         )
-        file_handler.setLevel(logging.DEBUG)
-        file_handler.setFormatter(
-            logging.Formatter("%(asctime)s - %(name)s - %(levelname)s - %(message)s")
-        )
-
-        # Add to root logger for this module
-        logging.getLogger("assemblyzero.workflows.scout").addHandler(file_handler)
+        if file_handler is None:
+            file_handler = logging.FileHandler(log_file, encoding="utf-8")
+            file_handler.setLevel(logging.DEBUG)
+            file_handler.setFormatter(
+                logging.Formatter(
+                    "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+                )
+            )
+            scout_logger.addHandler(file_handler)
         config["file_logging_enabled"] = True
-        config["log_file"] = str(log_dir / "scout-workflow.log")
+        config["log_file"] = str(log_file)
+        config["file_handler"] = file_handler
 
         logger.info("File logging enabled: %s", config["log_file"])
 
