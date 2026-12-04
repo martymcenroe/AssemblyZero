@@ -69,13 +69,18 @@ def archive_file_to_done(active_path: Path) -> Path | None:
         FinalizeError: the move failed, naming both paths and the cause
             (line 74).
     """
-    # Verify it's in an active/ directory
-    if "active" not in str(active_path):
+    # #3035: the guard and the destination come from one decomposition into
+    # path segments. The guard was a text test ("active" in the path) and the
+    # destination a "/active/" replacement, so `reactive-tests/x.md` passed
+    # the guard, kept its own path as the destination and was renamed in
+    # place by the collision branch. Only the innermost active/ becomes done/:
+    # a checkout under a folder named active/ keeps its own path.
+    parts = active_path.parts
+    if "active" not in parts[:-1]:
         logger.info(f"File not in active/ directory, skipping archival: {active_path}")
         return None
-
-    # Construct the done/ path
-    done_path = Path(str(active_path).replace("/active/", "/done/").replace("\\active\\", "\\done\\"))
+    idx = len(parts) - 2 - parts[-2::-1].index("active")
+    done_path = Path(*parts[:idx], "done", *parts[idx + 1:])
 
     if not active_path.exists():
         if done_path.exists():

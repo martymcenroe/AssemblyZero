@@ -347,10 +347,13 @@ Please fix this issue and provide the corrected, complete file contents.
 IMPORTANT: Output the ENTIRE file, not just the fix.
 """
 
-    # Insert error section before the Output Format section
+    # Insert error section before the prompt's own Output Format section, its
+    # last one. #3048: a completed file shown in full can carry the heading
+    # too; an unbounded split kept two pieces and dropped the rest, which was
+    # the format instructions themselves.
     if "## Output Format" in base_prompt:
-        parts = base_prompt.split("## Output Format")
-        return parts[0] + error_section + "\n## Output Format" + parts[1]
+        head, _, tail = base_prompt.rpartition("## Output Format")
+        return head + error_section + "\n## Output Format" + tail
     else:
         return base_prompt + error_section
 
