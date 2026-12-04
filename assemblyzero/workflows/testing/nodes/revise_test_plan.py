@@ -295,8 +295,13 @@ def revise_test_plan(state: TestingWorkflowState) -> dict[str, Any]:
             #
             # Under the cap the revision is incomplete but the allowance is
             # not spent. Hand back the short table with NO reason recorded;
-            # N1 re-reviews it, and BLOCKED there routes to N1.5 again. That
-            # cycle is what MAX_REVISION_CYCLES was written to bound.
+            # N1 re-reviews it with the scenarios parsed from it, and BLOCKED
+            # there routes to N1.5 again. That cycle is what
+            # MAX_REVISION_CYCLES was written to bound. #3076: N1's gates
+            # read `test_scenarios`, not the table, so the parsed list goes
+            # back with it, and the BLOCKED status and the old feedback are
+            # cleared as on success; an empty parse hands back [] and Gate 1
+            # names it.
             print(
                 f"    [REVISE] Revised plan covers only {shortfall} "
                 f"requirements after cycle {revision_count}/"
@@ -305,6 +310,9 @@ def revise_test_plan(state: TestingWorkflowState) -> dict[str, Any]:
             return {
                 "test_plan_revision_count": revision_count,
                 "test_plan_section": revised_table,
+                "test_scenarios": scenarios,
+                "test_plan_status": "PENDING",
+                "gemini_feedback": "",
                 "error_message": "",
             }
 
