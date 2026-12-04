@@ -6,11 +6,12 @@ As of #872, secret-guard.sh and bash-gate.sh are registered globally in
 is no longer needed. Use batch_cleanup_security_hooks.py to remove stale
 per-repo copies.
 
-This script is kept for reference only. Do not run it.
+This script is kept for reference only. Run as a script, it refuses: it
+prints a DEPRECATED error to stderr and exits 1 before parsing any argument,
+cloning, or calling git or gh (#3137). main() stays importable so its tests
+still drive it.
 
-Original usage:
-    poetry run python tools/batch_deploy_hooks.py --owner martymcenroe --dry-run
-    poetry run python tools/batch_deploy_hooks.py --owner martymcenroe
+Usage: none. Running the script is refused (#3137).
 """
 
 import argparse
@@ -234,6 +235,13 @@ def generate_settings_json(existing_settings: dict | None) -> dict:
 
 def deploy_to_repo(owner: str, repo_name: str, dry_run: bool) -> str:
     """Deploy hooks to a single repo. Returns status string."""
+    if dry_run:
+        # #3137: a dry run never clones. Locate the repo the way ensure_cloned does.
+        roots = [PROJECTS_ROOT] if PROJECTS_ROOT is not None else projects_roots()
+        local_path = locate_repo(repo_name, roots=roots)
+        if not (local_path.exists() and (local_path / ".git").exists()):
+            return "WOULD DEPLOY (not cloned; a dry run does not clone)"
+
     repo_path = ensure_cloned(owner, repo_name)
 
     # Check if already fully patched
@@ -427,5 +435,15 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+def refuse_deprecated() -> int:
+    """The script entry of a deprecated tool: refuse, run nothing (#3137)."""
+    print(
+        "ERROR: batch_deploy_hooks.py is DEPRECATED (#872); "
+        "use batch_cleanup_security_hooks.py",
+        file=sys.stderr,
+    )
+    return 1
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(refuse_deprecated())
