@@ -173,3 +173,67 @@ def is_test_file(path: str) -> bool:
     if name.endswith(".py"):
         return "/tests/" in posix and name.startswith("test_")
     return name.endswith(JS_TEST_SUFFIXES)
+
+
+def scenarios_for_framework(
+    scenarios: list[dict],
+    run: RunFramework,
+    frameworks: list[RunFramework],
+    root: str,
+) -> list[dict]:
+    """The scenarios in `scenarios` owned by `run` (#4267).
+
+    In a single-framework run every scenario belongs to that framework. In a
+    multi-framework run each scenario is assigned by the run's ownership rule:
+    1. A scenario carrying a test file path (`test_file`, `file_path`, or
+       `file`) is assigned by `owner_of(path, frameworks, root)`.
+    2. A scenario naming an explicit `framework` (and optional
+       `working_directory`) matches that framework.
+    3. Otherwise, when a run mixes scenario-coverage frameworks (Playwright,
+       where `not measures_lines`) with line-measuring frameworks (pytest,
+       Jest, Vitest), `e2e` scenarios belong to the scenario-coverage
+       framework and non-`e2e` scenarios belong to the line-measuring ones.
+    """
+    if len(frameworks) <= 1:
+        return list(scenarios)
+
+    has_scenario_fw = any(not measures_lines(fw.framework) for fw in frameworks)
+    has_line_fw = any(measures_lines(fw.framework) for fw in frameworks)
+    owned: list[dict] = []
+    for scenario in scenarios:
+        path = (
+            scenario.get("test_file")
+            or scenario.get("file_path")
+            or scenario.get("file")
+            or ""
+        )
+        if path:
+            owner = frameworks[owner_of(str(path), frameworks, root)]
+            if (owner.framework, owner.directory) == (run.framework, run.directory):
+                owned.append(scenario)
+            continue
+
+        raw_fw = scenario.get("framework")
+        if raw_fw is not None and raw_fw != "":
+            resolved = resolve_framework({"framework": raw_fw})
+            if resolved is not None:
+                raw_dir = scenario.get("working_directory")
+                dir_ok = (
+                    raw_dir is None
+                    or os.path.normpath(str(raw_dir) or ".") == run.directory
+                )
+                if resolved == run.framework and dir_ok:
+                    owned.append(scenario)
+                continue
+
+        test_type = str(scenario.get("test_type") or "").strip().lower()
+        is_e2e = test_type in ("e2e", "browser", "playwright")
+        if not measures_lines(run.framework):
+            if is_e2e:
+                owned.append(scenario)
+        elif has_scenario_fw and has_line_fw:
+            if not is_e2e:
+                owned.append(scenario)
+        else:
+            owned.append(scenario)
+    return owned

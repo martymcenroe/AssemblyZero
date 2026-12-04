@@ -150,7 +150,12 @@ class TestTheOrchestratorReadsAfterResolving:
             # and response files in the AssemblyZero repo root the first time
             # it ran.
             "audit_dir": str(repo / "audit"),
-            "lld_content": "# LLD\n\n## Files\n- src/boostgauge/skins/stingray.py\n",
+            "lld_content": (
+                "# LLD\n\n### 2.1 Files Changed\n\n"
+                "| File | Change Type | Description |\n"
+                "|------|-------------|-------------|\n"
+                "| `src/boostgauge/skins/stingray.py` | Modify | add the bezel ring |\n"
+            ),
             "spec_content": "# Spec\n",
             "files_to_modify": [
                 {

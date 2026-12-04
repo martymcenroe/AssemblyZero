@@ -86,6 +86,7 @@ from assemblyzero.workflows.testing.framework_ownership import (
     measures_lines,
     owner_of,
     run_frameworks,
+    scenarios_for_framework,
 )
 from assemblyzero.workflows.testing.nodes.validate_tests_mechanical import (
     DETERMINISTIC_FAILURE,
@@ -1576,18 +1577,41 @@ def _halt_legs_cannot_run(node: str, output_key: str, error: FrameworkLegError) 
     return {output_key: message, "next_node": "end", "error_message": message}
 
 
+def _owned_scenarios_for_leg(
+    state: TestingWorkflowState,
+    framework: TestFramework,
+    framework_config: dict | None,
+    root: str,
+) -> list[dict] | None:
+    """Scenarios owned by `(framework, framework_config)` under the run's
+    ownership rule (#4267), or None when `test_scenarios` is absent."""
+    scenarios = state.get("test_scenarios")
+    if not scenarios:
+        return None
+    described = run_frameworks(state)
+    directory = os.path.normpath((framework_config or {}).get("working_directory") or ".")
+    run = RunFramework(framework_config or {}, framework, directory)
+    return scenarios_for_framework(list(scenarios), run, described, root)
+
+
 def _leg_state(state: TestingWorkflowState, leg: _Leg) -> dict[str, Any]:
     """The state one framework's phase reads: its own test files, and the
     implementation files of its own language in its own directory, so its
     snapshot and restore (#2050) never reach another framework's files.
     #3089: and its own `framework_config`, so the pytest leg, which reads the
-    config from its state, is judged by its own coverage target."""
+    config from its state, is judged by its own coverage target.
+    #4267: and its own `test_scenarios` / `total_scenarios`, so scenario
+    coverage counts only the scenarios this framework owns."""
     repo_root_str = state.get("repo_root", "")
     root = os.path.abspath(repo_root_str) if repo_root_str else str(get_repo_root())
     leg_state = dict(state)
     leg_state["test_files"] = list(leg.test_files)
     leg_state["implementation_files"] = _leg_sources(state, leg, root)
     leg_state["framework_config"] = leg.config
+    owned_scenarios = _owned_scenarios_for_leg(state, leg.framework, leg.config, root)
+    if owned_scenarios is not None:
+        leg_state["test_scenarios"] = owned_scenarios
+        leg_state["total_scenarios"] = len(owned_scenarios)
     return leg_state
 
 
@@ -4719,10 +4743,16 @@ def _verify_green_non_pytest(
     # as a report (R2, R3); scenario coverage has no lines and is as it was.
     verdict: ChangedLineCoverage | None = None
     if coverage_type == CoverageType.SCENARIO:
-        # Playwright: coverage = passed / total_scenarios (#4309: ValueError halts)
+        # Playwright: coverage = passed / owned scenarios (#4267, #4309: ValueError halts)
         try:
+            owned_scenarios = _owned_scenarios_for_leg(
+                state, framework, framework_config, str(repo_root),
+            )
+            scenario_denominator = (
+                len(owned_scenarios) if owned_scenarios is not None else total_scenarios
+            )
             coverage_achieved = (
-                runner.compute_scenario_coverage(result, total_scenarios) * 100.0
+                runner.compute_scenario_coverage(result, scenario_denominator) * 100.0
             )
         except ValueError as e:
             return _halt_coverage_unreadable(label, e)

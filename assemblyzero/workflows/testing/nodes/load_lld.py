@@ -553,6 +553,7 @@ def scenarios_from_spec_functions(
             "test_type": _infer_test_type(fn["name"], description),
             "mock_needed": False,
             "assertions": [],
+            "framework": "pytest",
         })
     return scenarios
 
@@ -584,14 +585,17 @@ def scenarios_from_spec_typescript_tests(
     for test in section_ten_typescript_tests(spec_content):
         tags = _requirement_refs(test.source)
         ref = next((t for t in tags if t.upper() in known), tags[0] if tags else "")
-        scenarios.append({
+        entry: dict[str, Any] = {
             "name": test.title,
             "description": test.title[:200],
             "requirement_ref": ref,
             "test_type": _infer_test_type(test.title, test.title),
             "mock_needed": False,
             "assertions": [],
-        })
+        }
+        if test.path:
+            entry["test_file"] = test.path
+        scenarios.append(entry)
     return scenarios
 
 

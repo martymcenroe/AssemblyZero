@@ -379,7 +379,25 @@ def audit_feature(
             verdicts.append(Verdict(feature.issue, "impl.deterministic_failure",
                                     rel, refused, message))
         if lld_content:
-            refused, message, not_run = _gate_path_enforcement(rel, lld_content)
+            from assemblyzero.utils.lld_path_enforcer import FilesTableNotFoundError
+
+            try:
+                refused, message, not_run = _gate_path_enforcement(rel, lld_content)
+            except FilesTableNotFoundError as exc:
+                message = f"LLD declares no files table ({exc}); path enforcement gate did not run"
+                cause = f"path enforcement gate did not run for #{feature.issue} ({rel}): {message}"
+                logger.error("%s", cause)
+                alert_operator(
+                    what="answer-key audit path enforcement gate could not run",
+                    where="assemblyzero/speedrun/answer_key.py:audit_feature",
+                    cause=cause,
+                    consequence="recorded as NOT RUN; audit will exit non-zero",
+                    repo=str(repo),
+                    issue=feature.issue,
+                )
+                verdicts.append(Verdict(feature.issue, "impl.path_enforcement",
+                                        rel, False, message, not_run=True))
+                continue
             if not_run:
                 cause = f"path enforcement gate did not run for #{feature.issue} ({rel}): {message}"
                 logger.error("%s", cause)

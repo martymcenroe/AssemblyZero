@@ -13,8 +13,18 @@ from pathlib import Path, PurePosixPath
 from typing import TypedDict
 
 
+class FilesTableNotFoundError(ValueError):
+    """Raised when neither a spec nor an LLD files table section exists (#4270)."""
+
+
+EXPECTED_FILES_TABLE_HEADINGS: tuple[str, ...] = (
+    "## 2. Files to Implement",
+    "### 2.1 Files Changed",
+)
+
+
 class LLDPathSpec(TypedDict):
-    """Extracted file path specification from an LLD."""
+    """Extracted file path specification from an LLD or implementation spec."""
 
     implementation_files: list[str]
     test_files: list[str]
@@ -24,9 +34,11 @@ class LLDPathSpec(TypedDict):
 
 
 def parse_files_changed_table(markdown_table: str) -> list[tuple[str, str, str]]:
-    """Parse a Files Changed markdown table into structured tuples.
+    """Parse a Files Changed / Files to Implement markdown table into tuples.
 
-    Expects rows like: | `path/to/file.py` | Add | Description |
+    Supports both:
+    - LLD 3-column tables: `| File | Change Type | Description |`
+    - Spec 4-column tables: `| Order | File | Change Type | Description |` (#4270)
 
     Args:
         markdown_table: Raw markdown table text.
@@ -34,32 +46,51 @@ def parse_files_changed_table(markdown_table: str) -> list[tuple[str, str, str]]
     Returns:
         List of (path, change_type, description) tuples.
     """
-    results = []
+    results: list[tuple[str, str, str]] = []
     lines = markdown_table.strip().splitlines()
+    file_idx: int | None = None
+    change_idx: int | None = None
+    desc_idx: int | None = None
 
     for line in lines:
         line = line.strip()
         if not line.startswith("|"):
             continue
-        # Skip header and separator rows
         cells = [c.strip() for c in line.split("|")]
-        # Remove empty first/last from leading/trailing |
         cells = [c for c in cells if c]
         if len(cells) < 3:
             continue
         # Skip separator rows (----)
         if all(set(c) <= set("-: ") for c in cells):
             continue
-        # Skip header row
-        if cells[0].lower() in ("file", "filename", "path"):
+        # Detect header row and column layout (3-column LLD or 4-column Spec)
+        lowered = [c.lower() for c in cells]
+        header_file_pos = next(
+            (i for i, c in enumerate(lowered[:2]) if c in ("file", "filename", "path")),
+            None,
+        )
+        if header_file_pos is not None:
+            file_idx = header_file_pos
+            change_idx = header_file_pos + 1
+            desc_idx = header_file_pos + 2
             continue
 
-        path = cells[0].strip("`").strip()
-        change_type = cells[1].strip()
-        description = cells[2].strip() if len(cells) > 2 else ""
+        if file_idx is not None:
+            f_i, c_i, d_i = file_idx, change_idx or (file_idx + 1), desc_idx or (file_idx + 2)
+        elif len(cells) >= 4 and cells[0].isdigit():
+            f_i, c_i, d_i = 1, 2, 3
+        else:
+            f_i, c_i, d_i = 0, 1, 2
+
+        if f_i >= len(cells) or c_i >= len(cells):
+            continue
+
+        path = cells[f_i].strip("`").strip()
+        change_type = cells[c_i].strip()
+        description = cells[d_i].strip() if d_i < len(cells) else ""
 
         # Skip empty paths
-        if not path or path.lower() == "file":
+        if not path or path.lower() in ("file", "filename", "path"):
             continue
 
         results.append((path, change_type, description))
@@ -67,26 +98,44 @@ def parse_files_changed_table(markdown_table: str) -> list[tuple[str, str, str]]
     return results
 
 
+def _find_files_section(lld_content: str) -> str | None:
+    """Return the body of the LLD Section 2.1 or Spec Section 2 files section.
+
+    Matches outside fenced code blocks (`` ```...``` ``) so example snippets
+    inside code blocks are ignored.
+    """
+    fence_regions = [
+        (m.start(), m.end())
+        for m in re.finditer(r"```.*?```", lld_content, re.DOTALL)
+    ]
+    patterns = (
+        re.compile(
+            r"^#{2,3}\s*2\.1\b[^\n]*\n(.*?)(?=\n#{2,3}\s|\Z)",
+            re.DOTALL | re.MULTILINE,
+        ),
+        re.compile(
+            r"^#{2,3}\s*2\.?\s+Files\s+to\s+Implement\b[^\n]*\n(.*?)(?=\n#{2,3}\s|\Z)",
+            re.DOTALL | re.MULTILINE | re.IGNORECASE,
+        ),
+    )
+    for pattern in patterns:
+        for match in pattern.finditer(lld_content):
+            if not any(s <= match.start() < e for s, e in fence_regions):
+                return match.group(1)
+    return None
+
+
 def extract_paths_from_lld(lld_content: str) -> LLDPathSpec:
-    """Extract all file paths specified in LLD Section 2.1.
+    """Extract all file paths specified in an LLD or Implementation Spec (#4270).
 
-    Parses the Files Changed table to find implementation files,
-    test files, and config files.
+    Parses either LLD Section 2.1 (`### 2.1 Files Changed` / `## 2.1`) or an
+    implementation spec's Section 2 (`## 2. Files to Implement` / `### 2. Files
+    to Implement`) to find implementation files, test files, and config files.
 
-    Args:
-        lld_content: Full LLD markdown content.
-
-    Returns:
-        LLDPathSpec with categorized file paths.
-
-    Content with no Section 2.1 returns an empty spec, quietly, and that is
-    the contract rather than a swallowed failure (ADR 0236, #3585). On a real
-    implementation run the content is the implementation SPEC, which
-    ``load_lld`` stores under ``lld_content``: its files table is
-    ``## 2. Files to Implement`` and it has no Section 2.1 by design. The
-    implementation node adds every path of that table to the allowed set
-    itself, so the empty answer here costs the enforcement nothing, while a
-    raise would halt every implementation run.
+    Raises:
+        FilesTableNotFoundError: when neither heading appears in `lld_content`,
+            naming the headings looked for so a missing files table is never
+            quietly read as "no paths" (#4270).
     """
     spec: LLDPathSpec = {
         "implementation_files": [],
@@ -96,21 +145,14 @@ def extract_paths_from_lld(lld_content: str) -> LLDPathSpec:
         "scaffolded_test_files": set(),
     }
 
-    # Find Section 2.1 Files Changed
-    # Look for the table after "### 2.1" or "## 2.1" header
-    section_pattern = re.compile(
-        r"#{2,3}\s*2\.1\b.*?\n(.*?)(?=\n#{2,3}\s|\Z)",
-        re.DOTALL,
-    )
-    match = section_pattern.search(lld_content)
-    if not match:
-        return spec
+    section_content = _find_files_section(lld_content)
+    if section_content is None:
+        expected = " or ".join(repr(h) for h in EXPECTED_FILES_TABLE_HEADINGS)
+        raise FilesTableNotFoundError(
+            f"No files table section found in document; looked for {expected} "
+            "(## 2.1 / ### 2.1 or ## 2. Files to Implement / ### 2. Files to Implement)"
+        )
 
-    section_content = match.group(1)
-
-    # Parse pipe-delimited rows directly from the section.
-    # More lenient than requiring a strict table format — handles
-    # malformed tables where some rows lack trailing pipes.
     entries = parse_files_changed_table(section_content)
 
     for path, change_type, description in entries:

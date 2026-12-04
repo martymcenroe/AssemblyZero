@@ -109,10 +109,13 @@ class SpecTest:
 
     ``source`` is what a criterion tag is read from: the call's own text, and
     the titles of the `describe` calls that hold it.
+    ``path`` is the test file path named on the fence's first-line comment, if
+    any (#4267).
     """
 
     title: str
     source: str
+    path: str = ""
 
 
 @dataclass(frozen=True)
@@ -395,7 +398,10 @@ def section_ten_typescript_tests(spec: str) -> list[SpecTest]:
     """
     tests: list[SpecTest] = []
     for tag, fence in _section_ten_typescript_fences(spec):
-        tests.extend(typescript_tests("\n".join(fence) + "\n", tsx=tag == "tsx"))
+        placed = _placed(fence)
+        path = placed.path if placed else ""
+        for item in typescript_tests("\n".join(fence) + "\n", tsx=tag == "tsx"):
+            tests.append(SpecTest(title=item.title, source=item.source, path=path))
     return tests
 
 

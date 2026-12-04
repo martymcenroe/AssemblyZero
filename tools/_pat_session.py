@@ -99,13 +99,49 @@ class PinentryUnavailable(RuntimeError):
     """
 
 
+class GpgAgentTimeout(RuntimeError):
+    """gpg-agent timed out waiting for the passphrase prompt (#4188).
+
+    Not a PinentryUnavailable: the same pinentry may have just worked, and
+    the failure does not prove nothing was asked of the operator. Still a
+    RuntimeError so callers that handle decrypt failures catch it.
+    """
+
+
+def _is_agent_timeout(stderr: str) -> bool:
+    """True when gpg or gpg-agent reported a Timeout (#4188)."""
+    low = stderr.lower()
+    return "timeout" in low and (
+        "problem with the agent" in low
+        or "pinentry" in low
+        or "gpg-agent" in low
+        or low.lstrip().startswith("err ")
+    )
+
+
 def _stop_if_no_prompt(stderr: str, secret_name: str) -> None:
-    """Raise PinentryUnavailable when gpg failed before any prompt (#4135).
+    """Stop immediately on a gpg-agent timeout (#4188) or missing pinentry (#4135).
 
     Retrying such a failure only repeats it: on 2026-10-07 five "attempts"
     failed on Ubuntu without the operator ever seeing a prompt, and the
     final message told him to retype a passphrase he was never asked for.
+    A gpg-agent Timeout is distinguished from a missing pinentry (#4188) so
+    the operator is told it timed out and to run the step again, never told
+    to check `pinentry-program` or that nothing was asked of him.
     """
+    if _is_agent_timeout(stderr):
+        msg = (
+            f"gpg-agent timed out during the passphrase prompt for the {secret_name}. "
+            f"gpg said: {stderr}\n"
+            "Run this step again."
+        )
+        alert.alert_operator(
+            what=f"prompt for passphrase ({secret_name})",
+            where="tools/_pat_session.py _stop_if_no_prompt",
+            cause=f"gpg-agent timeout: {stderr}",
+            consequence="decrypt aborted immediately without retrying",
+        )
+        raise GpgAgentTimeout(msg)
     if any(phrase in stderr for phrase in GPG_NO_PROMPT_PHRASES):
         msg = (
             f"gpg could not show the passphrase prompt for the {secret_name}; "
