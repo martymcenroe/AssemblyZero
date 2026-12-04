@@ -4289,7 +4289,7 @@ class TestRunbookEdgeCases:
         assert result.exists()
         content = result.read_text()
         # ADR 0236: the LLD's own prerequisites, never an invented list
-        assert "| Docker running | `verify` |" in content
+        assert "| Docker running |  |" in content
 
 
 class TestPatternsYamlLoading:

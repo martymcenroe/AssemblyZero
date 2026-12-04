@@ -220,10 +220,16 @@ def generate_runbook(
         "",
     ]
 
+    # #3071: the LLD gives no check, so the cell is left empty under a line
+    # saying so; it held `verify`, a placeholder written as a command.
+    content_parts.append(
+        "*The LLD gives no check for these prerequisites; fill in each Check cell.*"
+    )
+    content_parts.append("")
     content_parts.append("| Requirement | Check |")
     content_parts.append("|-------------|-------|")
     for prereq in prereqs:
-        content_parts.append(f"| {prereq} | `verify` |")
+        content_parts.append(f"| {prereq} |  |")
 
     content_parts.extend(["", "---", ""])
 
@@ -255,10 +261,20 @@ def generate_runbook(
         "",
     ])
 
+    # #3071: the LLD gives no command or expected result, so both cells are
+    # left empty under a line saying so (they held `verify` and Pass), and a
+    # check is cut at 60 with "..." only when it was cut (it was cut at 30
+    # with "..." always).
+    content_parts.append(
+        "*The LLD gives no command or expected result for these checks; "
+        "fill in each Command and Expected cell.*"
+    )
+    content_parts.append("")
     content_parts.append("| Check | Command | Expected |")
     content_parts.append("|-------|---------|----------|")
     for verif in verifications:
-        content_parts.append(f"| {verif[:30]}... | `verify` | Pass |")
+        text = verif if len(verif) <= 60 else verif[:60] + "..."
+        content_parts.append(f"| {text} |  |  |")
 
     content_parts.extend(["", "---", ""])
 

@@ -77,6 +77,7 @@ Not built: repair or enumeration of the c/p pairs already in `docs/skills/`
 ## Departures from the work order
 
 1. Issue 5015: collapsing runs of hyphens changes the filename of a feature name with a run of hyphens or spaces (`"a   b"` was written as `0907-a---b.md`, now `0907-a-b.md`), as issue 3069 did for the wiki page. No existing test pinned such a runbook name.
+2. Issue 3071: two existing pins changed with the output, each as strict as before: `tests/unit/test_runbook_template_loud_failure.py` line 74 now pins `| Python 3.11+ |  |` and `tests/unit/test_testing_workflow.py` line 4292 now pins `| Docker running |  |`, where each pinned `` `verify` `` in the Check cell.
 
 ## Not built
 
