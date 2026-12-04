@@ -41,3 +41,18 @@ Full unit suite: SUITE_PENDING
 | 1, issue 3164 | `tests-after-3164.txt` | 51 passed |
 | 2, issue 3163 | `tests-after-3163.txt` | 55 passed |
 | 3, issue 3165 | `tests-after-3165.txt` | 68 passed (the 22 new and the 46 existing) |
+
+## Audit tests and ruff
+
+- `tests/unit/test_fail_open_audit.py`, `tests/unit/test_gate_registry.py`,
+  `tests/unit/test_audit_gate_hygiene_4248.py`: 108 passed (`audit-tests.txt`).
+  No baseline changed.
+- `ruff check` on `tools/fix_branch_protections.py`, the new test file and the
+  two edited test files: 0 findings (`ruff-after.txt`); origin/main's copies
+  of the three existing files: 0 findings (`ruff-base.txt`).
+
+## Not tested
+
+GitHub's live response to the protection read: the read-back fixture follows
+GitHub's documented shape for a personal repository and was not compared
+with a live response, which needs the classic PAT.

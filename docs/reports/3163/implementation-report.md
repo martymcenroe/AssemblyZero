@@ -21,8 +21,17 @@ functions against fakes only (see the test report).
 2. `e7b9b2c8` step 2, issue 3163: the payload is the module constant
    `PROTECTION_PAYLOAD` asking for one approving review; the docstring, the
    dry-run preview and the success detail follow it; the 3163 test section.
-3. Step 3, issue 3165: `protection_mismatches` and the read-back that
-   compares every field of `PROTECTION_PAYLOAD`; the 3165 test section.
+3. `425a2913` step 3, issue 3165: `protection_mismatches` and the read-back
+   that compares every field of `PROTECTION_PAYLOAD`; the 3165 test section.
+4. Step 4: these two reports with the audit and ruff figures.
+
+## Audit tests and ruff
+
+The three audit tests (`tests/unit/test_fail_open_audit.py`,
+`tests/unit/test_gate_registry.py`, `tests/unit/test_audit_gate_hygiene_4248.py`)
+pass, 108, with no baseline changed. `ruff check` finds nothing in the four
+touched files, and nothing in origin/main's copies of the three existing ones.
+No new `except` was added; the mismatch branch prints `ERROR:` and alerts.
 
 ## What the next apply run changes
 
@@ -107,6 +116,28 @@ Existing tests changed in setup only, as the order names them:
 `test_utility_tools_loud_failure_4085.py` 585 and 602 pass `"main"`, and the
 with-blocks of sites 4 and 6 patch `get_default_branch` to return `"main"`.
 No assertion changed.
+
+## Not built
+
+The issue's `None`-returning `get_default_branch` and a per-repo
+lookup-failure `FixResult`; a shared review-count constant in
+`tools/_branch_protection.py`; any change to `tools/new_repo.py`,
+`tools/remediate_fleet_branch_protection.py` or the governance audit; the two
+repo lists and their source (work order D50); the wiki phase; a remediation
+pass over repos already protected with 0 reviews.
+
+## Not measured
+
+Each needs the classic PAT or live GitHub, which this batch does not use:
+whether 0 reviews was ever applied to any repo; whether any target repo has
+both `main` and `master`; whether a PUT ever landed without the context (past
+`fix-*.md` reports were not read for `checks=[]` rows); whether each target
+repo has the auto-reviewer installed; GitHub's live protection response.
+
+## Shared files
+
+Before the first edit, a fixed-string search of the queue's `work-order-d*.md`
+files for `fix_branch_protections` found only work orders D49 and D50.
 
 ## Departures from the order
 
