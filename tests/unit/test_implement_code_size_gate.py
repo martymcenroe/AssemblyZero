@@ -34,8 +34,10 @@ def test_validate_code_response_small_files_exempt():
     """Test that small files (<10 lines) are exempt from the 50% rule."""
     existing_content = "line1\n" * 8
     new_code = "line1\n" * 3
-    
-    valid, err = validate_code_response(new_code, "test.py", existing_content)
+
+    # An __init__.py, which the #3049 length gate exempts, so only the
+    # 50% rule's small-file exemption is in play.
+    valid, err = validate_code_response(new_code, "pkg/__init__.py", existing_content)
     assert valid is True
     assert err == ""
 

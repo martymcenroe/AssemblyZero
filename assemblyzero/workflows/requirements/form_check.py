@@ -98,6 +98,29 @@ def _norm(text: str) -> str:
     return re.sub(r"\s+", " ", stripped).strip().casefold()
 
 
+#: Words that turn the outcome after them into its opposite (#2969).
+_NEGATORS = frozenset({"not", "never", "no", "cannot", "nor"})
+#: Punctuation that ends a clause, so a negation before it governs nothing after.
+_CLAUSE_BREAK = re.compile(r"[,;:.!?()–—]")
+
+
+def _carries_outcome(criterion: str, outcome: str) -> bool:
+    """True when the criterion states ``outcome`` as a phrase, not its negation.
+
+    Issue #2969: substring containment accepted 'not evicted' for 'evicted' and
+    'unchanged' for 'changed'. The outcome must stand as whole words, and the
+    two words before it in its own clause must hold no negation.
+    """
+    lead = r"(?<!\w)" if outcome[0].isalnum() or outcome[0] == "_" else ""
+    tail = r"(?!\w)" if outcome[-1].isalnum() or outcome[-1] == "_" else ""
+    for found in re.finditer(lead + re.escape(outcome) + tail, criterion):
+        clause = _CLAUSE_BREAK.split(criterion[: found.start()])[-1]
+        before = clause.split()[-2:]
+        if not any(w in _NEGATORS or w.endswith(("n't", "n’t")) for w in before):
+            return True
+    return False
+
+
 def _first_word(text: str) -> str:
     match = re.search(r"[A-Za-z][A-Za-z0-9_-]*", text.replace("`", ""))
     return match.group(0) if match else ""
@@ -536,7 +559,7 @@ def _check_rows_exact(
             )
             continue
         outcome = _norm(outcomes[rid])
-        if outcome and outcome not in _norm(matches[0]):
+        if outcome and not _carries_outcome(_norm(matches[0]), outcome):
             report.violations.append(
                 Violation(
                     kind="row-criterion",

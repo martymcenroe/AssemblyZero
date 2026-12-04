@@ -33,6 +33,11 @@ class FeedbackWindow:
     prior_summaries: list[VerdictSummary]
     total_tokens: int
     was_truncated: bool
+    # Issue #2970: the run's real round, len(verdict_history), and how many
+    # prior summaries the budget cut. The round is never derived from
+    # prior_summaries, which truncation shortens.
+    iteration: int = 0
+    summaries_dropped: int = 0
 
 
 def count_tokens(text: str, model: str = "cl100k_base") -> int:
@@ -99,6 +104,8 @@ def build_feedback_block(
             prior_summaries=[],
             total_tokens=latest_tokens,
             was_truncated=True,
+            iteration=len(verdict_history),
+            summaries_dropped=len(verdict_history) - 1,
         )
 
     remaining_budget = token_budget - latest_tokens
@@ -141,6 +148,8 @@ def build_feedback_block(
         prior_summaries=summaries,
         total_tokens=total_tokens,
         was_truncated=truncated,
+        iteration=len(verdict_history),
+        summaries_dropped=len(prior_verdicts) - len(summaries),
     )
 
 
@@ -167,12 +176,20 @@ def render_feedback_markdown(window: FeedbackWindow) -> str:
     if not window.latest_verdict_full:
         return ""
 
-    # Determine current iteration number:
-    # latest is the Nth verdict where N = len(prior_summaries) + 1
-    current_iteration = len(window.prior_summaries) + 1
+    # Issue #2970: the round is the one build_feedback_block counted from the
+    # whole history; a window without it cannot state its round, so it stops.
+    if window.iteration < 1:
+        raise ValueError(
+            "FeedbackWindow carries a latest verdict but no iteration count; "
+            "build it with build_feedback_block"
+        )
 
     parts: list[str] = []
-    parts.append(f"## Review Feedback (Iteration {current_iteration})")
+    parts.append(f"## Review Feedback (Iteration {window.iteration})")
+    if window.summaries_dropped:
+        parts.append(
+            f"_{window.summaries_dropped} earlier verdict summary(s) omitted for length._"
+        )
     parts.append(window.latest_verdict_full)
 
     if window.prior_summaries:

@@ -183,15 +183,18 @@ def fix_directory_ordering(
     if ctx.get("workflow_type") != "lld":
         return draft, []
 
-    # Find Section 2.1
-    section_match = re.search(
-        r"(###\s*2\.1[^\n]*\n)(.*?)(?=###|\Z)", draft, re.DOTALL
+    # Find Section 2.1. Issue #2990: bounded by real headings, so this rule,
+    # which rewrites what it captures, never reaches past the section.
+    from assemblyzero.workflows.requirements.nodes.validate_mechanical import (
+        section_bounds,
     )
-    if not section_match:
+
+    bounds = section_bounds(draft, "2.1", 3)
+    if bounds is None:
         return draft, []
 
-    header = section_match.group(1)
-    body = section_match.group(2)
+    _heading_start, start, end = bounds
+    body = draft[start:end]
 
     # Parse table rows (skip header row and separator)
     lines = body.split("\n")
@@ -258,8 +261,6 @@ def fix_directory_ordering(
     new_body = "\n".join(table_header_lines + sorted_rows + post_table)
 
     # Replace in draft
-    start = section_match.start(2)
-    end = section_match.end(2)
     fixed = draft[:start] + new_body + draft[end:]
 
     return fixed, [
