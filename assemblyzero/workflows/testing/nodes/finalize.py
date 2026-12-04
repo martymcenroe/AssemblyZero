@@ -112,12 +112,17 @@ def archive_file_to_done(active_path: Path) -> Path | None:
     return done_path
 
 
-def _archive_workflow_artifacts(state: TestingWorkflowState) -> dict[str, list[str]]:
+def _archive_workflow_artifacts(
+    state: TestingWorkflowState, failed_count: int = 0
+) -> dict[str, list[str]]:
     """
     Archive LLD and report files from active/ to done/ directories.
-    
+
     Args:
         state: Current workflow state
+        failed_count: Failed plus errored tests in the green-phase output.
+            The run succeeded only when this is 0 and state holds no
+            error_message (#3033).
 
     Returns:
         Dict with 'archived' and 'skipped' lists of file paths. 'skipped'
@@ -129,8 +134,13 @@ def _archive_workflow_artifacts(state: TestingWorkflowState) -> dict[str, list[s
     archived = []
     skipped = []
     
-    # Check if workflow was successful
-    workflow_success = state.get("workflow_success", True)
+    # #3033: success is derived from what N7 holds. It used to be read from
+    # a `workflow_success` key nothing wrote and the schema did not declare,
+    # defaulted True, so every run that reached here archived; that key is
+    # not read, and so cannot override this.
+    workflow_success = (
+        not (state.get("error_message") or "").strip() and failed_count == 0
+    )
     if not workflow_success:
         logger.info("Workflow not successful, skipping artifact archival")
         lld_path = state.get("lld_path", "")
@@ -293,7 +303,7 @@ def finalize(state: TestingWorkflowState) -> dict[str, Any]:
             save_audit_file(audit_dir, file_num, "token-budget.md", token_summary)
 
     # Archive workflow artifacts (LLD and reports)
-    archival_result = _archive_workflow_artifacts(state)
+    archival_result = _archive_workflow_artifacts(state, failed_count)
     archived_files = archival_result["archived"]
 
     if archived_files:

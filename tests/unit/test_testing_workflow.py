@@ -2768,7 +2768,7 @@ class TestFinalizeModule:
         from assemblyzero.workflows.testing.nodes.finalize import _archive_workflow_artifacts
 
         state: TestingWorkflowState = {
-            "workflow_success": False,
+            "error_message": "E2E failed after 5 iterations",
             "lld_path": str(tmp_path / "lld.md"),
         }
 
@@ -5110,7 +5110,7 @@ class TestFinalizeCoverageGaps:
         lld_file.write_text("# LLD")
 
         state: TestingWorkflowState = {
-            "workflow_success": False,  # Workflow failed (lines 90-100)
+            "error_message": "E2E failed after 5 iterations",  # Workflow failed
             "lld_path": str(lld_file),
             "test_report_path": "",
             "implementation_report_path": "",

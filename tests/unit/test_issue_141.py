@@ -364,7 +364,7 @@ def test_080(temp_repo, caplog):
 def test_090(temp_repo):
     """
     Workflow failed - no archival | integration | State with
-    workflow_success=False, valid LLD path | No files moved, skip logged |
+    error_message set, valid LLD path | No files moved, skip logged |
     Files remain in active/, log indicates skip
     """
     # TDD: Arrange
@@ -376,7 +376,7 @@ def test_090(temp_repo):
         "lld_path": str(active_lld),
         "test_report_path": "",
         "implementation_report_path": "",
-        "workflow_success": False,
+        "error_message": "E2E failed after 5 iterations",
     }  # type: ignore
 
     # TDD: Act
