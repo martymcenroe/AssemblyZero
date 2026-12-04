@@ -23,7 +23,6 @@ Two halves are tested here, because either alone makes things worse:
   and halts the stage as fatal (#2337), turning a slow rebuild into a dead run.
 """
 
-import contextlib
 import subprocess
 from pathlib import Path
 from unittest.mock import patch
@@ -254,15 +253,33 @@ def state(tmp_path):
     }
 
 
+class _StoppedAtProvisioning(BaseException):
+    """The harness's one stop: provisioning was reached (#3321).
+
+    The worktree add and everything before it is what is under test; the
+    stubbed git cuts no worktree, so provisioning is where the harness ends.
+    BaseException, not Exception: `run_impl_stage` catches Exception and turns
+    it into a failed stage result, so a stop raised as Exception could not be
+    told apart from a crash before the add. `pytest.raises` on this class
+    alone is the harness's catch; any other ending fails the test.
+    """
+
+
+class _PayloadCaptured(BaseException):
+    """The invoke harness's one stop: `app.invoke` was reached (#3321).
+
+    BaseException for the same reason as `_StoppedAtProvisioning`.
+    """
+
+
 def _run_impl(state, git):
-    # The stubbed git cuts no worktree, so there is nothing to provision;
-    # provisioning a worktree that is not there refuses (ADR 0236, #3585).
     with patch.object(stages, "run_command", git), \
-         patch.object(stages, "provision_worktree", return_value=[]), \
+         patch.object(
+             stages, "provision_worktree",
+             side_effect=_StoppedAtProvisioning("the worktree add is what is under test"),
+         ), \
          patch.object(Path, "is_dir", return_value=False), \
-         contextlib.suppress(Exception):
-        # Downstream stage work is not under test; the worktree add and
-        # everything before it has already been recorded.
+         pytest.raises(_StoppedAtProvisioning):
         stages.run_impl_stage(state)
     return git.worktree_add()
 
@@ -362,17 +379,24 @@ class TestTheSubWorkflowIsToldItIsALaterAttempt:
         class _App:
             def invoke(self, payload, config=None):
                 seen.update(payload)
-                raise RuntimeError("stop here: the payload is what is under test")
+                raise _PayloadCaptured("stop here: the payload is what is under test")
 
         class _Graph:
             def compile(self):
                 return _App()
 
-        with patch(
-            "assemblyzero.workflows.testing.graph.build_testing_workflow",
-            return_value=_Graph(),
-        ):
-            _run_impl(state, git)
+        # The stubbed git cuts no worktree, so there is nothing to provision;
+        # provisioning a worktree that is not there refuses (ADR 0236, #3585).
+        with patch.object(stages, "run_command", git), \
+             patch.object(stages, "provision_worktree", return_value=[]), \
+             patch.object(Path, "is_dir", return_value=False), \
+             patch(
+                 "assemblyzero.workflows.testing.graph.build_testing_workflow",
+                 return_value=_Graph(),
+             ), \
+             pytest.raises(_PayloadCaptured):
+            stages.run_impl_stage(state)
+        assert seen, "run_impl_stage never reached app.invoke"
         return seen
 
     def test_a_recovered_worktree_enters_as_RESUMED(self, state):

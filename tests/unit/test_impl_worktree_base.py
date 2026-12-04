@@ -16,7 +16,6 @@ observable output distinguishes "carved from the right base" from "carved from
 whatever was checked out" until a whole roll has run and silently built nothing.
 """
 
-import contextlib
 import subprocess
 from pathlib import Path
 from unittest.mock import patch
@@ -77,6 +76,19 @@ def state(tmp_path):
     }
 
 
+class _StoppedAtProvisioning(BaseException):
+    """The harness's one stop: provisioning was reached (#3324).
+
+    The worktree add and everything before it is what is under test;
+    provisioning and the workflow invocation are not, so the harness ends at
+    the first of them. BaseException, not Exception: `run_impl_stage` catches
+    Exception and turns it into a failed stage result, so a stop raised as
+    Exception could not be told apart from a crash before the add.
+    `pytest.raises` on this class alone is the harness's catch; any other
+    ending fails the test.
+    """
+
+
 def _run_impl(state, recorder, worktree_missing=True):
     """Drive run_impl_stage far enough to issue the worktree add."""
     wt_path = stages.worktree_path_for(state["issue_number"], state.get("target_repo"))
@@ -88,10 +100,12 @@ def _run_impl(state, recorder, worktree_missing=True):
         return real_is_dir(self)
 
     with patch.object(stages, "run_command", recorder), \
+         patch.object(
+             stages, "provision_worktree",
+             side_effect=_StoppedAtProvisioning("the worktree add is what is under test"),
+         ), \
          patch.object(Path, "is_dir", _is_dir), \
-         contextlib.suppress(Exception):
-        # Downstream stage work (provisioning, workflow invocation) is not
-        # under test; the worktree add has already been recorded.
+         pytest.raises(_StoppedAtProvisioning):
         stages.run_impl_stage(state)
     return recorder.worktree_add()
 

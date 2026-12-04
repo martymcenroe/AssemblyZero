@@ -37,9 +37,8 @@ cover the wiring the unit test cannot see.
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import importlib
+from pathlib import Path
 
 import pytest
 
@@ -171,10 +170,7 @@ class TestTheOrchestratorReadsAfterResolving:
             "completed_files": [],
         }
         seen["state"] = state
-        try:
-            orch.implement_code(state)
-        except Exception:  # noqa: BLE001 — the gate call is the subject
-            pass
+        orch.implement_code(state)
         return seen
 
     def test_an_add_the_base_already_ships_reaches_the_edit_script(
