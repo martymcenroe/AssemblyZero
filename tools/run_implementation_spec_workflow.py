@@ -546,11 +546,13 @@ def print_header(
     print()
 
 
-def print_result(final_state: dict[str, Any]) -> None:
+def print_result(final_state: dict[str, Any], target_repo: Path) -> None:
     """Print workflow result summary.
 
     Args:
         final_state: Final workflow state dictionary.
+        target_repo: The repository the run targets; its cost event is
+            attributed to it (#3232).
     """
     print()
     print("=" * 60)
@@ -584,7 +586,7 @@ def print_result(final_state: dict[str, Any]) -> None:
         from assemblyzero.telemetry import emit
         emit(
             "workflow.cost",
-            repo="AssemblyZero",
+            repo=target_repo.name,
             metadata={
                 "workflow_type": "implementation_spec",
                 "issue_number": final_state.get("issue_number", 0),
@@ -753,7 +755,7 @@ def run_workflow(
     # type, a traceback only under --debug, and no alert. It propagates now;
     # main's handler prints its type and traceback and alerts.
 
-    print_result(final_state)
+    print_result(final_state, target_repo)
 
     error = final_state.get("error_message")
     if error:
