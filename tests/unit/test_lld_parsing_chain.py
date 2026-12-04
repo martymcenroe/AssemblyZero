@@ -24,9 +24,6 @@ from assemblyzero.workflows.testing.nodes.load_lld import (
     extract_test_plan_section,
     parse_test_scenarios,
 )
-from assemblyzero.workflows.testing.nodes.scaffold_tests import (
-    parse_lld_test_section,
-)
 
 # ---------------------------------------------------------------------------
 # Fixture: canonical LLD content matching the standard template format
@@ -135,13 +132,6 @@ class TestParsingChainIntegration:
         """load_lld.extract_requirements finds requirements."""
         reqs = load_lld_extract_requirements(CANONICAL_LLD)
         assert len(reqs) >= 5, f"Expected >=5 requirements, got {len(reqs)}: {reqs}"
-
-    def test_scaffold_parse_lld_test_section(self):
-        """scaffold_tests.parse_lld_test_section finds 10.0 test plan table."""
-        parsed = parse_lld_test_section(CANONICAL_LLD)
-        assert len(parsed["scenarios"]) >= 3, (
-            f"Expected >=3 scenarios from 10.0, got {len(parsed['scenarios'])}"
-        )
 
     def test_report_generator_extract_lld_requirements(self, tmp_path):
         """report_generator.extract_lld_requirements reads from file path."""

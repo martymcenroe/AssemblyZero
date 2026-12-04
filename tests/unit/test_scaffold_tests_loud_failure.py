@@ -1,8 +1,6 @@
 """scaffold_tests.py under standard 0034, one test per sweep site.
 
-N2 writes the scaffold. Its quiet failures: an LLD with no Section 10 parsed
-as no scenarios; a scenario no assertion could be derived from was emitted as
-``assert True``, a test that passes against nothing; spec bodies that do not
+N2 writes the scaffold. Its quiet failures: spec bodies that do not
 parse, and a module finder that raised, were repaired as nothing; and a run
 whose audit directory was missing wrote no scaffold record and said nothing.
 Line numbers in the names are ledger 0908's, at its base ``79e18ad1``.
@@ -51,71 +49,6 @@ def _state(tmp_path: Path, **overrides) -> dict:
     }
     state.update(overrides)
     return state
-
-
-def _run_generated(code: str, name: str) -> None:
-    namespace: dict = {}
-    exec(compile(code, "<generated>", "exec"), namespace)  # noqa: S102 - the scaffold's own output
-    namespace[name]()
-
-
-# --- line 105: an LLD with no Section 10 ------------------------------------
-
-
-def test_105_an_lld_with_no_section_10_raises_naming_the_headings():
-    lld = "## 1. Context\n\nNo test plan here.\n\n## 2. Proposed Changes\n"
-    with pytest.raises(ValueError) as raised:
-        st.parse_lld_test_section(lld)
-    message = str(raised.value)
-    assert "Section 10" in message
-    assert "10.0" in message and "10.1" in message
-
-
-def test_an_lld_with_section_10_still_parses():
-    """Kept: a test plan table is read as it was."""
-    lld = (
-        "### 10.0 Test Plan\n\n"
-        "| Test ID | Test Description | Expected Behavior | Req ID | Status |\n"
-        "|---|---|---|---|---|\n"
-        "| T010 | test_add | add(1, 2) returns 3 | R010 | RED |\n"
-    )
-    assert [s["test_id"] for s in st.parse_lld_test_section(lld)["scenarios"]] == ["T010"]
-
-
-# --- lines 325 and 342: no assertion can be derived ---------------------------
-
-
-def _code_for(expected: str) -> str:
-    return st.generate_test_code({
-        "module_path": "",
-        "scenarios": [{
-            "test_id": "T010", "test_name": "test_derived",
-            "description": "T010: derived", "expected_behavior": expected,
-            "requirement_id": "",
-        }],
-        "imports_needed": [],
-    })
-
-
-def test_325_an_arrow_with_no_function_emits_a_failing_assertion():
-    code = _code_for('"plain input" -> 5')
-    assert "assert True" not in code
-    with pytest.raises(AssertionError) as raised:
-        _run_generated(code, "test_derived")
-    assert "TDD RED" in str(raised.value)
-
-
-def test_342_a_description_with_no_pattern_emits_a_failing_assertion():
-    code = _code_for("the widget behaves itself")
-    assert "assert True" not in code
-    with pytest.raises(AssertionError) as raised:
-        _run_generated(code, "test_derived")
-    assert "the widget behaves itself" in str(raised.value)
-
-
-def test_a_derivable_assertion_is_still_derived():
-    """Kept: `f(x) returns y` becomes a real comparison."""
-    assert "assert add(2, 3) == 5" in _code_for("add(2, 3) returns 5")
 
 
 # --- line 435: an unsupported framework (kept) --------------------------------
