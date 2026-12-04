@@ -18,9 +18,11 @@ functions against fakes only (see the test report).
 1. `60d13ffc` step 1, issue 3164: the branch is resolved once per repo; the
    four existing-test setup edits; the new test file's harness and its 3164
    section; these two reports.
-2. Step 2, issue 3163: the payload is the module constant
+2. `e7b9b2c8` step 2, issue 3163: the payload is the module constant
    `PROTECTION_PAYLOAD` asking for one approving review; the docstring, the
    dry-run preview and the success detail follow it; the 3163 test section.
+3. Step 3, issue 3165: `protection_mismatches` and the read-back that
+   compares every field of `PROTECTION_PAYLOAD`; the 3165 test section.
 
 ## What the next apply run changes
 
@@ -56,6 +58,30 @@ The issue's alternative (keep 0 and say in the docstring that these repos have
 no auto-reviewer) was not built: the standard makes no exception. The count is
 held in this tool, not moved into `tools/_branch_protection.py` (the order's
 Decisions 1).
+
+## Issue 3165: the read-back compares every field it sent
+
+`protection_mismatches(sent, read) -> list[str]` walks the payload and returns
+one line per field that differs, `"<path>: sent <x>, read <y>"`, by one rule
+per value type: a top-level bool is compared with `read[key]["enabled"]`;
+`None` requires the key absent or null; a dict compares each of its keys with
+the same key of `read[key]`, a list there requiring every sent element in the
+read list and any other value the same type and value (so `True` does not pass
+for `1`); any other type is `"<path>: no read-back rule"`. A read-back that is
+not a dict, or a key missing at any level, is a mismatch and never an
+exception; keys GitHub returns that were not sent are ignored. The walk is one
+helper, `_field_checks`, which also gives the compared paths for the success
+detail.
+
+`verify_branch_protection` compares `PROTECTION_PAYLOAD` with the read-back:
+success is `not mismatches`; the detail is `"matches the sent payload: "`
+followed by the compared field paths, or the mismatch lines joined by `"; "`.
+On a mismatch it prints `ERROR:` to stderr and calls `alert.alert_operator`,
+as its two read-failure sites do. The old three-field reads are gone; the
+JSON-error site is unchanged, its `try` now holding only `json.loads`. So the
+`pr-sentinel / issue-reference` context, `strict`, the review count and
+`restrictions` are now compared, and a field added to the payload is compared
+without a code change.
 
 ## Issue 3164: the default branch is resolved once per repo
 
@@ -100,3 +126,13 @@ No assertion changed.
 4. Test 3164 (a) also asserts that `main(["--apply"])` returns 0. Reason: the
    run writes and verifies one repo against a read-back that matches, so a
    non-zero exit would be a defect the three listed assertions would miss.
+5. The 3165 section has two cases the order does not list: a read-back whose
+   review count is `True` (`true-does-not-pass-for-1`), and
+   `test_3165_a_matching_read_back_names_the_compared_fields`, which checks
+   the success detail starts `matches the sent payload` and names each
+   compared path. Reason: the order states both rules (same type, not only
+   equal value; the success detail lists the compared paths) and lists no
+   test that fails without them.
+6. A read-back that is not a dict yields the line
+   `"(read-back): read <type>, not an object"`. Reason: the order requires a
+   mismatch there but gives no path for it, since no field was reached.

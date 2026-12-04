@@ -24,6 +24,8 @@ Full unit suite: SUITE_PENDING
 | harness | 1 | 0 / 1 (`tests-before-3164.txt`) | 1 |
 | 3164 | 4 | 3 / 1 (`tests-before-3164.txt`; the passing one pins the failed lookup that aborts the run) | 4 |
 | 3163 | 4 | 3 / 1 (`tests-before-3163.txt`; the passing one pins standard 0016's count of 1) | 4 |
+| 3165 | 13 | 11 / 2 (`tests-before-3165.txt`; the passing two are the order's pinned cases, the read-back as written and `enforce_admins` off) | 13 |
+| total | 22 | | 22 |
 
 ## Existing tests run with them
 
@@ -38,3 +40,4 @@ Full unit suite: SUITE_PENDING
 |------|-----|--------|
 | 1, issue 3164 | `tests-after-3164.txt` | 51 passed |
 | 2, issue 3163 | `tests-after-3163.txt` | 55 passed |
+| 3, issue 3165 | `tests-after-3165.txt` | 68 passed (the 22 new and the 46 existing) |

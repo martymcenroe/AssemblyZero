@@ -142,11 +142,86 @@ def get_default_branch(repo: str) -> str:
     raise RuntimeError(cause)
 
 
-def verify_branch_protection(repo: str, branch: str) -> FixResult:
-    """Read back protection on ``branch`` and verify key fields (read-only, gh CLI).
+class _Missing:
+    """Stands for a key the read-back does not carry."""
 
-    ``branch`` is the one ``main`` resolved for the write, so the read-back
-    cannot look at a different branch from the one the PUT protected (#3164).
+    def __repr__(self) -> str:
+        return "<missing>"
+
+
+_MISSING = _Missing()
+
+
+def _same(sent: object, read: object) -> bool:
+    """Equal value of the same type, so ``True`` never passes for ``1``."""
+    return type(sent) is type(read) and sent == read
+
+
+def _field_checks(sent: dict[str, Any], read: dict[str, Any]) -> list[tuple[str, str | None]]:
+    """One ``(path, mismatch or None)`` pair per field of ``sent``, by value type."""
+    checks: list[tuple[str, str | None]] = []
+    for key, value in sent.items():
+        got = read.get(key, _MISSING)
+        if isinstance(value, bool):
+            # GitHub reads these back as {"enabled": <bool>}.
+            path = f"{key}.enabled"
+            enabled = got.get("enabled", _MISSING) if isinstance(got, dict) else _MISSING
+            ok = _same(value, enabled)
+            checks.append((path, None if ok else f"{path}: sent {value!r}, read {enabled!r}"))
+        elif value is None:
+            ok = got is _MISSING or got is None
+            checks.append((key, None if ok else f"{key}: sent None, read {got!r}"))
+        elif isinstance(value, dict):
+            if not isinstance(got, dict):
+                checks.append((key, f"{key}: sent {value!r}, read {got!r}"))
+                continue
+            for sub_key, sub_value in value.items():
+                path = f"{key}.{sub_key}"
+                sub_got = got.get(sub_key, _MISSING)
+                if isinstance(sub_value, list):
+                    ok = isinstance(sub_got, list) and all(item in sub_got for item in sub_value)
+                else:
+                    ok = _same(sub_value, sub_got)
+                checks.append(
+                    (path, None if ok else f"{path}: sent {sub_value!r}, read {sub_got!r}")
+                )
+        else:
+            checks.append((key, f"{key}: no read-back rule"))
+    return checks
+
+
+def protection_mismatches(sent: dict[str, Any], read: object) -> list[str]:
+    """Every field of ``sent`` the read-back does not carry, one line each (#3165).
+
+    Walks the payload the PUT sent and compares it with GitHub's read-back by
+    one rule per value type:
+
+    - a bool at the top level against ``read[key]["enabled"]``, GitHub's shape
+      for ``enforce_admins``, ``allow_force_pushes`` and ``allow_deletions``;
+    - ``None`` requires the key absent or null in the read-back
+      (``restrictions``);
+    - a dict compares each of its keys with the same key of ``read[key]``: a
+      list there requires every sent element in the read list, any other value
+      the same type and value;
+    - any other type is a mismatch, ``"<path>: no read-back rule"``, so a
+      field added to the payload is either compared or fails the verification.
+
+    A read-back that is not a dict, or a key missing at any level, is a
+    mismatch, never an exception. Keys the read-back carries that were not
+    sent are ignored.
+    """
+    if not isinstance(read, dict):
+        return [f"(read-back): read {type(read).__name__}, not an object"]
+    return [mismatch for _, mismatch in _field_checks(sent, read) if mismatch is not None]
+
+
+def verify_branch_protection(repo: str, branch: str) -> FixResult:
+    """Read back protection on ``branch`` and compare it with the payload sent.
+
+    Read-only, gh CLI. ``branch`` is the one ``main`` resolved for the write,
+    so the read-back cannot look at a different branch from the one the PUT
+    protected (#3164). Every field of ``PROTECTION_PAYLOAD`` is compared
+    (``protection_mismatches``); any difference is a loud failure (#3165).
     """
     full_repo = f"{GITHUB_USER}/{repo}"
     endpoint = f"/repos/{full_repo}/branches/{branch}/protection"
@@ -176,28 +251,6 @@ def verify_branch_protection(repo: str, branch: str) -> FixResult:
 
     try:
         data = json.loads(output)
-        force_push = data.get("allow_force_pushes", {}).get("enabled", "?")
-        deletion = data.get("allow_deletions", {}).get("enabled", "?")
-        enforce = data.get("enforce_admins", {}).get("enabled", "?")
-        checks = data.get("required_status_checks", {})
-        contexts = checks.get("contexts", []) if checks else []
-
-        detail = (
-            f"force_push={force_push}, deletion={deletion}, "
-            f"enforce_admins={enforce}, checks={contexts}"
-        )
-        all_good = (
-            force_push is False
-            and deletion is False
-            and enforce is True
-        )
-        return FixResult(
-            repo=full_repo,
-            action="verify_branch_protection",
-            success=all_good,
-            detail=detail,
-            http_status=200,
-        )
     except json.JSONDecodeError as exc:
         detail = f"Invalid JSON response: {output[:200]}"
         print(f"ERROR: verify_branch_protection invalid JSON for {full_repo}: {exc}", file=sys.stderr)
@@ -214,6 +267,38 @@ def verify_branch_protection(repo: str, branch: str) -> FixResult:
             success=False,
             detail=detail,
         )
+
+    # Compare every field the PUT sent, not a hand-picked subset (#3165).
+    mismatches = protection_mismatches(PROTECTION_PAYLOAD, data)
+    if mismatches:
+        detail = "; ".join(mismatches)
+        print(
+            f"ERROR: verify_branch_protection for {full_repo}@{branch}: "
+            f"the read-back differs from the payload sent: {detail}",
+            file=sys.stderr,
+        )
+        alert.alert_operator(
+            what=f"verify branch protection for {full_repo}@{branch}",
+            where="tools/fix_branch_protections.py verify_branch_protection",
+            cause=detail,
+            consequence="branch protection on GitHub differs from the payload the tool sent",
+            repo=repo,
+        )
+        return FixResult(
+            repo=full_repo,
+            action="verify_branch_protection",
+            success=False,
+            detail=detail,
+            http_status=200,
+        )
+    compared = ", ".join(path for path, _ in _field_checks(PROTECTION_PAYLOAD, data))
+    return FixResult(
+        repo=full_repo,
+        action="verify_branch_protection",
+        success=True,
+        detail=f"matches the sent payload: {compared}",
+        http_status=200,
+    )
 
 
 # ---------------------------------------------------------------------------

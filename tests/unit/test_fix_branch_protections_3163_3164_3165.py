@@ -316,3 +316,140 @@ def test_3163_dry_run_preview_shows_one_approving_review(harness, capsys):
 
 def test_3163_docstring_names_the_approving_review():
     assert "one approving review" in (fix.__doc__ or "")
+
+
+# ---------------------------------------------------------------------------
+# #3165: the read-back compares every field of the payload it sent
+# ---------------------------------------------------------------------------
+
+
+def _set(path: tuple[str, ...], value: object):
+    """An edit that sets one field of the read-back, nested by ``path``."""
+
+    def edit(data: dict) -> None:
+        for key in path[:-1]:
+            data = data[key]
+        data[path[-1]] = value
+
+    return edit
+
+
+def _drop(key: str):
+    """An edit that removes one top-level field of the read-back."""
+
+    def edit(data: dict) -> None:
+        del data[key]
+
+    return edit
+
+
+def _as_written(data: dict) -> None:
+    return None
+
+
+RESTRICTIONS = {"url": f"{_URL}/restrictions", "users": [], "teams": [], "apps": []}
+REVIEW_COUNT_PATH = "required_pull_request_reviews.required_approving_review_count"
+
+READ_BACK_CASES = [
+    pytest.param(_as_written, True, None, id="a-as-written"),
+    pytest.param(
+        _set(("required_status_checks", "contexts"), []),
+        False, "required_status_checks.contexts", id="b-contexts-empty",
+    ),
+    pytest.param(
+        _set(("required_status_checks", "strict"), True),
+        False, "required_status_checks.strict", id="c-strict-true",
+    ),
+    pytest.param(
+        _set(("required_pull_request_reviews", "required_approving_review_count"), 0),
+        False, REVIEW_COUNT_PATH, id="d-review-count-zero",
+    ),
+    pytest.param(
+        _drop("required_pull_request_reviews"),
+        False, "required_pull_request_reviews", id="e-reviews-removed",
+    ),
+    pytest.param(
+        _set(("restrictions",), RESTRICTIONS),
+        False, "restrictions", id="f-restrictions-present",
+    ),
+    pytest.param(
+        _set(("enforce_admins", "enabled"), False),
+        False, "enforce_admins", id="g-enforce-admins-off",
+    ),
+    pytest.param(
+        _set(("required_pull_request_reviews", "required_approving_review_count"), True),
+        False, REVIEW_COUNT_PATH, id="true-does-not-pass-for-1",
+    ),
+]
+
+
+@pytest.mark.parametrize(("edit", "expect_success", "named"), READ_BACK_CASES)
+def test_3165_verify_compares_each_sent_field(harness, edit, expect_success, named):
+    read_back = copy.deepcopy(READ_BACK)
+    edit(read_back)
+    harness.set_read_back(read_back)
+
+    result = fix.verify_branch_protection("repo-a", "main")
+
+    assert result.success is expect_success, result.detail
+    if named is not None:
+        assert named in result.detail
+
+
+def test_3165_a_matching_read_back_names_the_compared_fields(harness):
+    harness.set_read_back(READ_BACK)
+
+    result = fix.verify_branch_protection("repo-a", "main")
+
+    assert result.success is True, result.detail
+    assert result.detail.startswith("matches the sent payload")
+    for path in (
+        "required_status_checks.contexts",
+        "required_status_checks.strict",
+        REVIEW_COUNT_PATH,
+        "enforce_admins.enabled",
+        "allow_force_pushes.enabled",
+        "allow_deletions.enabled",
+        "restrictions",
+    ):
+        assert path in result.detail
+
+
+def test_3165_a_field_added_to_the_payload_is_verified(harness, monkeypatch):
+    monkeypatch.setitem(fix.PROTECTION_PAYLOAD, "required_linear_history", True)
+    harness.set_read_back(READ_BACK)
+
+    result = fix.verify_branch_protection("repo-a", "main")
+
+    assert result.success is False
+    assert "required_linear_history" in result.detail
+
+
+def test_3165_a_payload_field_with_no_read_back_rule_fails(harness, monkeypatch):
+    monkeypatch.setitem(fix.PROTECTION_PAYLOAD, "lock_branch", "yes")
+    harness.set_read_back(READ_BACK)
+
+    result = fix.verify_branch_protection("repo-a", "main")
+
+    assert result.success is False
+    assert "lock_branch: no read-back rule" in result.detail
+
+
+def test_3165_a_read_back_that_is_not_an_object_fails_without_raising(harness):
+    harness.set_read_back([READ_BACK])
+
+    result = fix.verify_branch_protection("repo-a", "main")
+
+    assert result.success is False
+
+
+def test_3165_a_mismatch_is_reported_on_stderr_and_to_the_operator(harness, operator_alerts, capsys):
+    read_back = copy.deepcopy(READ_BACK)
+    read_back["required_status_checks"]["contexts"] = []
+    harness.set_read_back(read_back)
+
+    result = fix.verify_branch_protection("repo-a", "main")
+
+    assert result.success is False
+    assert "ERROR:" in capsys.readouterr().err
+    assert len(operator_alerts) == 1
