@@ -10,8 +10,6 @@ import hashlib
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-import pytest
-
 
 # ===========================================================================
 # Issue #506: Extract verdict prose from state
@@ -286,30 +284,29 @@ No blocking issues found.
 class TestPreValidatedPreamble:
     """Tests that review prompts contain pre-validated preambles."""
 
+    _REPO_ROOT = Path(__file__).resolve().parents[2]
+
     def test_lld_review_prompt_has_preamble(self):
         """0702c LLD review prompt contains pre-validated section."""
-        prompt_path = Path("docs/skills/0702c-LLD-Review-Prompt.md")
-        if not prompt_path.exists():
-            pytest.skip("Prompt file not found")
-        content = prompt_path.read_text()
+        prompt_path = self._REPO_ROOT / "docs" / "skills" / "0702c-LLD-Review-Prompt.md"
+        assert prompt_path.exists(), f"Prompt file not found at {prompt_path}"
+        content = prompt_path.read_text(encoding="utf-8")
         assert "Pre-Validated" in content
         assert "Do NOT Re-Check" in content
 
     def test_lld_review_prompt_no_redundant_coverage_calc(self):
         """0702c LLD review prompt no longer asks for coverage calculation."""
-        prompt_path = Path("docs/skills/0702c-LLD-Review-Prompt.md")
-        if not prompt_path.exists():
-            pytest.skip("Prompt file not found")
-        content = prompt_path.read_text()
+        prompt_path = self._REPO_ROOT / "docs" / "skills" / "0702c-LLD-Review-Prompt.md"
+        assert prompt_path.exists(), f"Prompt file not found at {prompt_path}"
+        content = prompt_path.read_text(encoding="utf-8")
         # The removed mandatory coverage table instruction
         assert "Requirement Coverage Analysis (MANDATORY)" not in content
 
     def test_test_plan_review_prompt_has_preamble(self):
         """0706c test plan review prompt contains pre-validated section."""
-        prompt_path = Path("docs/skills/0706c-Test-Plan-Review-Prompt.md")
-        if not prompt_path.exists():
-            pytest.skip("Prompt file not found")
-        content = prompt_path.read_text()
+        prompt_path = self._REPO_ROOT / "docs" / "skills" / "0706c-Test-Plan-Review-Prompt.md"
+        assert prompt_path.exists(), f"Prompt file not found at {prompt_path}"
+        content = prompt_path.read_text(encoding="utf-8")
         assert "Pre-Validated" in content
         assert "Do NOT Re-Check" in content
 

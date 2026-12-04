@@ -44,10 +44,11 @@ def test_validate_rejects_section_9():
 
 def test_extract_whitespace_tolerance():
     """T050: Parse Spec with whitespace via fixture."""
-    fixture_path = Path("tests/fixtures/lld_tracking/spec_whitespace.md")
+    repo_root = Path(__file__).resolve().parents[2]
+    fixture_path = repo_root / "tests" / "fixtures" / "lld_tracking" / "spec_whitespace.md"
     # Use inline content if fixture doesn't exist yet during early tests
     content = (
-        fixture_path.read_text()
+        fixture_path.read_text(encoding="utf-8")
         if fixture_path.exists()
         else "## 10 . Test Mapping\nWhitespace content\n## 11. Next"
     )
@@ -57,11 +58,12 @@ def test_extract_whitespace_tolerance():
 
 def test_0701_template_valid():
     """T010: Verify Spec Template 0701 contains ## 10. Test Mapping."""
-    template_path = Path("docs/standards/0701-implementation-spec-template.md")
-    if template_path.exists():
-        content = template_path.read_text()
-        # Should not raise
-        validate_spec_structure(content)
+    repo_root = Path(__file__).resolve().parents[2]
+    template_path = repo_root / "docs" / "standards" / "0701-implementation-spec-template.md"
+    assert template_path.exists(), f"Template missing at {template_path}"
+    content = template_path.read_text(encoding="utf-8")
+    # Should not raise
+    validate_spec_structure(content)
 
 
 def test_extract_returns_body_only_for_verification():

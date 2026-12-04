@@ -155,7 +155,8 @@ class TestRealLLDParsing:
     @pytest.fixture(params=["LLD-641.md", "LLD-642.md"])
     def lld_content(self, request):
         """Load a real LLD from the active directory."""
-        lld_path = Path("docs/lld/active") / request.param
+        repo_root = Path(__file__).resolve().parents[2]
+        lld_path = repo_root / "docs" / "lld" / "active" / request.param
         if not lld_path.exists():
             pytest.skip(f"{request.param} not found")
         return lld_path.read_text(encoding="utf-8")

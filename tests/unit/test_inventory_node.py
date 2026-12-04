@@ -85,9 +85,9 @@ class TestExtractExistingInventory:
 
     def test_fixture_file(self):
         """Parse the static mock fixture file."""
-        fixture = Path("tests/fixtures/mock_repo/docs/0003-file-inventory.md")
-        if not fixture.exists():
-            pytest.skip("Fixture file not available")
+        repo_root = Path(__file__).resolve().parents[2]
+        fixture = repo_root / "tests" / "fixtures" / "mock_repo" / "docs" / "0003-file-inventory.md"
+        assert fixture.exists(), f"Missing fixture file: {fixture}"
         items = extract_existing_inventory(fixture)
         assert len(items) == 2
         paths = [i["path"] for i in items]

@@ -335,22 +335,10 @@ def test_t070():
     Issue #248: The 0702c prompt should include Open Questions Protocol.
     """
     # TDD: Arrange
-    # Try multiple possible paths
-    possible_paths = [
-        Path("docs/skills/0702c-LLD-Review-Prompt.md"),
-        Path(__file__).parent.parent / "docs" / "skills" / "0702c-LLD-Review-Prompt.md",
-    ]
-
-    content = None
-    for p in possible_paths:
-        if p.exists():
-            content = p.read_text()
-            break
-
-    # TDD: Act & Assert
-    if content is None:
-        # File not found at test location - skip with informative message
-        pytest.skip("0702c prompt file not found in expected locations")
+    repo_root = Path(__file__).resolve().parents[2]
+    prompt_path = repo_root / "docs" / "skills" / "0702c-LLD-Review-Prompt.md"
+    assert prompt_path.exists(), f"0702c prompt file not found at {prompt_path}"
+    content = prompt_path.read_text(encoding="utf-8")
 
     # TDD: Assert
     assert "Open Questions Protocol" in content, "0702c should contain 'Open Questions Protocol' section"
@@ -507,24 +495,14 @@ def test_070():
     Regex match
     """
     # TDD: Arrange
-    # Look for the prompt content pattern
-    possible_paths = [
-        Path(__file__).parent.parent / "docs" / "skills" / "0702c-LLD-Review-Prompt.md",
-    ]
-
-    content = None
-    for p in possible_paths:
-        if p.exists():
-            content = p.read_text()
-            break
+    repo_root = Path(__file__).resolve().parents[2]
+    prompt_path = repo_root / "docs" / "skills" / "0702c-LLD-Review-Prompt.md"
+    assert prompt_path.exists(), f"Prompt file not found at {prompt_path}"
+    content = prompt_path.read_text(encoding="utf-8")
 
     # TDD: Assert
-    if content:
-        assert "Open Questions Protocol" in content
-        assert "RESOLVED:" in content
-    else:
-        # File not found at test location - skip
-        pytest.skip("Prompt file not found in expected location")
+    assert "Open Questions Protocol" in content
+    assert "RESOLVED:" in content
 
 
 def test_lld_routes_through_ponder_before_validation(mock_state_base):
