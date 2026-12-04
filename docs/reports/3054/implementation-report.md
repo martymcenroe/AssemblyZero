@@ -40,6 +40,50 @@ changed; each lets the exception leave, so no caller turns the unknown into an
 answer. No new `except` swallows anything, so no fail-open baseline row and no
 `alert_operator` call is added: the function stops the run by raising.
 
+## 3055: every halt event carried `repo=""` and the reason `max_retries_exceeded`
+
+The issue counts six `workflow.halt_and_plan` emits in
+`generate_file_with_retry`. The tip had ten: #4683 added one in
+`edit_large_file`, and three sit in `implement_code`. All ten sent `repo=""`
+and the reason `max_retries_exceeded`, including the non-retryable path that
+never retried and the loop's fall-through. `retry.strike_one` took its repo
+from `audit_dir.parent.parent.parent.parent`.
+
+Built (decision, reversible: all ten, not the six, because they are one defect
+in one file and each function holds the value):
+
+- `generate_file_with_retry`: one local `repo = str(repo_root) if repo_root
+  else ""`, defined once after `last_error`, used by `retry.strike_one` and the
+  six halts. The `audit_dir.parent` arithmetic is gone.
+- `edit_large_file` and `implement_code`: the same expression at each emit,
+  from `repo_root`. In `edit_large_file` the parameter `repo` is the alert's
+  repo name, another field, and is not used for the event.
+- Each halt carries the reason of its site: `non_retryable_api_error`,
+  `retry_gate_halt`, `summary_response`, `no_code_block`, `validation_failed`
+  and `loop_fell_through` in `generate_file_with_retry`; `edit_script_failed`
+  in `edit_large_file`; `modify_target_missing`, `context_too_large` and
+  `write_failed` in `implement_code`. The `metadata` keys stay `filepath` and
+  `reason`; no `ImplementationError` message changed.
+
+Callers: the one call of `generate_file_with_retry` (in `implement_code`) and
+the one call of `edit_large_file` (also in `implement_code`) both pass
+`repo_root`, so no live event carries `""`; no caller was changed.
+
+Left untouched for #3036: the `call_claude_for_file(...)` call and the unpack
+of its result, and the test `if "[NON-RETRYABLE]" in api_error:`. Only the
+emit inside that `if` changed; its reason stays true whether #3036 tests a
+boolean or a substring.
+
+One existing expectation changed: `tests/unit/test_telemetry_events.py`
+`TestHaltAndPlanTelemetry.test_halt_and_plan_emits_on_max_retries` asserted
+the reason `max_retries_exceeded`; it now asserts `retry_gate_halt`. That test
+sends `API error: timeout`, which is not `[NON-RETRYABLE]`, so its first halt
+is the retry-gate halt. Nothing else in that file changed.
+
+Effect on `tools/mine_quality_patterns.py` (not changed): its pattern key is
+`event_type|node|reason`, so the one `workflow.halt_and_plan` bucket now
+splits into one bucket per reason.
+
 ## Not built
 
 - #3036 (the provider's `retryable` flag and `call_claude_for_file`'s return).

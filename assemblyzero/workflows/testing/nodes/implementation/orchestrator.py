@@ -410,7 +410,8 @@ def edit_large_file(
             f"never rewritten (#4683)",
         ))
         return failed
-    emit("workflow.halt_and_plan", repo="", metadata={"filepath": filepath, "reason": "max_retries_exceeded"})
+    # #3055: repo_root, not the alert-name parameter `repo`, names the repo.
+    emit("workflow.halt_and_plan", repo=str(repo_root) if repo_root else "", metadata={"filepath": filepath, "reason": "edit_script_failed"})
     raise ImplementationError(
         filepath=filepath,
         reason=(
@@ -464,6 +465,9 @@ def generate_file_with_retry(
     """
     last_error = ""
     prompt = base_prompt
+    # #3055: the repo every event below names. Taken from the parameter, never
+    # from the audit directory's depth below the repository.
+    repo = str(repo_root) if repo_root else ""
 
     # Issue #641: Route scaffolding/boilerplate files to Haiku
     seat = select_seat_for_file(filepath, estimated_line_count, is_test_scaffold)
@@ -488,7 +492,7 @@ def generate_file_with_retry(
                 f"{attempt_num - 1} failed ({last_error[:80]}...) -- retrying"
             )
             if attempt_num == 2:
-                emit("retry.strike_one", repo=str(audit_dir.parent.parent.parent.parent) if audit_dir else "", metadata={"filepath": filepath, "error": last_error[:200]})
+                emit("retry.strike_one", repo=repo, metadata={"filepath": filepath, "error": last_error[:200]})
 
         # Save prompt to audit
         if audit_dir and audit_dir.exists():
@@ -521,7 +525,7 @@ def generate_file_with_retry(
             last_error = f"API error: {api_error}"
             # Issue #546: Non-retryable errors (auth, billing) skip retry loop
             if "[NON-RETRYABLE]" in api_error:
-                emit("workflow.halt_and_plan", repo="", metadata={"filepath": filepath, "reason": "max_retries_exceeded"})
+                emit("workflow.halt_and_plan", repo=repo, metadata={"filepath": filepath, "reason": "non_retryable_api_error"})
                 raise ImplementationError(
                     filepath=filepath,
                     reason=f"Non-retryable API error: {api_error}",
@@ -552,7 +556,7 @@ def generate_file_with_retry(
             print(retry_gate.halt_line(
                 filepath, decision, get_cumulative_cost(),
             ))
-            emit("workflow.halt_and_plan", repo="", metadata={"filepath": filepath, "reason": "max_retries_exceeded"})
+            emit("workflow.halt_and_plan", repo=repo, metadata={"filepath": filepath, "reason": "retry_gate_halt"})
             raise ImplementationError(
                 filepath=filepath,
                 # "API error after N attempts" is kept verbatim: two existing
@@ -583,7 +587,7 @@ def generate_file_with_retry(
             if attempt < max_retries - 1:
                 continue
             else:
-                emit("workflow.halt_and_plan", repo="", metadata={"filepath": filepath, "reason": "max_retries_exceeded"})
+                emit("workflow.halt_and_plan", repo=repo, metadata={"filepath": filepath, "reason": "summary_response"})
                 raise ImplementationError(
                     filepath=filepath,
                     reason=f"Summary response after {max_retries} attempts",
@@ -598,7 +602,7 @@ def generate_file_with_retry(
             if attempt < max_retries - 1:
                 continue
             else:
-                emit("workflow.halt_and_plan", repo="", metadata={"filepath": filepath, "reason": "max_retries_exceeded"})
+                emit("workflow.halt_and_plan", repo=repo, metadata={"filepath": filepath, "reason": "no_code_block"})
                 raise ImplementationError(
                     filepath=filepath,
                     reason=f"No code block after {max_retries} attempts",
@@ -627,7 +631,7 @@ def generate_file_with_retry(
             if attempt < max_retries - 1:
                 continue
             else:
-                emit("workflow.halt_and_plan", repo="", metadata={"filepath": filepath, "reason": "max_retries_exceeded"})
+                emit("workflow.halt_and_plan", repo=repo, metadata={"filepath": filepath, "reason": "validation_failed"})
                 raise ImplementationError(
                     filepath=filepath,
                     reason=f"Validation failed after {max_retries} attempts: {validation_error}",
@@ -639,8 +643,9 @@ def generate_file_with_retry(
             print(f"        [SUCCESS] Retry {attempt_num} succeeded")
         return code, True
 
-    # Should not reach here, but just in case
-    emit("workflow.halt_and_plan", repo="", metadata={"filepath": filepath, "reason": "max_retries_exceeded"})
+    # Should not reach here, but just in case. #3055: its own reason, because
+    # reaching it means the loop's control flow is wrong, not that a file failed.
+    emit("workflow.halt_and_plan", repo=repo, metadata={"filepath": filepath, "reason": "loop_fell_through"})
     raise ImplementationError(
         filepath=filepath,
         reason=f"Failed after {max_retries} attempts: {last_error}",
@@ -1405,7 +1410,7 @@ def implement_code(state: TestingWorkflowState) -> dict[str, Any]:
 
         # Validate change type
         if change_type.lower() == "modify" and not target_path.exists():
-            emit("workflow.halt_and_plan", repo="", metadata={"filepath": filepath, "reason": "max_retries_exceeded"})
+            emit("workflow.halt_and_plan", repo=str(repo_root) if repo_root else "", metadata={"filepath": filepath, "reason": "modify_target_missing"})
             raise ImplementationError(
                 filepath=filepath,
                 reason=f"File marked as 'Modify' but does not exist at {target_path}",
@@ -1418,7 +1423,7 @@ def implement_code(state: TestingWorkflowState) -> dict[str, Any]:
         # Check context size
         token_estimate = estimate_context_tokens(lld_content, completed_files)
         if token_estimate > 180000:
-            emit("workflow.halt_and_plan", repo="", metadata={"filepath": filepath, "reason": "max_retries_exceeded"})
+            emit("workflow.halt_and_plan", repo=str(repo_root) if repo_root else "", metadata={"filepath": filepath, "reason": "context_too_large"})
             raise ImplementationError(
                 filepath=filepath,
                 reason=f"Context too large ({token_estimate} tokens > 180K limit)",
@@ -1683,7 +1688,7 @@ def implement_code(state: TestingWorkflowState) -> dict[str, Any]:
             temp_path.write_text(code, encoding="utf-8")
             temp_path.replace(target_path)
         except Exception as e:
-            emit("workflow.halt_and_plan", repo="", metadata={"filepath": filepath, "reason": "max_retries_exceeded"})
+            emit("workflow.halt_and_plan", repo=str(repo_root) if repo_root else "", metadata={"filepath": filepath, "reason": "write_failed"})
             raise ImplementationError(
                 filepath=filepath,
                 reason=f"Failed to write file: {e}",
