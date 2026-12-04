@@ -209,8 +209,14 @@ def _normalize_package_name(name: str) -> str:
 
 
 def _is_stdlib_module(module_top: str) -> bool:
-    """Check if a top-level module name is part of the Python stdlib."""
-    return module_top in _STDLIB_MODULES or module_top.startswith("_")
+    """Check if a top-level module name is part of the Python stdlib.
+
+    #3045: `sys.stdlib_module_names` already lists every underscore stdlib
+    module (`_thread`, `_socket`). Any name starting with `_` used to pass
+    here, so a hallucinated `import _helpers` skipped the disk probe. A
+    private third-party module belongs in `_KNOWN_THIRD_PARTY`, as `_pytest`.
+    """
+    return module_top in _STDLIB_MODULES
 
 
 def _modules_imported(source: str, filepath: str) -> set[str]:
