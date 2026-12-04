@@ -209,8 +209,11 @@ def update_wiki_sidebar(wiki_page_path: Path, section: str = "Reference") -> boo
     # Read current sidebar
     sidebar_content = sidebar_path.read_text(encoding="utf-8")
 
-    # Check if page already in sidebar
-    if page_name in sidebar_content:
+    # Check if page already in sidebar. #3070: listed means a link whose
+    # target is this page, `](page_name)` with optional inner spaces, the form
+    # written below; the name inside a longer one (BoostGauge) or in prose
+    # used to count, and the page was never linked.
+    if re.search(rf"\]\(\s*{re.escape(page_name)}\s*\)", sidebar_content):
         return False  # Already present
 
     # Find section and add link

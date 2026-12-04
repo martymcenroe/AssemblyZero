@@ -34,3 +34,23 @@ Issue 3069, the filename (8 tests, `step1-3069-after.txt`: 8 passed):
 Existing files run unchanged after the change
 (`step1-3069-existing.txt`): `tests/unit/test_wiki_page_template_loud_failure.py`
 and `tests/unit/test_testing_workflow.py`, 308 passed.
+
+Issue 3070, the sidebar dedup (5 tests, `step2-3070-after.txt`: 13 passed
+with the 3069 tests). Each uses `wiki/Gauge.md` and a real `_Sidebar.md`:
+
+- (g) a sidebar holding `- [BoostGauge](BoostGauge)` under `### Reference`
+  and the prose line `The Gauge renderer is documented elsewhere.` returns
+  `True` and gains `- [Gauge](Gauge)`, keeping both (before: `False`,
+  nothing linked).
+- (h) `- [Gauge](Gauge)` already present: `False`, sidebar unchanged byte
+  for byte (passes before and after).
+- (i) `- [Gauge]( Gauge )`, spaces inside the parentheses: `False`,
+  unchanged (passes before and after).
+- (j) only `- [Gauge Renderer](GaugeRenderer)`: `True` and gains
+  `- [Gauge](Gauge)` (before: `False`).
+- (k) no `_Sidebar.md`: `None`, and no sidebar is made (passes before and
+  after: pins the half already met).
+- (l) the two existing duplicate tests (`tests/unit/test_testing_workflow.py`
+  and `tests/unit/test_wiki_page_template_loud_failure.py`) pass unchanged:
+  `step2-3070-existing.txt`, those two files plus
+  `tests/unit/test_document_loud_failure.py`, 319 passed.
