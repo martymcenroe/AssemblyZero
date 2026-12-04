@@ -93,4 +93,4 @@ handler. No version bump (0.1.0).
 
 ## Full unit suite
 
-SUITE_PENDING
+17452 passed, 66 skipped, 7 deselected, 6 xfailed, 37 warnings in 597.29s (0:09:57), exit code 0
