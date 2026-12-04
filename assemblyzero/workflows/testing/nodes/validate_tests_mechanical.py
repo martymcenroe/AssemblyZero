@@ -984,6 +984,9 @@ def _halt_validation_cannot_run(
             "real_test_count": 0,
         },
         "scaffold_attempts": scaffold_attempts + 1,
+        # #3079: replaced, not left as the previous attempt wrote it, so the
+        # state names the reason the run stopped and no other.
+        "scaffold_validation_errors": [message],
         "scaffold_route": "escalate",
         "next_node": "end",
         "error_message": message,
