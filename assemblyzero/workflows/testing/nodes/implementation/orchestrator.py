@@ -95,6 +95,16 @@ from .routing import SMALL_SEAT, select_seat_for_file
 # Issue #644: Prompt size cap for code generation (chars)
 CODE_GEN_PROMPT_CAP = 60_000
 
+#: #3058: the cap on the whole request, in characters: the stable system
+#: prompt (LLD, tests, repo tree, paths, context; #643) plus the per-file
+#: message. 600,000 is the 150,000-token figure at which implement_code
+#: already warns "approaching limit", at four characters a token, so the
+#: prune begins where the warning does and the 180,000-token halt (720,000
+#: characters) stays above it. Not measured on a real request: the [PRUNE]
+#: line prints the figures to read. CODE_GEN_PROMPT_CAP keeps its value
+#: because edit_script_fix.LARGE_FILE_CHARS is half of it.
+CODE_GEN_REQUEST_CAP = 600_000
+
 # Issue #647: Maximum files per batch call
 BATCH_SIZE = 5
 
@@ -1089,6 +1099,17 @@ def implement_code(state: TestingWorkflowState) -> dict[str, Any]:
     batch_failed_specs: list[dict] = []
     if batch_specs:
         print(f"\n    [BATCH] {len(batch_specs)} small files eligible for batching")
+        # #3057: the batch call asks for several files, so it gets the same
+        # stable body under a several-files opening, built once for every
+        # batch of the run. The per-file calls keep stable_system_prompt.
+        batch_system_prompt = build_stable_system_prompt(
+            lld_content=lld_content,
+            repo_structure=repo_structure,
+            path_enforcement_section=path_enforcement_section,
+            test_content=test_content,
+            context_content=state.get("context_content", ""),
+            batch=True,
+        )
         for batch_start in range(0, len(batch_specs), BATCH_SIZE):
             batch = batch_specs[batch_start:batch_start + BATCH_SIZE]
             batch_paths = [s["path"] for s in batch]
@@ -1098,12 +1119,12 @@ def implement_code(state: TestingWorkflowState) -> dict[str, Any]:
 
             with ProgressReporter("Batch generating", interval=15):
                 # #3036: the third member (the verdict) is not used here; any
-                # error falls back to individual calls.
+                # error falls back to individual calls. #3057: no file_path,
+                # which describes one file; the system prompt is supplied.
                 response, api_error, *_verdict = call_claude_for_file(
                     prompt=batch_prompt,
-                    file_path=batch_paths[0],
                     seat=SMALL_SEAT,
-                    system_prompt=stable_system_prompt,
+                    system_prompt=batch_system_prompt,
                 )
 
             if api_error:
@@ -1450,8 +1471,9 @@ def implement_code(state: TestingWorkflowState) -> dict[str, Any]:
             # Create parent directories for new files
             target_path.parent.mkdir(parents=True, exist_ok=True)
 
-        # Check context size
-        token_estimate = estimate_context_tokens(lld_content, completed_files)
+        # Check context size. #3058: the system prompt is counted in place of
+        # the LLD it holds, with the tests and repo tree beside it.
+        token_estimate = estimate_context_tokens(lld_content, completed_files, stable_system_prompt)
         if token_estimate > 180000:
             emit("workflow.halt_and_plan", repo=str(repo_root) if repo_root else "", metadata={"filepath": filepath, "reason": "context_too_large"})
             raise ImplementationError(
@@ -1498,10 +1520,25 @@ def implement_code(state: TestingWorkflowState) -> dict[str, Any]:
                 previous_error=file_error_context,
             )
 
-            # Issue #644: Enforce prompt size cap — use pruned prompt if full exceeds cap
-            if len(prompt) > CODE_GEN_PROMPT_CAP:
-                print(f"        [PRUNE] Prompt {len(prompt):,} -> {len(pruned_prompt):,} chars (cap: {CODE_GEN_PROMPT_CAP:,})")
+            # Issue #644: Enforce prompt size cap — use pruned prompt if full exceeds cap.
+            # #3058: the request is the system prompt plus this message; it is
+            # measured against CODE_GEN_REQUEST_CAP beside the old message cap.
+            request_chars = len(stable_system_prompt) + len(prompt)
+            if len(prompt) > CODE_GEN_PROMPT_CAP or request_chars > CODE_GEN_REQUEST_CAP:
+                pruned_request = len(stable_system_prompt) + len(pruned_prompt)
+                print(
+                    f"        [PRUNE] Request {request_chars:,} -> {pruned_request:,} chars "
+                    f"(message {len(prompt):,} -> {len(pruned_prompt):,}; "
+                    f"caps: message {CODE_GEN_PROMPT_CAP:,}, request {CODE_GEN_REQUEST_CAP:,})"
+                )
                 prompt = pruned_prompt
+                if pruned_request > CODE_GEN_REQUEST_CAP:
+                    print(
+                        f"        [WARN] Request still {pruned_request:,} chars after pruning "
+                        f"(cap {CODE_GEN_REQUEST_CAP:,}): the system prompt "
+                        f"({len(stable_system_prompt):,} chars) is the bulk, and this "
+                        f"guard cannot prune it (#3058)"
+                    )
 
         # #2407: a fix asks for EDITS, not a rebirth. Measured in
         # run-issue1-090001: stingray.py drafted from nothing in 15.9s, then
@@ -1984,9 +2021,12 @@ def example_function():
 
     print(f"    [MOCK] Generated: {impl_path}")
 
+    # #3060: the path is the one written, so the two keys cannot drift.
+    rel = impl_path.relative_to(repo_root).as_posix()
+
     return {
         "implementation_files": [str(impl_path)],
-        "completed_files": [("assemblyzero/issue_{issue_number}_impl.py", mock_content)],
+        "completed_files": [(rel, mock_content)],
         "error_message": "",
         "test_files": state.get("test_files", []),
     }

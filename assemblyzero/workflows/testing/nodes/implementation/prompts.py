@@ -21,6 +21,7 @@ def build_stable_system_prompt(
     path_enforcement_section: str = "",
     test_content: str = "",
     context_content: str = "",
+    batch: bool = False,
 ) -> str:
     """Build the stable system prompt that is identical across all files.
 
@@ -28,17 +29,35 @@ def build_stable_system_prompt(
     prompt caching can reuse it. The system prompt is sent once and cached;
     files 2+ read from cache at 10% cost.
 
+    Issue #3057: the batch call (#647) asks for several files under
+    ``=== FILE: path ===`` markers, so it gets its own opening sentence on
+    the same stable body. Only the first line differs; the batch calls share
+    one cache entry among themselves, not with the per-file calls.
+
     Args:
         lld_content: The full LLD specification.
         repo_structure: Repository directory tree for path grounding.
         path_enforcement_section: Allowed-paths prompt section.
         test_content: Test file content that must pass.
         context_content: Injected architectural context.
+        batch: Open with the several-files instruction of the batch call.
 
     Returns:
         System prompt string containing all stable content.
     """
-    prompt = f"""You are a file generator. You will be given a file to implement from an LLD specification.
+    if batch:
+        opening = (
+            "You are a file generator. You will be given SEVERAL files to "
+            "implement from an LLD specification. Output each one after its "
+            "exact `=== FILE: <path> ===` marker line, each in a single fenced "
+            "code block, in the order given. No prose."
+        )
+    else:
+        opening = (
+            "You are a file generator. You will be given a file to implement "
+            "from an LLD specification."
+        )
+    prompt = f"""{opening}
 
 ## LLD Specification
 
