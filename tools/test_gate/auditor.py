@@ -8,6 +8,7 @@ from __future__ import annotations
 import fnmatch
 import re
 import sys
+from datetime import date, datetime
 from pathlib import Path
 
 from assemblyzero.core import alert
@@ -147,6 +148,23 @@ def parse_audit_block(raw_block: str, source: str = "unknown") -> AuditBlock:
             owner = match.group(4).strip()
             expires_raw = match.group(5).strip()
             expires = expires_raw if expires_raw else None
+            if expires is not None:
+                # #3251: a date the gate cannot read is not evidence the entry is current.
+                try:
+                    date.fromisoformat(expires)
+                except ValueError as exc:
+                    msg = (
+                        f"ERROR: SKIPPED TEST AUDIT entry {test_pattern!r} has an "
+                        f"Expires value that is not an ISO date (YYYY-MM-DD): {expires!r}"
+                    )
+                    print(msg, file=sys.stderr)
+                    alert.alert_operator(
+                        what="Unreadable Expires date in SKIPPED TEST AUDIT block",
+                        where="tools/test_gate/auditor.py:parse_audit_block",
+                        cause=msg,
+                        consequence="refused the audit block; raised ValueError",
+                    )
+                    raise ValueError(msg) from exc
 
             entries.append(
                 AuditEntry(
@@ -165,18 +183,37 @@ def parse_audit_block(raw_block: str, source: str = "unknown") -> AuditBlock:
     )
 
 
+def entry_lapsed(entry: AuditEntry, today: date) -> bool:
+    """Whether an audit entry's Expires date has passed (#3251).
+
+    The date is the last day the justification is accepted. An entry with no
+    date does not lapse. A date that is not ISO raises ValueError.
+    """
+    expires = entry["expires"]
+    if expires is None:
+        return False
+    return date.fromisoformat(expires) < today
+
+
 def validate_audit(
     skipped: list[SkippedTest],
     audit: AuditBlock | None,
+    today: date | None = None,
 ) -> tuple[list[SkippedTest], list[SkippedTest]]:
     """Validate skipped tests against audit block.
 
     Returns (unaudited_tests, unverified_critical_tests).
-    - unaudited: skipped tests with no matching audit entry
+    - unaudited: skipped tests with no matching audit entry, or whose matching
+      entry's Expires date has passed (#3251); each lapse is named on stderr
     - unverified_critical: critical tests matched to UNVERIFIED entries
+
+    ``today`` defaults to the local date.
     """
     if audit is None:
         return (list(skipped), [])
+
+    if today is None:
+        today = datetime.now().astimezone().date()
 
     unaudited: list[SkippedTest] = []
     unverified_critical: list[SkippedTest] = []
@@ -189,6 +226,14 @@ def validate_audit(
                 break
 
         if matched_entry is None:
+            unaudited.append(test)
+        elif entry_lapsed(matched_entry, today):
+            print(
+                f"ERROR: audit entry {matched_entry['test_pattern']!r} for "
+                f"{test['name']} expired on {matched_entry['expires']}; "
+                f"the skip counts as unaudited until the entry is reviewed",
+                file=sys.stderr,
+            )
             unaudited.append(test)
         elif test["is_critical"] and matched_entry["status"] == "UNVERIFIED":
             unverified_critical.append(test)

@@ -390,7 +390,7 @@ class TestWaitForPrLoudFailure:
         monkeypatch.setattr(
             wait_for_pr,
             "fetch",
-            lambda _r, _p: {"mergeable_state": "blocked", "merged": False, "state": "open"},
+            lambda _r, _p, timeout: {"mergeable_state": "blocked", "merged": False, "state": "open"},
         )
         monkeypatch.setattr(wait_for_pr.time, "sleep", lambda _s: None)
         rc = wait_for_pr.main(["--repo", "o/r", "--pr", "42", "--timeout", "0", "--interval", "0"])

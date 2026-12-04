@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 from dataclasses import dataclass
@@ -113,6 +114,11 @@ def atomic_write_template(filepath: Path, content: str) -> Path:
         filepath: Path to template file.
         content: New content to write.
 
+    The new content is written to ``<file>.tmp`` beside the target and renamed
+    onto it with ``os.replace`` (#3253), so a reader sees the old template or
+    the new one, never a truncated one. A failed write removes the temporary
+    file, leaves the target as it was, and raises.
+
     Returns:
         Path to backup file.
     """
@@ -120,8 +126,18 @@ def atomic_write_template(filepath: Path, content: str) -> Path:
     backup_path = filepath.with_suffix(filepath.suffix + ".bak")
     shutil.copy2(filepath, backup_path)
 
-    # Write new content
-    filepath.write_text(content, encoding="utf-8")
+    # Stage the new content in the destination directory, then rename it over the target
+    tmp_path = filepath.with_suffix(filepath.suffix + ".tmp")
+    try:
+        with tmp_path.open("w", encoding="utf-8") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        shutil.copymode(filepath, tmp_path)
+        os.replace(tmp_path, filepath)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
     return backup_path
 

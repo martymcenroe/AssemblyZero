@@ -56,17 +56,39 @@ _EXIT_FOR = {
 }
 
 
-def fetch(repo: str, pr: int) -> dict:
+#: The shortest bound one `gh` call is given, so a call is still made when the
+#: deadline is a moment away (#3257).
+MIN_CALL_SECONDS = 1.0
+
+
+def fetch(repo: str, pr: int, timeout: float | None = None) -> dict | None:
     """The three fields the verdict reads, in one call.
 
     Logs ERROR with return code/stderr or raw payload and alerts on failure,
     returning {} so callers (`poll_verdict`) fail fast on an empty payload.
+
+    ``timeout`` bounds the `gh` call (#3257). A call that does not answer in
+    time is killed, logged and alerted, and returns None: no answer before
+    the bound, which `wait` reports as the timeout it is.
     """
-    result = subprocess.run(
-        ["gh", "api", f"repos/{repo}/pulls/{pr}",
-         "--jq", "{" + ",".join(f"{f}:.{f}" for f in POLL_FIELDS) + "}"],
-        check=False, capture_output=True, text=True, encoding="utf-8", errors="replace",
-    )
+    try:
+        result = subprocess.run(
+            ["gh", "api", f"repos/{repo}/pulls/{pr}",
+             "--jq", "{" + ",".join(f"{f}:.{f}" for f in POLL_FIELDS) + "}"],
+            check=False, capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        cause = f"gh api repos/{repo}/pulls/{pr} did not answer within {timeout:.1f}s"
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="gh api did not answer while polling PR state",
+            where="tools/wait_for_pr.py:fetch",
+            cause=cause,
+            consequence="killed the gh call; wait_for_pr reports the --timeout bound as reached",
+            repo=repo,
+        )
+        return None
     if result.returncode != 0:
         stderr = (getattr(result, "stderr", "") or "").strip()
         cause = f"gh api repos/{repo}/pulls/{pr} failed (rc={result.returncode}): {stderr or 'no stderr'}"
@@ -112,11 +134,19 @@ def wait(
     accept_unstable: bool = False, now=time.time, sleep=time.sleep,
     log=print,
 ) -> tuple[str, dict]:
-    """Poll until a terminal verdict or the bound. Returns (verdict, payload)."""
+    """Poll until a terminal verdict or the bound. Returns (verdict, payload).
+
+    Each `gh` call is given the time left before the deadline (at least
+    MIN_CALL_SECONDS), so a call that hangs ends at the bound (#3257).
+    """
     deadline = now() + timeout
     payload: dict = {}
     while True:
-        payload = fetch(repo, pr)
+        fetched = fetch(repo, pr, timeout=max(deadline - now(), MIN_CALL_SECONDS))
+        if fetched is None:
+            # The call had every second left before the deadline: the bound is reached.
+            return VERDICT_WAIT, payload
+        payload = fetched
         verdict = poll_verdict(payload, accept_unstable=accept_unstable)
         log(f"  {describe(verdict, payload)}")
         if verdict != VERDICT_WAIT:

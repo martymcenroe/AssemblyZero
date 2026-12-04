@@ -30,6 +30,10 @@ if str(_PROJECT_ROOT) not in sys.path:
 
 from assemblyzero.core import alert
 
+#: Coverage percentage below which a verdict counts as low_coverage (#3193);
+#: the figure the report's distribution block always used.
+DEFAULT_COVERAGE_THRESHOLD = 95.0
+
 
 @dataclass
 class VerdictInfo:
@@ -227,9 +231,16 @@ def classify_issue(text: str) -> list[tuple[str, str]]:
 
 
 def mine_patterns(
-    verdicts: list[VerdictInfo], min_occurrences: int = 2
+    verdicts: list[VerdictInfo],
+    min_occurrences: int = 2,
+    coverage_threshold: float = DEFAULT_COVERAGE_THRESHOLD,
 ) -> list[Pattern]:
-    """Find recurring patterns across verdicts."""
+    """Find recurring patterns across verdicts.
+
+    ``low_coverage`` is counted from each verdict's parsed coverage figure
+    against ``coverage_threshold`` (#3193), as well as from the prose of its
+    blocking issues.
+    """
     category_counts: Counter[str] = Counter()
     category_examples: dict[str, list[str]] = defaultdict(list)
     category_descriptions: dict[str, str] = {}
@@ -261,6 +272,19 @@ def mine_patterns(
             if len(category_examples[category]) < 5:
                 category_examples[category].append(
                     f"{v.issue_id}: {len(v.missing_tests)} missing scenarios"
+                )
+
+        # The coverage figure the verdict states, against the threshold (#3193)
+        if v.coverage_pct is not None and v.coverage_pct < coverage_threshold:
+            category = "low_coverage"
+            if category not in seen_categories:
+                category_counts[category] += 1
+                seen_categories.add(category)
+                category_descriptions[category] = "Requirement coverage below threshold"
+            if len(category_examples[category]) < 5:
+                category_examples[category].append(
+                    f"{v.issue_id}: coverage {v.coverage_pct:.1f}% "
+                    f"below {coverage_threshold:g}%"
                 )
 
     # Build patterns above threshold
@@ -314,7 +338,9 @@ def _suggest_ponder_rule(category: str) -> str | None:
 
 
 def format_report(
-    verdicts: list[VerdictInfo], patterns: list[Pattern]
+    verdicts: list[VerdictInfo],
+    patterns: list[Pattern],
+    coverage_threshold: float = DEFAULT_COVERAGE_THRESHOLD,
 ) -> str:
     """Format the mining results as a human-readable report."""
     lines = [
@@ -340,7 +366,10 @@ def format_report(
             f"- Average: {avg_coverage:.1f}%",
             f"- Min: {min(coverages):.1f}%",
             f"- Max: {max(coverages):.1f}%",
-            f"- Below 95%: {sum(1 for c in coverages if c < 95)}",
+            (
+                f"- Below {coverage_threshold:g}%: "
+                f"{sum(1 for c in coverages if c < coverage_threshold)}"
+            ),
             "",
         ])
 
@@ -416,6 +445,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Minimum occurrences to report a pattern (default: 2)",
     )
     parser.add_argument(
+        "--coverage-threshold",
+        type=float,
+        default=DEFAULT_COVERAGE_THRESHOLD,
+        help=(
+            "Coverage percentage below which a verdict counts as low_coverage "
+            f"(default: {DEFAULT_COVERAGE_THRESHOLD:g})"
+        ),
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Print report to stdout (default behavior)",
@@ -467,10 +505,16 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Parsed {len(verdicts)} verdicts successfully")
 
     # Mine patterns
-    patterns = mine_patterns(verdicts, min_occurrences=args.min_occurrences)
+    patterns = mine_patterns(
+        verdicts,
+        min_occurrences=args.min_occurrences,
+        coverage_threshold=args.coverage_threshold,
+    )
 
     # Format report
-    report = format_report(verdicts, patterns)
+    report = format_report(
+        verdicts, patterns, coverage_threshold=args.coverage_threshold
+    )
 
     if args.output:
         Path(args.output).write_text(report, encoding="utf-8")
