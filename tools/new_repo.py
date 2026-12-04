@@ -72,6 +72,14 @@ except ImportError:
     sys.path.insert(0, str(Path(__file__).parent))
     from _npm_manifest import dirs_missing_test_script
 
+# #3222: standard 0016's `required_status_checks.strict`, held once and shared
+# with every tool that PUTs a branch-protection body.
+try:
+    from _branch_protection import REQUIRED_STATUS_CHECKS_STRICT
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).parent))
+    from _branch_protection import REQUIRED_STATUS_CHECKS_STRICT
+
 # The App JWT the pr-sentinel installation check sends (#1822). One copy of
 # the minting code, shared with tools/store_pr_sentinel_app_key.py (#4791).
 # Called through the module, so a test patches it in one place.
@@ -2322,7 +2330,7 @@ def configure_branch_protection(github_user: str, repo_name: str, pat: str) -> b
 
     body = {
         "required_status_checks": {
-            "strict": False,
+            "strict": REQUIRED_STATUS_CHECKS_STRICT,
             "contexts": ["pr-sentinel / issue-reference"],
         },
         "enforce_admins": True,
