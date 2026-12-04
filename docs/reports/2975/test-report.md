@@ -27,4 +27,4 @@ New tests, the existing tests of the four modules (`test_analyze_codebase.py`, `
 
 ## Full unit suite
 
-`PYTHONUNBUFFERED=1 poetry run pytest tests/unit/ -q`, log `data/batch-2975-full-suite.txt`: SUITE_FIGURES_PENDING.
+`PYTHONUNBUFFERED=1 poetry run pytest tests/unit/ -q`, log `data/batch-2975-full-suite.txt`, run once on commit 29fe7316: 17156 passed, 0 failed, 66 skipped, 7 deselected, 6 xfailed, in 599.25 s; exit code 0.
