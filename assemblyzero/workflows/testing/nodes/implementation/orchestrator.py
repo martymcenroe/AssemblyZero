@@ -707,6 +707,12 @@ def validate_files_to_modify(
     return errors
 
 
+#: #3054: the bound on came_from_base's git query, in seconds. The same value
+#: as SUBPROCESS_TIMEOUT in nodes/cleanup_helpers.py, the bound on that
+#: module's gh and git calls.
+GIT_QUERY_TIMEOUT_SECONDS: int = 10
+
+
 def came_from_base(repo_root: Path, filepath: str) -> bool:
     """Is this path TRACKED, i.e. inherited from the base branch? (#2032)
 
@@ -725,11 +731,33 @@ def came_from_base(repo_root: Path, filepath: str) -> bool:
     reading it as "untracked" would resume past a base file (standard 0034):
     an ERROR line names the path and git's stderr, and CalledProcessError is
     raised.
+
+    #3054: the call is bounded by GIT_QUERY_TIMEOUT_SECONDS, because a
+    concurrent git holding the index lock on a shared checkout would otherwise
+    stall N4 before any model call, with no output. A timeout, and a git that
+    is not on PATH, leave the question unanswered for the same reason exit 128
+    does: an ERROR line names the path and the cause, and the original
+    exception is re-raised. Neither is answered False.
     """
     command = ["git", "ls-files", "--error-unmatch", "--", filepath]
-    result = subprocess.run(
-        command, cwd=str(repo_root), capture_output=True, text=True, check=False,
-    )
+    try:
+        result = subprocess.run(
+            command, cwd=str(repo_root), capture_output=True, text=True,
+            check=False, timeout=GIT_QUERY_TIMEOUT_SECONDS,
+        )
+    except (subprocess.TimeoutExpired, FileNotFoundError) as exc:
+        cause = (
+            f"timed out after {GIT_QUERY_TIMEOUT_SECONDS}s"
+            if isinstance(exc, subprocess.TimeoutExpired)
+            else f"git not found on PATH ({exc})"
+        )
+        print(
+            f"ERROR [N4] git ls-files could not say whether {filepath} is tracked "
+            f"in {repo_root} ({cause}). N4 stops: without the answer it "
+            f"cannot tell the base's files from this run's own.",
+            file=sys.stderr, flush=True,
+        )
+        raise
     if result.returncode == 0:
         return True
     if result.returncode == 1:
