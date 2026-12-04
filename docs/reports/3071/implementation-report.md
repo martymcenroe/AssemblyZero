@@ -78,7 +78,7 @@ Not built: repair or enumeration of the c/p pairs already in `docs/skills/`
 
 1. Issue 5015: collapsing runs of hyphens changes the filename of a feature name with a run of hyphens or spaces (`"a   b"` was written as `0907-a---b.md`, now `0907-a-b.md`), as issue 3069 did for the wiki page. No existing test pinned such a runbook name.
 2. Issue 3071: two existing pins changed with the output, each as strict as before: `tests/unit/test_runbook_template_loud_failure.py` line 74 now pins `| Python 3.11+ |  |` and `tests/unit/test_testing_workflow.py` line 4292 now pins `| Docker running |  |`, where each pinned `` `verify` `` in the Check cell.
-
+3. Issue 3074: four existing direct callers in tests now pass `doc_num=907` (what `get_next_doc_number` gives an empty directory), with their assertions unchanged: three in `tests/unit/test_testing_workflow.py` (`test_generate_cli_doc`, `test_generate_prompt_doc`, `test_cp_docs_cli_extracts_commands`) and the `_generate` helper of `tests/unit/test_cp_docs_template_loud_failure.py`. The order's Decisions item 4 says "six call sites"; its Files section names these four, and four is what exists and what changed.
 ## Not built
 
 A shared filename sanitizer for the wiki page and the runbook. Dropping the

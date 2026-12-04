@@ -32,6 +32,9 @@ def get_next_doc_number(docs_dir: Path) -> int:
 
     Returns:
         Next available documentation number.
+
+    Called once per c/p pair, by the caller, before either document exists
+    (#3074); the generators take the number as ``doc_num``.
     """
     if not docs_dir.exists():
         return 907  # Start after existing docs
@@ -102,6 +105,8 @@ def generate_cli_doc(
     issue_number: int,
     repo_root: Path,
     implementation_files: list[str] | None = None,
+    *,
+    doc_num: int,
 ) -> Path:
     """Generate CLI documentation (c document).
 
@@ -111,6 +116,9 @@ def generate_cli_doc(
         issue_number: GitHub issue number.
         repo_root: Repository root path.
         implementation_files: List of implementation file paths.
+        doc_num: The pair's shared number, taken once by the caller before
+            either document exists and passed to both generators, so the c
+            and p documents share it and each links to the other (#3074).
 
     Returns:
         Path to generated CLI doc.
@@ -135,7 +143,6 @@ def generate_cli_doc(
     skills_dir = repo_root / "docs" / "skills"
     skills_dir.mkdir(parents=True, exist_ok=True)
 
-    doc_num = get_next_doc_number(skills_dir)
     filename = tool_name.lower().replace(" ", "-").replace("/", "-")
     filename = re.sub(r"[^a-z0-9-]", "", filename)
     doc_path = skills_dir / f"{doc_num}c-{filename}-cli.md"
@@ -216,6 +223,8 @@ def generate_prompt_doc(
     issue_number: int,
     repo_root: Path,
     implementation_files: list[str] | None = None,
+    *,
+    doc_num: int,
 ) -> Path:
     """Generate Prompt documentation (p document).
 
@@ -225,6 +234,8 @@ def generate_prompt_doc(
         issue_number: GitHub issue number.
         repo_root: Repository root path.
         implementation_files: List of implementation file paths.
+        doc_num: The pair's shared number, the one ``generate_cli_doc`` was
+            given (#3074).
 
     Returns:
         Path to generated Prompt doc.
@@ -232,7 +243,6 @@ def generate_prompt_doc(
     skills_dir = repo_root / "docs" / "skills"
     skills_dir.mkdir(parents=True, exist_ok=True)
 
-    doc_num = get_next_doc_number(skills_dir)
     filename = tool_name.lower().replace(" ", "-").replace("/", "-")
     filename = re.sub(r"[^a-z0-9-]", "", filename)
     doc_path = skills_dir / f"{doc_num}p-{filename}-prompt.md"

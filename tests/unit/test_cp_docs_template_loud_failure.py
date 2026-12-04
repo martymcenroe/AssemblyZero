@@ -28,6 +28,7 @@ LLD = (
 def _generate(tmp_path, lld: str):
     return cp_docs.generate_cli_doc(
         tool_name="Test Tool", lld_content=lld, issue_number=42, repo_root=tmp_path,
+        doc_num=907,
     )
 
 
