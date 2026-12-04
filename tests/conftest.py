@@ -207,21 +207,36 @@ def gate_backoff_waits(monkeypatch):
     yield waits
 
 
+#: The unit tier, resolved once. Every file under it, at any depth, is guarded.
+UNIT_TIER = (Path(__file__).resolve().parent / "unit").resolve()
+
+
+def in_unit_tier(path) -> bool:
+    """Whether a test file sits anywhere under `tests/unit/` (#3281).
+
+    The subtree, not the immediate parent: `tests/unit/test_death/x.py` is a
+    unit test. Resolved against the real `tests/unit` directory, so a folder
+    named `unit` somewhere else in a path does not count.
+    """
+    return Path(str(path)).resolve().is_relative_to(UNIT_TIER)
+
+
 @pytest.fixture(autouse=True)
 def no_live_model_calls(request, monkeypatch):
     """A unit test that reaches a real model call fails instantly (#2703).
 
-    Scoped to `tests/unit/` by path. The integration and e2e tiers exist to call
-    real services and are left alone; a unit test that genuinely needs a model
-    belongs in one of them, and the refusal says so.
+    Scoped to `tests/unit/` and every folder under it, by path (#3281: it used
+    to read only the immediate parent, so the subfolders ran unguarded). The
+    integration and e2e tiers exist to call real services and are left alone;
+    a unit test that genuinely needs a model belongs in one of them, and the
+    refusal says so.
 
     Autouse and unconditional inside that directory, because the incident it
     guards is a test whose author believed the transport was stubbed. A guard
     you have to remember to ask for protects the cases you already thought
     about.
     """
-    path = Path(str(request.node.fspath))
-    if path.parent.name != "unit":
+    if not in_unit_tier(request.node.fspath):
         yield
         return
     from tests.model_call_guard import install

@@ -199,9 +199,46 @@ class TestLogToShard:
         assert len(lines) == 3
 
 
+def _any_entry() -> ReviewLogEntry:
+    return create_log_entry(
+        node="test",
+        model="gemini-3-pro-preview",
+        model_verified="gemini-3-pro-preview",
+        issue_id=1,
+        verdict="APPROVED",
+        critique="",
+        tier_1_issues=[],
+        raw_response="",
+        duration_ms=0,
+        credential_used="",
+        rotation_occurred=False,
+        attempts=1,
+    )
+
+
 class TestFailClosed:
     """Test 060: Fail-closed on unwritable."""
 
+    def test_raises_when_the_shard_cannot_be_opened(self, tmp_path: Path) -> None:
+        """A write failure propagates on every platform (#3286).
+
+        The shard's path is taken by a directory, so opening it to append
+        fails with an OSError on POSIX and Windows alike -- no permission
+        bits involved. `log` must let it through rather than drop the entry.
+        """
+        log = ReviewAuditLog(repo_root=tmp_path)
+        log.shard_file.mkdir(parents=True)
+
+        with pytest.raises(OSError):
+            log.log(_any_entry())
+
+        assert list(log.shard_file.iterdir()) == []
+
+    @pytest.mark.skipif(
+        os.name == "nt",
+        reason="POSIX permission bits; test_raises_when_the_shard_cannot_be_opened "
+        "covers fail-closed on every platform (#3286)",
+    )
     def test_raises_on_unwritable_directory(self, tmp_path: Path) -> None:
         """Should raise OSError when directory is not writable."""
         # Create a read-only directory
@@ -220,28 +257,12 @@ class TestFailClosed:
             log = ReviewAuditLog(repo_root=readonly_dir)
 
             # Make directory read-only
-            if os.name != "nt":  # Skip on Windows (permissions work differently)
-                os.chmod(logs_dir, 0o444)
-
-                entry = create_log_entry(
-                    node="test",
-                    model="gemini-3-pro-preview",
-                    model_verified="gemini-3-pro-preview",
-                    issue_id=1,
-                    verdict="APPROVED",
-                    critique="",
-                    tier_1_issues=[],
-                    raw_response="",
-                    duration_ms=0,
-                    credential_used="",
-                    rotation_occurred=False,
-                    attempts=1,
-                )
-
+            os.chmod(logs_dir, 0o444)
+            try:
                 with pytest.raises(OSError):
-                    log.log(entry)
-
-                # Restore permissions for cleanup
+                    log.log(_any_entry())
+            finally:
+                # Restore permissions for cleanup, whether or not it raised
                 os.chmod(logs_dir, 0o755)
 
 

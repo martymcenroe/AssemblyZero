@@ -73,14 +73,17 @@ def test_issue_workflow_mock_no_api_credentials_required(
     result = run_workflow_to_completion(
         config=issue_workflow_config,
         workspace=issue_workspace,
+        api_call_tracker=api_call_tracker,
     )
 
     assert result["exit_status"] == "success", (
         f"Workflow failed without API credentials: "
         f"{result['final_state'].get('error_message', 'unknown')}"
     )
+    assert result["api_calls_made"] == len(api_call_tracker)
     assert result["api_calls_made"] == 0, (
-        f"Expected 0 API calls in mock mode, got {result['api_calls_made']}"
+        f"Expected 0 API calls in mock mode, got {result['api_calls_made']}: "
+        f"{api_call_tracker}"
     )
 
 
