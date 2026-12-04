@@ -9,7 +9,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from assemblyzero.workflows.testing.audit import _e2e_status_label
+from assemblyzero.workflows.testing.audit import _e2e_status_label, next_file_number
 
 
 def generate_lessons_learned(
@@ -29,11 +29,11 @@ def generate_lessons_learned(
     Returns:
         Path to generated lessons learned file.
     """
-    # Get next file number in audit dir
-    file_num = 1
-    if audit_dir.exists():
-        existing = list(audit_dir.glob("*-lessons-learned.md"))
-        file_num = len(existing) + 1
+    # #3073: the audit directory's shared sequence, as every sibling numbers
+    # its file. A count of lessons files reused a survivor's number once one
+    # was deleted. `is_dir()` is the helper's own test: it raises on a missing
+    # directory (ADR 0236), and the write below fails there as it always has.
+    file_num = next_file_number(audit_dir) if audit_dir.is_dir() else 1
 
     lessons_path = audit_dir / f"{file_num:03d}-lessons-learned.md"
 

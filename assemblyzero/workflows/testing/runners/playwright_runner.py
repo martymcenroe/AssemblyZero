@@ -98,6 +98,9 @@ class PlaywrightRunner(BaseTestRunner):
             ]
         }
 
+        #3066: `results` holds one entry per attempt, so a test's outcome is
+        its last attempt, counted once; a test with no attempt is one error.
+
         #3065: the report is read from `raw_output`, the run's stdout, as the
         first JSON object that carries `suites`; `stderr` (npx's warnings,
         Playwright's browser-launch notices) is kept in the result's
@@ -167,19 +170,24 @@ class PlaywrightRunner(BaseTestRunner):
 
         for spec in suite.get("specs", []):
             for test in spec.get("tests", []):
-                for result in test.get("results", []):
-                    status = result.get("status", "")
-                    if status == "passed" or status == "expected":
-                        passed += 1
-                    elif status == "failed" or status == "unexpected":
-                        failed += 1
-                    elif status == "skipped":
-                        skipped += 1
-                    elif status == "timedOut":
-                        errors += 1
-                    else:
-                        # Unknown status
-                        errors += 1
+                # #3066: one entry per attempt; the test is its last attempt.
+                results = test.get("results", [])
+                if not results:
+                    # Recorded and never attempted: an error, never nothing.
+                    errors += 1
+                    continue
+                status = results[-1].get("status", "")
+                if status == "passed" or status == "expected":
+                    passed += 1
+                elif status == "failed" or status == "unexpected":
+                    failed += 1
+                elif status == "skipped":
+                    skipped += 1
+                elif status == "timedOut":
+                    errors += 1
+                else:
+                    # Unknown status
+                    errors += 1
 
         # Recurse into nested suites
         for child_suite in suite.get("suites", []):
