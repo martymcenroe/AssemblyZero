@@ -6,6 +6,7 @@ Generates CLI (c) and Prompt (p) documentation pairs following:
 docs/standards/0008-documentation-convention.md
 """
 
+import ast
 import logging
 import re
 import sys
@@ -16,6 +17,10 @@ logger = logging.getLogger(__name__)
 #: The command words a line of an LLD's shell block must start with to be
 #: read as the tool's command. Closed.
 _COMMAND_WORDS = ("poetry", "python", "npm", "gh", "git", "pytest")
+
+#: The c document's Common Options section when no option could be derived
+#: from the implementation files (#3075).
+_NO_OPTIONS = "*Options could not be derived from the implementation; run `--help`.*"
 
 
 def _loud(message: str) -> None:
@@ -56,7 +61,8 @@ def extract_commands_from_lld(lld_content: str) -> list[tuple[str, str]]:
         lld_content: Full LLD markdown content.
 
     Returns:
-        List of (command, description) tuples.
+        List of (command, description) tuples. The LLD gives no description,
+        so each is empty (#3075; it was the placeholder "Command from LLD").
     """
     commands = []
 
@@ -71,7 +77,7 @@ def extract_commands_from_lld(lld_content: str) -> list[tuple[str, str]]:
                 continue
             # Extract commands (simple heuristic)
             if any(line.startswith(cmd) for cmd in _COMMAND_WORDS):
-                commands.append((line, "Command from LLD"))
+                commands.append((line, ""))
 
     return commands[:10]  # Limit
 
@@ -99,6 +105,75 @@ def extract_usage_examples(lld_content: str) -> list[str]:
     return examples
 
 
+def _argparse_options(
+    implementation_files: list[str] | None, repo_root: Path
+) -> list[tuple[str, str]]:
+    """The ``add_argument`` calls in the listed ``.py`` files, as table rows.
+
+    The walk ``_addoption_flags`` (``nodes/implementation/parsers.py``) makes
+    for pytest options, here for argparse ones (#3075). Each call with a
+    string-constant positional name is a row: all those names, each in
+    backticks, joined ``", "``, and its ``help=`` string (on one line, a
+    pipe escaped) or an empty description; rows keep each file's source
+    order. A relative path is read
+    under ``repo_root``, an absolute one as given. A path not ending ``.py`` is
+    not read, and a listed ``.py`` path with no file contributes nothing; with
+    no row the documents say the options could not be derived.
+
+    Raises:
+        ValueError: naming the file and line, after an ERROR line, when a
+            listed ``.py`` file does not parse: its options cannot be read,
+            and "no options" would be a guess (ADR 0236, the
+            ``_addoption_flags`` rule).
+    """
+    rows: list[tuple[str, str]] = []
+    for listed in implementation_files or []:
+        if not str(listed).endswith(".py"):
+            continue
+        path = Path(listed)
+        if not path.is_absolute():
+            path = repo_root / path
+        if not path.is_file():
+            continue
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        except SyntaxError as exc:
+            message = (
+                f"{path} does not parse (line {exc.lineno}: {exc.msg}); its "
+                f"argparse options cannot be read for the c/p documents"
+            )
+            _loud(message)
+            raise ValueError(message) from exc
+        found: list[tuple[int, int, str, str]] = []
+        for node in ast.walk(tree):
+            if not (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "add_argument"
+            ):
+                continue
+            names = [
+                arg.value for arg in node.args
+                if isinstance(arg, ast.Constant) and isinstance(arg.value, str)
+            ]
+            if not names:
+                continue
+            help_text = ""
+            for keyword in node.keywords:
+                if (
+                    keyword.arg == "help"
+                    and isinstance(keyword.value, ast.Constant)
+                    and isinstance(keyword.value.value, str)
+                ):
+                    # One table row: whitespace runs, line breaks included,
+                    # become one space and a pipe is escaped.
+                    help_text = " ".join(keyword.value.value.split()).replace("|", "\\|")
+            cell = ", ".join(f"`{name}`" for name in names)
+            found.append((node.lineno, node.col_offset, cell, help_text))
+        rows.extend((cell, help_text) for _, _, cell, help_text in sorted(found))
+    return rows
+
+
 def generate_cli_doc(
     tool_name: str,
     lld_content: str,
@@ -115,7 +190,8 @@ def generate_cli_doc(
         lld_content: Full LLD markdown content.
         issue_number: GitHub issue number.
         repo_root: Repository root path.
-        implementation_files: List of implementation file paths.
+        implementation_files: List of implementation file paths; the
+            ``.py`` ones are read for the Common Options table (#3075).
         doc_num: The pair's shared number, taken once by the caller before
             either document exists and passed to both generators, so the c
             and p documents share it and each links to the other (#3074).
@@ -127,7 +203,9 @@ def generate_cli_doc(
         ValueError: naming the tool, the issue and what was searched, after
             an ERROR line and before anything is written, when the LLD shows
             no command (ADR 0236). The document used to carry an invented
-            Quick Reference row and usage block in their place.
+            Quick Reference row and usage block in their place. Also, naming
+            the file, when a listed ``.py`` file does not parse
+            (``_argparse_options``).
     """
     # Extract info from LLD
     commands = extract_commands_from_lld(lld_content)
@@ -139,6 +217,10 @@ def generate_cli_doc(
         )
         _loud(message)
         raise ValueError(message)
+
+    # #3075: the options come from the implementation's add_argument calls;
+    # the table held --help, --issue N and --auto for every tool.
+    options = _argparse_options(implementation_files, repo_root)
 
     skills_dir = repo_root / "docs" / "skills"
     skills_dir.mkdir(parents=True, exist_ok=True)
@@ -164,6 +246,8 @@ def generate_cli_doc(
         "---",
         "",
         "## Quick Reference",
+        "",
+        "*The LLD gives these commands without descriptions.*",
         "",
         "| Command | Description |",
         "|---------|-------------|",
@@ -192,11 +276,15 @@ def generate_cli_doc(
         "",
         "### 2. Common Options",
         "",
-        "| Option | Description |",
-        "|--------|-------------|",
-        "| `--help` | Show help message |",
-        "| `--issue N` | Specify issue number |",
-        "| `--auto` | Auto mode (no prompts) |",
+    ])
+
+    if options:
+        content_parts.extend(["| Option | Description |", "|--------|-------------|"])
+        content_parts.extend(f"| {names} | {desc} |" for names, desc in options)
+    else:
+        content_parts.append(_NO_OPTIONS)
+
+    content_parts.extend([
         "",
         "---",
         "",
@@ -233,13 +321,26 @@ def generate_prompt_doc(
         lld_content: Full LLD markdown content.
         issue_number: GitHub issue number.
         repo_root: Repository root path.
-        implementation_files: List of implementation file paths.
+        implementation_files: List of implementation file paths; the
+            ``.py`` ones are read for an ``--auto`` option (#3075).
         doc_num: The pair's shared number, the one ``generate_cli_doc`` was
             given (#3074).
 
     Returns:
         Path to generated Prompt doc.
+
+    Raises:
+        ValueError: naming the file, after an ERROR line and before anything
+            is written, when a listed ``.py`` file does not parse
+            (``_argparse_options``).
     """
+    # #3075: the auto-mode query and tip are written only for a tool whose
+    # implementation defines --auto; they were written for every tool.
+    has_auto = any(
+        "`--auto`" in names.split(", ")
+        for names, _ in _argparse_options(implementation_files, repo_root)
+    )
+
     skills_dir = repo_root / "docs" / "skills"
     skills_dir.mkdir(parents=True, exist_ok=True)
 
@@ -278,11 +379,6 @@ def generate_prompt_doc(
         "",
         f'> "Run {tool_name.lower()} for issue #{issue_number}"',
         "",
-        "Claude will:",
-        "1. Load the relevant configuration",
-        "2. Execute the workflow",
-        "3. Report results",
-        "",
     ]
 
     if examples:
@@ -303,7 +399,10 @@ def generate_prompt_doc(
         "",
         f'- "What does {tool_name.lower()} do?"',
         '- "Show me the available options"',
-        '- "Run in auto mode"',
+    ])
+    if has_auto:
+        content_parts.append('- "Run in auto mode"')
+    content_parts.extend([
         '- "What happened during the last run?"',
         "",
         "---",
@@ -311,7 +410,10 @@ def generate_prompt_doc(
         "## Tips",
         "",
         f"- Be specific about issue numbers when using {tool_name}",
-        "- Use auto mode for unattended operation",
+    ])
+    if has_auto:
+        content_parts.append("- Use auto mode for unattended operation")
+    content_parts.extend([
         "- Review the output for errors before proceeding",
         "",
         "---",
