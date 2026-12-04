@@ -24,12 +24,6 @@ pytestmark = pytest.mark.integration
 
 # Fixtures for mocking
 @pytest.fixture
-def mock_external_service():
-    """Mock external service for isolation."""
-    yield None
-
-
-@pytest.fixture
 def mock_credentials():
     """Mock credentials for testing."""
     return ["key1", "key2", "key3"]

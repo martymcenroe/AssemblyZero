@@ -5,21 +5,50 @@ Issue #352: Multi-Model Adversarial Testing Node (Gemini vs Claude)
 
 
 from assemblyzero.workflows.testing.adversarial_prompts import (
+    MAX_ADVERSARIAL_TEST_CASES,
+    NO_MOCK_REMINDER,
+    NO_MOCK_RULES,
     build_adversarial_analysis_prompt,
     build_adversarial_system_prompt,
 )
 
 
+def _section_lines(prompt: str, heading: str) -> list[str]:
+    """The lines under ``heading`` up to the next blank line."""
+    lines = prompt.splitlines()
+    start = lines.index(heading) + 1
+    section = []
+    for line in lines[start:]:
+        if not line.strip():
+            break
+        section.append(line)
+    return section
+
+
+def _analysis_prompt() -> str:
+    return build_adversarial_analysis_prompt(
+        implementation_code="x",
+        lld_content="y",
+        existing_tests="z",
+        adversarial_patterns=[],
+    )
+
+
 class TestBuildAdversarialSystemPrompt:
     """Tests for build_adversarial_system_prompt (T180)."""
 
+    def test_no_mock_rules_say_never(self):
+        """#3315: the rule's wording is pinned, so a rewrite permitting mocks fails here."""
+        assert NO_MOCK_RULES == (
+            "NEVER generate mocks, stubs, fakes, or monkey-patches in your test code",
+            "NEVER use unittest.mock, MagicMock, Mock, AsyncMock, @patch, or monkeypatch",
+        )
+
     def test_no_mock_enforcement(self):
-        """T180: System prompt explicitly forbids mocks."""
-        prompt = build_adversarial_system_prompt()
-        assert "NEVER" in prompt
-        assert "mock" in prompt.lower()
-        assert "MagicMock" in prompt
-        assert "monkeypatch" in prompt
+        """T180, #3315: each no-mock rule is a bullet of the CRITICAL CONSTRAINTS."""
+        constraints = _section_lines(build_adversarial_system_prompt(), "CRITICAL CONSTRAINTS:")
+        for rule in NO_MOCK_RULES:
+            assert f"- {rule}" in constraints, constraints
 
     def test_requires_four_categories(self):
         """System prompt requires all four analysis categories."""
@@ -47,10 +76,14 @@ class TestBuildAdversarialSystemPrompt:
         assert "high" in prompt
         assert "medium" in prompt
 
-    def test_max_test_cases_mentioned(self):
-        """System prompt mentions maximum test case limit."""
+    def test_max_test_cases_stated_from_cap(self):
+        """#3315: the one sentence stating the limit states the cap, and the cap is 15."""
         prompt = build_adversarial_system_prompt()
-        assert "15" in prompt
+        prefix = "Generate a maximum of "
+        stated = [line for line in prompt.splitlines() if line.startswith(prefix)]
+        assert len(stated) == 1, stated
+        number = stated[0].removeprefix(prefix).split(" ", 1)[0]
+        assert int(number) == MAX_ADVERSARIAL_TEST_CASES == 15
 
     def test_no_markdown_code_blocks_instruction(self):
         """System prompt instructs not to wrap in markdown code blocks."""
@@ -170,14 +203,15 @@ class TestBuildAdversarialAnalysisPrompt:
             assert pattern in prompt
 
     def test_no_mock_reminder(self):
-        """Prompt includes a reminder about no mocks."""
-        prompt = build_adversarial_analysis_prompt(
-            implementation_code="x",
-            lld_content="y",
-            existing_tests="z",
-            adversarial_patterns=[],
-        )
-        assert "mock" in prompt.lower() or "NO mock" in prompt
+        """#3315: the no-mock reminder is a bullet of IMPORTANT REMINDERS, worded as pinned."""
+        assert NO_MOCK_REMINDER == "NO mocks, stubs, fakes, or monkey-patches"
+        reminders = _section_lines(_analysis_prompt(), "IMPORTANT REMINDERS:")
+        assert f"- {NO_MOCK_REMINDER}" in reminders, reminders
+
+    def test_max_test_cases_reminder_states_cap(self):
+        """#3315: the analysis prompt's limit is the same cap as the system prompt's."""
+        reminders = _section_lines(_analysis_prompt(), "IMPORTANT REMINDERS:")
+        assert f"- Maximum {MAX_ADVERSARIAL_TEST_CASES} test cases" in reminders, reminders
 
     def test_instructions_section(self):
         """Prompt includes instructions section."""

@@ -23,12 +23,6 @@ from assemblyzero.nodes.check_type_renames import (
 
 # Fixtures
 @pytest.fixture
-def mock_external_service():
-    """Mock external service for isolation."""
-    yield None
-
-
-@pytest.fixture
 def sample_diff_class_removed():
     """Diff with a removed class."""
     return """--- a/mymodule.py
@@ -317,7 +311,7 @@ def test_050(mock_run):
 
 
 @patch('subprocess.run')
-def test_060(mock_run, mock_external_service):
+def test_060(mock_run):
     """Exclude docs | Auto | Usage in `docs/api.md` | Not reported | No false positive"""
     mock_run.return_value = Mock(
         returncode=0,
@@ -395,7 +389,7 @@ def test_100():
 
 
 @patch('subprocess.run')
-def test_110(mock_run, mock_external_service):
+def test_110(mock_run):
     """Timeout enforcement | Auto | Mock slow grep (>10s) | TimeoutError raised | Fail-safe works"""
     import subprocess
     

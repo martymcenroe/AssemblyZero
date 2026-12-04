@@ -99,19 +99,44 @@ def test_workflow_integration_smoke_after_green(tmp_path):
 
 
 @pytest.mark.integration
-def test_integration_smoke_test_no_entry_points(tmp_path):
-    """test_integration_smoke_test_no_entry_points | Passes when no entry points found | RED"""
-    # TDD: Arrange
+def test_integration_smoke_test_no_tools_dir_halts(tmp_path, operator_alerts):
+    """#3289: a project_root with no tools/ executes nothing, so the gate is not green."""
     state: SmokeTestState = {
         "smoke_test_enabled": True,
         "smoke_test_results": [],
         "smoke_test_passed": False,
         "project_root": tmp_path,
     }
-    
-    # TDD: Act
+
     result = integration_smoke_test(state)
-    
-    # TDD: Assert
-    assert result["smoke_test_passed"] is True
-    assert len(result["smoke_test_results"]) == 0
+
+    assert result["smoke_test_passed"] is False
+    assert "tools/ directory missing" in result["error_message"]
+    assert result["smoke_test_results"] == []
+    assert len(operator_alerts) == 1
+
+
+@pytest.mark.integration
+def test_integration_smoke_test_no_entry_points_halts(tmp_path, operator_alerts):
+    """#3289: tools/ holding no run_*.py executes nothing, so the gate is not green.
+
+    The shape #3289 measured on the speedrun target: a tools/ directory whose
+    only script does not match run_*.py.
+    """
+    tools_dir = tmp_path / "tools"
+    tools_dir.mkdir()
+    (tools_dir / "visual_contract_render.py").write_text("print('not an entry point')\n")
+    state: SmokeTestState = {
+        "smoke_test_enabled": True,
+        "smoke_test_results": [],
+        "smoke_test_passed": True,
+        "project_root": tmp_path,
+    }
+
+    result = integration_smoke_test(state)
+
+    assert result["smoke_test_passed"] is False
+    assert "No smoke-test entry points" in result["error_message"]
+    assert str(tmp_path) in result["error_message"]
+    assert result["smoke_test_results"] == []
+    assert len(operator_alerts) == 1

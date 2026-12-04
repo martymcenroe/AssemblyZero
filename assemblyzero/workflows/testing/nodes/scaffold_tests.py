@@ -52,6 +52,14 @@ from assemblyzero.workflows.testing.nodes.validate_tests_mechanical import DETER
 from assemblyzero.workflows.testing.runner_registry import get_runner, resolve_framework
 
 
+# What the scaffolded mock_external_service stub raises until it is replaced
+# (#3290).
+MOCK_STUB_MESSAGE = (
+    "mock_external_service is a scaffold stub; implement it or remove it "
+    "from this test's signature"
+)
+
+
 # =============================================================================
 # Issue #335: Data Structures for Parsed LLD Tests
 # =============================================================================
@@ -609,15 +617,18 @@ def generate_test_file_content(
         ])
     lines.append("")
 
-    # Add fixtures if needed
+    # Add fixtures if needed. The stub raises until someone implements it
+    # (#3290): a fixture that yields None while its name, docstring and the
+    # test signatures all claim isolation reads as a finished mock.
     if any(s.get("mock_needed") for s in scenarios):
         lines.extend([
             "# Fixtures for mocking",
             "@pytest.fixture",
             "def mock_external_service():",
-            '    """Mock external service for isolation."""',
-            "    # TODO: Implement mock",
-            "    yield None",
+            '    """Scaffold stub: replace with a real mock before a test using it can pass."""',
+            "    raise NotImplementedError(",
+            f"        {MOCK_STUB_MESSAGE!r}",
+            "    )",
             "",
             "",
         ])

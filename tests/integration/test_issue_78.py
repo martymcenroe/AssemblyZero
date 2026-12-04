@@ -65,12 +65,6 @@ def clean_env() -> Generator[None, None, None]:
         os.environ["ASSEMBLYZERO_WORKFLOW_DB"] = old_value
 
 
-@pytest.fixture
-def mock_external_service():
-    """Mock external service for isolation."""
-    yield None
-
-
 def test_010(temp_git_repo: Path, clean_env: None):
     """
     Per-repo database creation | Auto | Run workflow in git repo |
