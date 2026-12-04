@@ -54,4 +54,4 @@ The five new files against untouched code: 20 failed, 10 passed.
 - `ruff check` on the five touched source files: 11 findings on the branch,
   the same 11 (by file, rule and message) on origin/main; the five new test
   files have none.
-- Full unit suite (`full-suite.txt`): SUITE_PENDING
+- Full unit suite (`full-suite.txt`): 17316 passed, 66 skipped, 7 deselected, 6 xfailed, 0 failed (615.58s, exit 0)
