@@ -12,7 +12,7 @@ Auto-generates documentation artifacts after successful implementation:
 
 import re
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from assemblyzero.workflows.testing.audit import (
@@ -108,6 +108,10 @@ def is_operational_feature(state: TestingWorkflowState) -> bool:
 def is_cli_tool(state: TestingWorkflowState) -> bool:
     """Check if implementation includes a CLI tool.
 
+    Decided on path components (#3023): a file is a CLI entry point when
+    ``tools`` is one of its directory components, never because its name
+    holds the letters ``cli`` (every ``*client*.py`` does) or ``tools``.
+
     Args:
         state: Current workflow state.
 
@@ -115,7 +119,10 @@ def is_cli_tool(state: TestingWorkflowState) -> bool:
         True if c/p documentation should be generated.
     """
     impl_files = state.get("implementation_files", [])
-    return any("tools/" in f or "cli" in f.lower() for f in impl_files)
+    return any(
+        "tools" in PurePosixPath(f.replace("\\", "/")).parts[:-1]
+        for f in impl_files
+    )
 
 
 def should_update_readme(state: TestingWorkflowState) -> bool:
@@ -154,8 +161,15 @@ def extract_feature_name(state: TestingWorkflowState) -> str:
     """
     lld_content = state.get("lld_content", "")
 
-    # Try to extract from title
-    title_match = re.search(r"#\s*(?:\d+\s*-\s*)?(.*?)(?:\n|$)", lld_content)
+    # Try to extract from title. #3025: the first heading (a line that opens
+    # with one to three "#" and a space or tab), never the first "#"
+    # anywhere; "[ \t]*" around the hyphen or en dash, never "\s*", so the
+    # match cannot run across a newline and promote the next line.
+    title_match = re.search(
+        r"^#{1,3}[ \t]+(?:\d+[ \t]*[-–][ \t]*)?(.+)$",
+        lld_content,
+        re.MULTILINE,
+    )
     if title_match:
         title = title_match.group(1).strip()
         # Clean up common prefixes
@@ -185,9 +199,10 @@ def update_readme(state: TestingWorkflowState, repo_root: Path) -> bool:
         repo_root: Repository root path.
 
     Returns:
-        True if README was updated; False when the README already names the
-        feature, or keeps no Features section to add it to (see
-        `_readme_update`).
+        True if README was updated; False when the feature is already
+        listed under the README's Features section ("already listed"), or
+        the README keeps no Features section to add it to ("no Features
+        section"). `_readme_update` says which.
 
     Raises:
         FileNotFoundError: there is no README.md, naming it (ledger 0908,
@@ -205,6 +220,9 @@ def _readme_update(state: TestingWorkflowState, repo_root: Path) -> tuple[bool, 
     215, kept): most READMEs in the fleet, AssemblyZero's among them, have
     none, and N8 decides to update one from keywords in the LLD. It is said
     as that, never as "no update needed".
+
+    "Already listed" is read from the Features list alone (#3026): an entry
+    whose name is the feature's, never the name anywhere in the README.
     """
     readme_path = repo_root / "README.md"
     if not readme_path.is_file():
@@ -218,10 +236,6 @@ def _readme_update(state: TestingWorkflowState, repo_root: Path) -> tuple[bool, 
 
     readme_content = readme_path.read_text(encoding="utf-8")
 
-    # Check if feature already mentioned
-    if feature_name.lower() in readme_content.lower():
-        return False, "no update needed"
-
     # Find Features section and add entry
     features_pattern = r"(##\s*Features\s*\n)(.*?)(?=\n##|\Z)"
     match = re.search(features_pattern, readme_content, re.DOTALL | re.IGNORECASE)
@@ -229,6 +243,21 @@ def _readme_update(state: TestingWorkflowState, repo_root: Path) -> tuple[bool, 
     if match:
         features_header = match.group(1)
         features_content = match.group(2)
+
+        # #3026: already listed means a list item under Features whose name
+        # is the feature's, bold optional and case ignored, followed by the
+        # line's end or a dash or colon. A longer entry name that begins
+        # with it ("- Widget workflow engine") is another entry.
+        entry_pattern = (
+            r"^[ \t]*[-*][ \t]+(?:\*\*)?"
+            + re.escape(feature_name)
+            + r"(?:\*\*)?[ \t]*(?:$|[-:–—])"
+        )
+        if re.search(entry_pattern, features_content, re.MULTILINE | re.IGNORECASE):
+            return False, (
+                f"no update needed: {feature_name} is already listed under Features"
+            )
+
         new_entry = f"- **{feature_name}** - See [Issue #{issue_number}](https://github.com/issues/{issue_number})\n"
 
         # Add at end of features list
