@@ -283,6 +283,9 @@ def _make_stage_result(
     orchestrator's retry loop skips it (Closes #1463). Pass True to force
     a retry attempt. Leave None to use the retry-default (current behavior:
     retry up to max_retries). Only meaningful for status="failed" results.
+    The four stage catch-alls (``except Exception`` in the lld, spec, impl
+    and pr stages) pass False: an unhandled exception is a bug or a
+    permanent condition, never a flake to retry (#2956).
     """
     result: StageResult = StageResult(
         status=status,
@@ -873,6 +876,7 @@ def run_lld_stage(state: OrchestrationState) -> OrchestrationState:
             error_message=cause,
             duration_seconds=time.monotonic() - start_time,
             attempts=1,
+            transient=False,
         )
 
     return update_stage_result(state, stage, result)
@@ -1470,6 +1474,7 @@ def run_spec_stage(state: OrchestrationState) -> OrchestrationState:
             error_message=cause,
             duration_seconds=time.monotonic() - start_time,
             attempts=1,
+            transient=False,
         )
 
     return update_stage_result(state, stage, result)
@@ -2253,6 +2258,7 @@ def run_impl_stage(state: OrchestrationState) -> OrchestrationState:
             error_message=cause,
             duration_seconds=time.monotonic() - start_time,
             attempts=1,
+            transient=False,
         )
 
     return update_stage_result(state, stage, result)
@@ -2486,6 +2492,7 @@ def run_pr_stage(state: OrchestrationState) -> OrchestrationState:
             error_message=cause,
             duration_seconds=time.monotonic() - start_time,
             attempts=1,
+            transient=False,
         )
 
     return update_stage_result(state, stage, result)
