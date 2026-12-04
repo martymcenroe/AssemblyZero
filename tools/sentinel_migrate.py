@@ -3,14 +3,16 @@
 
 Issue #960 / #886 Phase 2.
 
-Per `data/branch-protection-audit.csv`, two repos in the fleet
-(AssemblyZero + sextant) gate branch protection on the legacy
-`issue-reference` check (app_id 15368, GitHub Actions workflow). The
-fleet-standard is `pr-sentinel / issue-reference` (the pr-sentinel App,
+The target set is every repo whose row in `data/branch-protection-audit.csv`
+gates branch protection on the legacy `issue-reference` check (app_id
+15368, GitHub Actions workflow). Another tool regenerates that file, so the
+set is whatever it lists on the day of the run, not a fixed count (#3243).
+The fleet-standard is `pr-sentinel / issue-reference` (the pr-sentinel App,
 whose ID is in config/fleet-ids.json; Cloudflare Worker), which recognizes the `No-Issue:` exemption that
 dependabot and other automated tools rely on.
 
-This script flips both outlier repos to the fleet-standard context.
+This script swaps that one required check for the fleet-standard one on
+each target repo and keeps every other required check (#3242).
 It uses the in-process classic-PAT pattern from #959: the PAT is
 gpg-decrypted inside this Python process, lives only as a local heap
 variable in the with-block, and is consumed by `requests` directly —
@@ -20,15 +22,23 @@ Defensive checks (per repo):
   1. Confirm the repo is in the expected outlier state (currently
      gated on `issue-reference`); refuse to touch repos already on
      the fleet-standard.
-  2. Confirm the worker check (`pr-sentinel / issue-reference`) is
+  2. Refuse a repo whose protection requires other checks besides
+     `issue-reference`, unless `--allow-other-checks` is passed; with it,
+     those checks are carried through the PUT unchanged (#3242).
+  3. Confirm the worker check (`pr-sentinel / issue-reference`) is
      SUCCESS on the latest commit on `main`; refuse to migrate to a
      check that would block all subsequent PRs.
+  4. After the PUT, confirm the required set equals the intended one:
+     every other check kept, `issue-reference` gone, the worker check
+     added (#3242).
 
 Usage:
-    poetry run python tools/sentinel_migrate.py [--dry-run]
+    poetry run python tools/sentinel_migrate.py [--apply] [--allow-other-checks]
 
-`--dry-run` prints the GET → diff → would-PUT plan without making the
-PUT call. Default is live execution.
+Without `--apply` the run is a dry run: it prints the GET → diff →
+would-PUT plan for each repo and makes no PUT call (#3243). `--dry-run` is
+accepted as a no-op alias for that default. `--apply` makes the PUT. The
+run exits 1 when any repo errors or is refused.
 
 The gpg-encrypted PAT must exist at ~/.secrets/classic-pat.gpg.
 gpg-agent prompts on first call and caches the passphrase per its TTL.
@@ -142,8 +152,30 @@ def _fail_missing_field(field: str) -> None:
     raise ValueError(msg)
 
 
+def _existing_checks(rsc: dict[str, Any]) -> list[dict[str, Any]]:
+    """The required checks a GET response lists, in PUT shape.
+
+    Reads `checks` when present, else the legacy `contexts` list, the same
+    order `current_contexts` uses. An entry keeps its app_id only when GitHub
+    reported one.
+    """
+    if rsc.get("checks"):
+        checks: list[dict[str, Any]] = []
+        for c in rsc["checks"]:
+            entry: dict[str, Any] = {"context": c["context"]}
+            if c.get("app_id") is not None:
+                entry["app_id"] = c["app_id"]
+            checks.append(entry)
+        return checks
+    return [{"context": c} for c in (rsc.get("contexts") or [])]
+
+
 def build_put_payload(current: dict[str, Any]) -> dict[str, Any]:
     """Build the PUT payload from a GET response, swapping the required check.
+
+    Every required check other than OLD_CONTEXT is carried through unchanged,
+    and NEW_CONTEXT is added once (#3242): the PUT replaces the whole list, so
+    a check left out of it stops being required.
 
     PUT body shape differs from GET response shape (GitHub API quirk):
       - GET nests fields under `required_status_checks` / `required_pull_request_reviews`
@@ -156,11 +188,13 @@ def build_put_payload(current: dict[str, Any]) -> dict[str, Any]:
     rsc_in = current.get("required_status_checks")
     if not isinstance(rsc_in, dict) or "strict" not in rsc_in:
         _fail_missing_field("required_status_checks.strict")
+    kept = [
+        c for c in _existing_checks(rsc_in)
+        if c["context"] not in (OLD_CONTEXT, NEW_CONTEXT)
+    ]
     payload_rsc = {
         "strict": rsc_in["strict"],
-        "checks": [
-            {"context": NEW_CONTEXT, "app_id": WORKER_APP_ID},
-        ],
+        "checks": kept + [{"context": NEW_CONTEXT, "app_id": WORKER_APP_ID}],
     }
 
     if "enforce_admins" not in current or not isinstance(current["enforce_admins"], dict) or "enabled" not in current["enforce_admins"]:
@@ -246,8 +280,14 @@ def _is_failure_status(status: str) -> bool:
     return ": ERROR" in status or ": REFUSING" in status
 
 
-def migrate_repo(repo: str, pat: str, dry_run: bool) -> str:
-    """Migrate one repo. Returns a one-line status string."""
+def migrate_repo(
+    repo: str, pat: str, dry_run: bool, allow_other_checks: bool = False
+) -> str:
+    """Migrate one repo. Returns a one-line status string.
+
+    A repo that requires checks besides OLD_CONTEXT is refused unless
+    `allow_other_checks` is set; with it, those checks are kept (#3242).
+    """
     try:
         current = get_branch_protection(repo, pat)
     except requests.RequestException as e:
@@ -280,6 +320,22 @@ def migrate_repo(repo: str, pat: str, dry_run: bool) -> str:
         )
         return msg
 
+    others = [c for c in contexts_now if c not in (OLD_CONTEXT, NEW_CONTEXT)]
+    if others and not allow_other_checks:
+        msg = (
+            f"{repo}: REFUSING — protection also requires {others}; "
+            f"pass --allow-other-checks to migrate it and keep them"
+        )
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what="Refused sentinel migration because other required checks are present",
+            where="tools/sentinel_migrate.py:migrate_repo",
+            cause=msg,
+            consequence="migration refused for repo; run will exit 1",
+            repo=repo,
+        )
+        return msg
+
     worker_status = get_worker_check_status(repo, pat)
     if worker_status != "success":
         msg = (
@@ -297,10 +353,17 @@ def migrate_repo(repo: str, pat: str, dry_run: bool) -> str:
         return msg
 
     payload = build_put_payload(current)
+    intended = [c["context"] for c in payload["required_status_checks"]["checks"]]
 
     if dry_run:
         diff = json.dumps(
-            {"current_contexts": contexts_now, "would_set": payload["required_status_checks"]},
+            {
+                "current_contexts": contexts_now,
+                "would_set": payload["required_status_checks"],
+                "kept": [c for c in intended if c in contexts_now],
+                "removed": [c for c in contexts_now if c not in intended],
+                "added": [c for c in intended if c not in contexts_now],
+            },
             indent=2,
         )
         return f"{repo}: DRY-RUN\n{diff}"
@@ -320,13 +383,18 @@ def migrate_repo(repo: str, pat: str, dry_run: bool) -> str:
         )
         return msg
 
+    # #3242: the surviving set must equal the intended one; "new present, old
+    # gone" also holds after a PUT that dropped every other required check.
     after = get_branch_protection(repo, pat)
     after_contexts = current_contexts(after)
-    if NEW_CONTEXT in after_contexts and OLD_CONTEXT not in after_contexts:
-        return f"{repo}: {OLD_CONTEXT} → {NEW_CONTEXT}  ✓"
+    missing = sorted(set(intended) - set(after_contexts))
+    unexpected = sorted(set(after_contexts) - set(intended))
+    if not missing and not unexpected:
+        kept = f" (kept {others})" if others else ""
+        return f"{repo}: {OLD_CONTEXT} → {NEW_CONTEXT}  ✓{kept}"
     msg = (
         f"{repo}: ERROR — PUT succeeded but verification did not show expected state — "
-        f"after={after_contexts}"
+        f"after={after_contexts} missing={missing} unexpected={unexpected}"
     )
     print(f"ERROR: {msg}", file=sys.stderr)
     alert.alert_operator(
@@ -341,11 +409,21 @@ def migrate_repo(repo: str, pat: str, dry_run: bool) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--apply", action="store_true",
+        help="Make the PUT. Without it the run is a dry run (#3243).",
+    )
+    mode.add_argument(
         "--dry-run", action="store_true",
-        help="Print would-be PUT payload without applying.",
+        help="No-op alias for the default dry run, kept so existing invocations keep their meaning.",
+    )
+    parser.add_argument(
+        "--allow-other-checks", action="store_true",
+        help="Migrate a repo that requires other checks besides issue-reference, keeping them (#3242).",
     )
     args = parser.parse_args(argv)
+    dry_run = not args.apply
 
     try:
         outliers = find_outliers(AUDIT_CSV)
@@ -358,10 +436,13 @@ def main(argv: list[str] | None = None) -> int:
         failures: list[str] = []
         with classic_pat_session() as pat:
             for repo in outliers:
-                status = migrate_repo(repo, pat, args.dry_run)
+                status = migrate_repo(repo, pat, dry_run, args.allow_other_checks)
                 print(status)
                 if _is_failure_status(status):
                     failures.append(status)
+
+        if dry_run:
+            print("Dry run: no PUT was made. Pass --apply to make it.")
 
         if failures:
             summary = f"ERROR: sentinel_migrate failed on {len(failures)} of {len(outliers)} repo(s)"
