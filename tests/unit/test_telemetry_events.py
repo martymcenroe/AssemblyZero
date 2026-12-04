@@ -86,4 +86,4 @@ class TestHaltAndPlanTelemetry:
         ]
         assert len(halt_calls) >= 1
         assert halt_calls[0][1]["metadata"]["filepath"] == "src/baz.py"
-        assert halt_calls[0][1]["metadata"]["reason"] == "max_retries_exceeded"
+        assert halt_calls[0][1]["metadata"]["reason"] == "retry_gate_halt"
