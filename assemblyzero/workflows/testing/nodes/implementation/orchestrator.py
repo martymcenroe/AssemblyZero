@@ -2021,9 +2021,12 @@ def example_function():
 
     print(f"    [MOCK] Generated: {impl_path}")
 
+    # #3060: the path is the one written, so the two keys cannot drift.
+    rel = impl_path.relative_to(repo_root).as_posix()
+
     return {
         "implementation_files": [str(impl_path)],
-        "completed_files": [("assemblyzero/issue_{issue_number}_impl.py", mock_content)],
+        "completed_files": [(rel, mock_content)],
         "error_message": "",
         "test_files": state.get("test_files", []),
     }
