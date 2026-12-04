@@ -5,6 +5,10 @@ AssemblyZero Documentation Reference Updater
 Finds and updates references to old Aletheia 0xxx-numbered docs
 with new AssemblyZero semantic paths.
 
+The scan and --apply run one matcher (rewrite_references), so the scan
+reports exactly what --apply rewrites, and a second --apply run changes
+nothing (#3268, #3269).
+
 Usage:
     python tools/update-doc-refs.py --project /path/to/project [--verbose]
     python tools/update-doc-refs.py --project /path/to/project --apply
@@ -114,34 +118,101 @@ REFERENCE_MAP: dict[str, str] = {
 }
 
 
+# One matcher serves the scan and --apply (#3268, #3269).
+#
+# Every value is a destination prefix ("AssemblyZero:audits/") followed by a
+# file stem, and three keys reappear inside their own values (0800-audit-index,
+# 0899-meta-audit, 0900-runbook-index): those three migrate the docs/ path form
+# and are no-ops on text already migrated. A key directly after a destination
+# prefix is therefore already migrated and is never matched, so a second run
+# changes nothing.
+_DEST_PREFIXES = sorted({value.rsplit("/", 1)[0] + "/" for value in REFERENCE_MAP.values()})
+
+# Keys compare case-insensitively: "0100-TEMPLATE-GUIDE" and "0100-template-guide"
+# are one reference.
+_LOOKUP: dict[str, tuple[str, str]] = {}
+for _old, _new in REFERENCE_MAP.items():
+    _LOOKUP.setdefault(_old.lower(), (_old, _new))
+
+# One occurrence of an old key: an optional docs/ prefix, the key (longest first,
+# not inside 10xxx, not already migrated, not the head of a longer file name)
+# and an optional .md.
+_KEY_OCCURRENCE = (
+    r"(?P<docs>docs[/\\])?"
+    r"(?<!\d)"
+    + "".join(f"(?<!{re.escape(prefix)})" for prefix in _DEST_PREFIXES)
+    + "(?P<key>"
+    + "|".join(re.escape(old) for old in sorted(REFERENCE_MAP, key=len, reverse=True))
+    + r")(?P<md>\.md)?(?![\w-])"
+)
+_KEY_RE = re.compile(_KEY_OCCURRENCE, re.IGNORECASE)
+_LINK_TARGET_RE = re.compile(_KEY_OCCURRENCE + r"\Z", re.IGNORECASE)
+
+# Markdown links and inline code spans are consumed whole, so each one is
+# resolved in one place; any other text is matched occurrence by occurrence.
+_TOKEN_RE = re.compile(
+    r"(?P<link>\[[^\]\n]*\]\((?P<target>[^)\n]*)\))"
+    r"|(?P<code>`[^`\n]+`)"
+    r"|" + _KEY_OCCURRENCE,
+    re.IGNORECASE,
+)
+
+
+def rewrite_references(content: str) -> tuple[str, list[tuple[str, str, int]]]:
+    """Rewrite every old reference in ``content`` in a single pass.
+
+    Returns ``(new_content, replacements)``, one ``(old_pattern, new_path,
+    line_number)`` per reference rewritten. ``re.sub`` never rescans its own
+    output, so a replacement can never be matched again in the same run.
+
+    The forms rewritten:
+
+    - a markdown link whose target ends in the key: ``[text](docs/KEY.md)``
+      becomes ``[text](NEW)``;
+    - a key anywhere inside an inline code span: `` `docs/KEY.md` `` becomes
+      `` `NEW` ``, keeping any other text in the span;
+    - in other text, ``docs/KEY``, ``docs/KEY.md`` or a bare ``KEY.md``
+      becomes ``NEW``. A bare ``KEY`` with neither is not a doc reference and
+      is left alone.
+    """
+    found: list[tuple[str, str, int]] = []
+
+    def record(key_text: str, at: int) -> str:
+        old, new_path = _LOOKUP[key_text.lower()]
+        found.append((old, new_path, content.count("\n", 0, at) + 1))
+        return new_path
+
+    def replace(match: re.Match[str]) -> str:
+        if match.group("link") is not None:
+            hit = _LINK_TARGET_RE.search(match.group("target"))
+            if hit is None:
+                return match.group(0)
+            head = match.group(0)[: match.start("target") - match.start()]
+            return f"{head}{record(hit.group('key'), match.start())})"
+        if match.group("code") is not None:
+            base = match.start()
+            return _KEY_RE.sub(
+                lambda inner: record(inner.group("key"), base + inner.start()),
+                match.group(0),
+            )
+        if match.group("docs") is None and match.group("md") is None:
+            return match.group(0)
+        return record(match.group("key"), match.start())
+
+    return _TOKEN_RE.sub(replace, content), found
+
+
 def find_references(content: str) -> list[tuple[str, str, int]]:
     r"""Find all references to old 0xxx patterns in content.
 
-    Returns list of (old_pattern, suggested_new, line_number)
+    Returns list of (old_pattern, suggested_new, line_number), one entry per
+    reference ``apply_fixes`` would rewrite: the scan runs the same rewrite on
+    a copy, so the preview is exactly the work --apply does (#3269).
 
-    IMPORTANT: Uses word boundaries to avoid matching 0xxx inside 10xxx
-    (Aletheia uses 10xxx for project-specific docs via (?<!\d) lookbehind)
+    The (?<!\d) lookbehind keeps 0xxx from matching inside 10xxx
+    (Aletheia uses 10xxx for project-specific docs).
     """
-    matches = []
-    lines = content.split('\n')
-
-    for line_num, line in enumerate(lines, 1):
-        for old_pattern, new_path in REFERENCE_MAP.items():
-            # Match various forms: [text](0xxx...), `0xxx...`, docs/0xxx...
-            # Use (?<!\d) to ensure we don't match 0xxx inside 10xxx
-            patterns = [
-                rf'\[([^\]]*)\]\([^)]*(?<!\d){re.escape(old_pattern)}[^)]*\)',  # markdown link
-                rf'`(?<!\d){re.escape(old_pattern)}[^`]*`',  # backtick reference
-                rf'docs/(?<!\d){re.escape(old_pattern)}',  # path reference
-                rf'(?<!\d){re.escape(old_pattern)}\.md',  # .md reference
-            ]
-
-            for pattern in patterns:
-                if re.search(pattern, line, re.IGNORECASE):
-                    matches.append((old_pattern, new_path, line_num))
-                    break  # Don't double-count same line
-
-    return matches
+    return rewrite_references(content)[1]
 
 
 def scan_project(project_path: Path, verbose: bool = False) -> dict[Path, list[tuple[str, str, int]]]:
@@ -181,53 +252,17 @@ def scan_project(project_path: Path, verbose: bool = False) -> dict[Path, list[t
 def apply_fixes(file_path: Path, project_path: Path, verbose: bool = False) -> int:
     """Apply all reference fixes to a single file.
 
-    Returns the number of replacements made.
-
-    IMPORTANT: Uses (?<!\\d) lookbehind to avoid matching 0xxx inside 10xxx
-    (Aletheia uses 10xxx for project-specific docs)
+    Returns the number of replacements made, which is the number of references
+    ``find_references`` reports for the same text: both run
+    ``rewrite_references`` (#3268, #3269).
     """
     try:
         content = file_path.read_text(encoding='utf-8')
-        original_content = content
-        replacements = 0
+        new_content, found = rewrite_references(content)
+        replacements = len(found)
 
-        for old_pattern, new_path in REFERENCE_MAP.items():
-            # Pattern 1: Markdown links [text](path/0xxx-name.md) or [text](0xxx-name.md)
-            # Use (?<!\d) to ensure we don't match 0xxx inside 10xxx
-            pattern1 = rf'(\[[^\]]*\]\()([^)]*?)(?<!\d)({re.escape(old_pattern)})(\.md)?(\))'
-            replacement1 = rf'\1{new_path}\5'
-            new_content, count = re.subn(pattern1, replacement1, content, flags=re.IGNORECASE)
-            if count > 0:
-                content = new_content
-                replacements += count
-
-            # Pattern 2: Backtick references `0xxx-name` or `0xxx-name.md`
-            # Use (?<!\d) to ensure we don't match 0xxx inside 10xxx
-            pattern2 = rf'`([^`]*?)(?<!\d)({re.escape(old_pattern)})(\.md)?([^`]*?)`'
-            def backtick_replacer(m, _new_path: str = new_path):
-                prefix = m.group(1)
-                suffix = m.group(4)
-                # If there's a path prefix like docs/, remove it
-                if prefix.endswith(('docs/', 'docs\\')):
-                    prefix = prefix[:-5]
-                return f'`{prefix}{_new_path}{suffix}`'
-            new_content, count = re.subn(pattern2, backtick_replacer, content, flags=re.IGNORECASE)
-            if count > 0:
-                content = new_content
-                replacements += count
-
-            # Pattern 3: Plain path references docs/0xxx-name or docs/0xxx-name.md
-            # Only if not already in a markdown link or backtick
-            # Use (?<!\d) to ensure we don't match 0xxx inside 10xxx
-            pattern3 = rf'(?<![`\(])docs/(?<!\d)({re.escape(old_pattern)})(\.md)?(?![`\)])'
-            replacement3 = new_path
-            new_content, count = re.subn(pattern3, replacement3, content, flags=re.IGNORECASE)
-            if count > 0:
-                content = new_content
-                replacements += count
-
-        if content != original_content:
-            file_path.write_text(content, encoding='utf-8')
+        if new_content != content:
+            file_path.write_text(new_content, encoding='utf-8')
             if verbose:
                 rel_path = file_path.relative_to(project_path)
                 print(f"  Updated {rel_path}: {replacements} replacements")

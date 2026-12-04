@@ -7,6 +7,18 @@ Single source of truth for TUI garbage detection. Used by:
 95 compiled regex patterns covering spinners, timing fragments, permission UI,
 status bars, agent trees, checklist repaints, CLI help, and garbled TUI artifacts.
 
+Rules every pattern keeps, because ``is_garbage`` deletes the whole line and the
+operator-input record (``.user``) is built from the lines that survive:
+
+- A pattern that describes a whole chrome line is anchored to the line (``^``,
+  and ``$`` where the line's end is known). ``is_garbage`` matches with
+  ``search``, so an unanchored pattern also deletes every line that merely
+  *mentions* its text. An unanchored pattern is only safe when its text cannot
+  occur inside ordinary prose (a glyph, a ``·`` separator, a merged token such
+  as ``Esctocancel``); "Running in the background" plainly can (#3266).
+- The prompt glyph ``❯`` is never part of a chrome character class. It marks an
+  operator turn, so its presence is evidence that a line is content (#3265).
+
 Origin: propagated from a private fleet tool via Issue #361.
 """
 import re
@@ -56,16 +68,18 @@ def build_path_patterns(roots: list[Path] | None = None) -> list[re.Pattern]:
 # --- Compiled patterns (order matters — most frequent first) ---
 GARBAGE_PATTERNS = [
     # 1. GENERIC spinner pattern: spinner char(s) + Capitalized verb + optional words + …
+    # The leading class leaves out the prompt glyph ❯, and the verb-alone line
+    # requires its …: without both, "❯ Proceed" and "❯ Approved" are spinners (#3265).
     re.compile(
-        r'^[\s*·✶✻✽✢●◼❯⏵▐▝▘☵⎿]*\s*'
+        r'^[\s*·✶✻✽✢●◼⏵▐▝▘☵⎿]*\s*'
         r"[A-Z][a-zéèêë'-]+(?:ing|ed|ion|ting|in')\b.*…"
     ),
     re.compile(
-        r'^[\s*·✶✻✽✢●◼❯⏵▐▝▘☵⎿]*\s*'
-        r"[A-Z][a-zéèêë'-]+(?:ing|ed|ion|ting|in')…?\s*\d*\s*$"
+        r'^[\s*·✶✻✽✢●◼⏵▐▝▘☵⎿]*\s*'
+        r"[A-Z][a-zéèêë'-]+(?:ing|ed|ion|ting|in')…\s*\d*\s*$"
     ),
     re.compile(
-        r'^[\s*·✶✻✽✢●◼❯⏵▐▝▘☵⎿]*\s*'
+        r'^[\s*·✶✻✽✢●◼⏵▐▝▘☵⎿]*\s*'
         r'(?:Auto-updating|Pasting\s*text)'
     ),
 
@@ -90,7 +104,8 @@ GARBAGE_PATTERNS = [
     re.compile(r'Esctocancel'),
     re.compile(r'^\s*❯\s*\d+\.\s*(?:Yes|No)'),
     re.compile(r'^\s*\d+\.\s*(?:Yes|No)\s*$'),
-    re.compile(r'Do\s*you\s*want\s*to\s*proceed\s*\?'),
+    # Ordinary English, so anchored to the line start (#3266).
+    re.compile(r'^[\s│]*Do\s*you\s*want\s*to\s*proceed\s*\?'),
     re.compile(r'Doyouwanttoproceed'),
 
     # 7. Claude Code ASCII logo
@@ -247,8 +262,9 @@ GARBAGE_PATTERNS = [
     # 53. Very short garbled fragments
     re.compile(r'^[\s*·✶✻✽✢]*\s*[a-z]{1,2}\s+[a-z]{1,3}\s*\d*\s*$'),
 
-    # 54. "Running in the background"
-    re.compile(r'Running in the background'),
+    # 54. "Running in the background", alone on its line or with a trailing
+    # "(… to manage)" hint. Ordinary English, so anchored at both ends (#3266).
+    re.compile(r'^[\s*·✶✻✽✢●⎿]*Running in the background(?:\s*\(.*)?\s*$'),
 
     # 55. Truncated UI hints
     re.compile(r'shift\+tab\s+to\s+cyc'),
@@ -292,8 +308,8 @@ GARBAGE_PATTERNS = [
     # 68. "Task Output <hex>"
     re.compile(r'^Task\s+Output\s+[a-f0-9]+'),
 
-    # 69. "Waiting for task"
-    re.compile(r'Waiting\s*for\s*task'),
+    # 69. "Waiting for task". Ordinary English, so anchored to the line start (#3266).
+    re.compile(r'^[\s*·✶✻✽✢●⎿]*Waiting\s*for\s*task'),
     re.compile(r'Waitingfortask'),
 
     # 70. Ultra-garbled spinner fragments
