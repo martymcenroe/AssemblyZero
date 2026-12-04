@@ -197,10 +197,14 @@ def test_parse_scenarios_normalizes_id_format():
 
 
 def test_parse_scenarios_handles_no_requirement_ref():
-    """A row without a Req mention still parses (with empty req_ref)."""
+    """A row without a Req mention still parses (with empty req_ref).
+
+    #3077: four columns with an empty Requirements cell; a three-column
+    row is malformed under the four-column rule and is skipped.
+    """
     md = """
-    | ID | Scenario | Type |
-    | T001 | Standalone test | unit |
+    | ID | Scenario | Type | Requirements |
+    | T001 | Standalone test | unit |  |
     """
     parsed = _parse_scenarios_from_table(md)
     assert len(parsed) == 1
