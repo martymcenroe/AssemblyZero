@@ -46,11 +46,26 @@ why (spelling is not a declaration). It was not deleted.
 
 ## After each fix
 
-SUITE_PENDING
+- 3023 (`tests-after-3023.txt`): 35 passed: the 3023 file, the three
+  `is_cli_tool` tests of `test_testing_workflow.py` (one rewritten, below),
+  `test_doc_step_handling.py` and `test_document_loud_failure.py`.
+- 3025 (`tests-after-3025.txt`): 334 passed: the 3025 file with
+  `test_document_loud_failure.py`, `test_doc_step_handling.py` and the whole of
+  `test_testing_workflow.py`.
+- 3026 (`tests-after-3026.txt`): 359 passed: all three new files with
+  `test_document_loud_failure.py`, `test_doc_step_handling.py` and the whole of
+  `test_testing_workflow.py`. New tests: 15 for 3023, 14 for 3025, 10 for 3026.
 
 ## Audits and lint
 
-SUITE_PENDING
+- `tests/unit/test_fail_open_audit.py`, `tests/unit/test_gate_registry.py`,
+  `tests/unit/test_audit_gate_hygiene_4248.py` (`audit-tests.txt`): 108
+  passed. No baseline changed.
+- `ruff check` on the touched files: `document.py` and the three new test
+  files pass clean on the branch, as `document.py` does on origin/main.
+  `tests/unit/test_testing_workflow.py` has 92 findings on origin/main
+  (`ruff-origin-main.txt`) and 92 on the branch (`ruff-branch.txt`): the
+  change adds none.
 
 ## Full unit suite
 

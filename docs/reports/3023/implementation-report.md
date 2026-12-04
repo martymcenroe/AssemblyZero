@@ -53,6 +53,10 @@ After: `re.search(r"^#{1,3}[ \t]+(?:\d+[ \t]*[-–][ \t]*)?(.+)$", lld_content, 
   the fallback, not to the next heading, as before.
 - Not built: skipping `#` lines inside a fenced code block. The issue does not
   ask for it, and an LLD's title comes first.
+- Seen, not changed: a heading holding only a number and a dash (`# 42 -`)
+  now names the feature `42 -` (four characters pass the `len(title) > 3`
+  test); before, the next line became the name. The issue's pattern gives the
+  same; the test pins only that the next line is not promoted.
 
 ## Issue 3026: the "already listed" check reads the Features list
 
