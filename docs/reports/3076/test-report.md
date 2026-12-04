@@ -9,7 +9,7 @@ answer: a scripted `LLMCallResult` installed at
 batch's scratch folder (`data/scratch-2026-12-04-d41/` in the primary
 checkout).
 
-Full unit suite: SUITE_PENDING.
+Full unit suite: 17601 passed, 66 skipped, 7 deselected, 6 xfailed, 0 failed (full-suite-2.txt).
 
 ## New test file
 

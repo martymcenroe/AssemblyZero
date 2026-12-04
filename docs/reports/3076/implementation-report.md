@@ -4,7 +4,7 @@ N1.5 of the testing workflow (`assemblyzero/workflows/testing/nodes/revise_test_
 the short-revision branch now hands back the scenarios it parsed, and the
 revision table parser reads the four columns its own prompt asks for.
 
-Full unit suite: SUITE_PENDING.
+Full unit suite: 17601 passed, 66 skipped, 7 deselected, 6 xfailed, 0 failed (full-suite-2.txt).
 
 ## Issue 3076: the under-cap short branch returns what it parsed
 
