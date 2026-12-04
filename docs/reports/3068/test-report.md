@@ -5,7 +5,7 @@ Every new test calls the real generators `generate_wiki_page`,
 `tmp_path`. No mock, no model, no live GitHub. Logs are kept in the batch's
 scratch folder (`data/scratch-2026-12-04-d43/` in the primary checkout).
 
-Full unit suite: SUITE_PENDING.
+Full unit suite: 17641 passed, 0 failed, 66 skipped, 7 deselected, 6 xfailed (in 658.12s), run once on the branch rebased onto origin/main `6c88d9d5`; log `data/scratch-2026-12-04-d43/full-suite.txt` in the primary checkout.
 
 ## New test file
 

@@ -7,7 +7,7 @@ N8's wiki page and runbook. Three source files changed:
 `tests/unit/test_n8_wiki_lld_link_filename_sidebar_3068_3069_3070.py`. No
 existing test edited. Base: origin/main `4d0e9b19`.
 
-Full unit suite: SUITE_PENDING.
+Full unit suite: 17641 passed, 0 failed, 66 skipped, 7 deselected, 6 xfailed (in 658.12s), run once on the branch rebased onto origin/main `6c88d9d5`; log `data/scratch-2026-12-04-d43/full-suite.txt` in the primary checkout.
 
 ## Issue 3069: the wiki filename cannot be empty
 
