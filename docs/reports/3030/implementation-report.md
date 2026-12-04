@@ -85,4 +85,4 @@ changes. No version bump (0.1.0).
 
 ## Verification
 
-Full unit suite: SUITE_PENDING
+Full unit suite: 17441 passed, 66 skipped, 7 deselected, 6 xfailed, 37 warnings in 567.81s (0:09:27)

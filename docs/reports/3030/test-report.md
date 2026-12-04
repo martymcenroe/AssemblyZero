@@ -68,4 +68,4 @@ log themselves, so each test holds the path it reads back.
 
 ## Full unit suite
 
-SUITE_PENDING
+17441 passed, 66 skipped, 7 deselected, 6 xfailed, 37 warnings in 567.81s (0:09:27)
