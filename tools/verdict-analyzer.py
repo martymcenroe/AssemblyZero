@@ -147,7 +147,13 @@ def cmd_recommend(args: argparse.Namespace) -> int:
                 consequence="recommend aborted with exit 1",
             )
             return 1
-        
+
+        if args.apply:
+            # The template must lie under the directory the command runs in
+            # (#3275). Checked before the report, so a refused path prints
+            # no recommendations it will not write.
+            validate_template_path(template_path, Path.cwd())
+
         content = template_path.read_text(encoding="utf-8")
         sections = parse_template_sections(content)
         stats = db.get_stats()
@@ -170,30 +176,39 @@ def cmd_recommend(args: argparse.Namespace) -> int:
             print(f"   Content: {rec.content}")
             print()
         
-        if args.apply and not args.dry_run:
-            # Apply recommendations
-            validate_template_path(template_path)
-            
+        if args.apply:
+            # --apply is the one flag that writes (#3276)
             for rec in recommendations:
                 if rec.rec_type == "add_section":
                     content += f"\n\n{rec.content}"
-            
+
             atomic_write_template(template_path, content)
             print(f"Applied changes to: {template_path}")
-        elif args.apply:
-            print("(dry-run mode - no changes made)")
-        
+        else:
+            print("(dry run - no changes made; pass --apply to write the template)")
+
         return 0
     finally:
         db.close()
 
 
 def cmd_clear(args: argparse.Namespace) -> int:
-    """Clear database."""
+    """Report the database's row counts; delete the rows only with --apply (#3277)."""
     db_path = Path(args.db)
+    if not db_path.exists():
+        print(f"No database at {db_path}; nothing to clear.")
+        return 0
+
     db = VerdictDatabase(db_path)
-    
+
     try:
+        stats = db.get_stats()
+        print(f"Database: {db_path}")
+        print(f"Verdicts: {stats['total_verdicts']}")
+        print(f"Blocking issues: {stats['total_issues']}")
+        if not args.apply:
+            print("(dry run - nothing deleted; pass --apply to delete these rows)")
+            return 0
         db.clear_all()
         print("Database cleared.")
         return 0
@@ -257,24 +272,22 @@ def main(argv: list[str] | None = None) -> int:
     rec_parser.add_argument(
         "--apply",
         action="store_true",
-        help="Apply recommendations to template",
-    )
-    rec_parser.add_argument(
-        "--dry-run",
-        action="store_true",
-        default=True,
-        help="Preview changes without modifying files (default)",
-    )
-    rec_parser.add_argument(
-        "--no-dry-run",
-        action="store_false",
-        dest="dry_run",
-        help="Actually modify files",
+        help=(
+            "Write the recommendations into the template, which must lie under "
+            "the current directory. Without it, preview only."
+        ),
     )
     rec_parser.set_defaults(func=cmd_recommend)
-    
+
     # clear command
-    clear_parser = subparsers.add_parser("clear", help="Clear database")
+    clear_parser = subparsers.add_parser(
+        "clear", help="Delete every row in the database (dry run without --apply)",
+    )
+    clear_parser.add_argument(
+        "--apply",
+        action="store_true",
+        help="Delete the rows. Without it, report the row counts and exit.",
+    )
     clear_parser.set_defaults(func=cmd_clear)
     
     args = parser.parse_args(argv)

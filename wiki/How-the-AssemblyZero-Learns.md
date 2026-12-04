@@ -240,7 +240,7 @@ poetry run python tools/verdict-analyzer.py stats
 poetry run python tools/verdict-analyzer.py recommend path/to/template.md
 
 # Apply improvements
-poetry run python tools/verdict-analyzer.py recommend path/to/template.md --apply --no-dry-run
+poetry run python tools/verdict-analyzer.py recommend path/to/template.md --apply
 ```
 
 ---

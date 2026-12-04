@@ -293,6 +293,18 @@ class VerdictDatabase:
         cursor.execute("DELETE FROM verdicts WHERE filepath = ?", (filepath,))
         self.conn.commit()
 
+    def clear_all(self) -> None:
+        """Delete every verdict and blocking-issue row; the schema stays (#3277).
+
+        ``blocking_issues`` is emptied by its own statement rather than by the
+        cascade, so rows orphaned in a database written before foreign keys
+        were enforced go too.
+        """
+        cursor = self.conn.cursor()
+        cursor.execute("DELETE FROM blocking_issues")
+        cursor.execute("DELETE FROM verdicts")
+        self.conn.commit()
+
     def get_stats(self) -> dict:
         """Get statistics from database.
 
