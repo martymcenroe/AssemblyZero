@@ -188,6 +188,11 @@ def generate_runbook(
     # Sanitize feature name for filename
     filename = feature_name.lower().replace(" ", "-").replace("/", "-")
     filename = re.sub(r"[^a-z0-9-]", "", filename)
+    # #5015, the wiki page's rule from #3069: collapse runs of hyphens and
+    # strip them from the ends; a name with nothing left (a non-Latin or
+    # punctuation title) takes extract_feature_name's own fallback,
+    # lower-cased like every runbook stem, never "NNNN-.md".
+    filename = re.sub(r"-{2,}", "-", filename).strip("-") or f"feature-{issue_number}"
     runbook_path = runbooks_dir / f"{runbook_num:04d}-{filename}.md"
 
     # Get mermaid diagram if present
