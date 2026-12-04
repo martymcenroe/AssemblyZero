@@ -16,6 +16,7 @@ from typing import Any
 from assemblyzero.workflows.requirements.audit import move_lineage_to_done
 from assemblyzero.workflows.testing.audit import (
     TestReportMetadata,
+    _e2e_status_label,
     gate_log,
     generate_test_report,
     get_repo_root,
@@ -112,12 +113,17 @@ def archive_file_to_done(active_path: Path) -> Path | None:
     return done_path
 
 
-def _archive_workflow_artifacts(state: TestingWorkflowState) -> dict[str, list[str]]:
+def _archive_workflow_artifacts(
+    state: TestingWorkflowState, failed_count: int = 0
+) -> dict[str, list[str]]:
     """
     Archive LLD and report files from active/ to done/ directories.
-    
+
     Args:
         state: Current workflow state
+        failed_count: Failed plus errored tests in the green-phase output.
+            The run succeeded only when this is 0 and state holds no
+            error_message (#3033).
 
     Returns:
         Dict with 'archived' and 'skipped' lists of file paths. 'skipped'
@@ -129,8 +135,13 @@ def _archive_workflow_artifacts(state: TestingWorkflowState) -> dict[str, list[s
     archived = []
     skipped = []
     
-    # Check if workflow was successful
-    workflow_success = state.get("workflow_success", True)
+    # #3033: success is derived from what N7 holds. It used to be read from
+    # a `workflow_success` key nothing wrote and the schema did not declare,
+    # defaulted True, so every run that reached here archived; that key is
+    # not read, and so cannot override this.
+    workflow_success = (
+        not (state.get("error_message") or "").strip() and failed_count == 0
+    )
     if not workflow_success:
         logger.info("Workflow not successful, skipping artifact archival")
         lld_path = state.get("lld_path", "")
@@ -219,11 +230,12 @@ def finalize(state: TestingWorkflowState) -> dict[str, Any]:
     passed_count = parsed.get("passed", 0)
     failed_count = parsed.get("failed", 0) + parsed.get("errors", 0)
 
-    # E2E status
-    e2e_output = state.get("e2e_output", "")
-    e2e_passed = "passed" in e2e_output.lower() and "failed" not in e2e_output.lower()
-    if state.get("skip_e2e"):
-        e2e_passed = None  # Skipped
+    # E2E status. #3034: N6 sets the verdict from pytest's return code, and it
+    # is rendered, never re-derived from the output's prose. N5 routes a
+    # skip_e2e run straight here, past N6, so the flag is read here as well.
+    e2e_verdict = (
+        "skipped" if state.get("skip_e2e") else (state.get("e2e_verdict") or "")
+    )
 
     print(f"    Issue: #{issue_number}")
     print(f"    Tests: {passed_count}/{test_count} passed")
@@ -250,7 +262,7 @@ def finalize(state: TestingWorkflowState) -> dict[str, Any]:
         "test_count": test_count,
         "passed_count": passed_count,
         "failed_count": failed_count,
-        "e2e_passed": e2e_passed,
+        "e2e_verdict": e2e_verdict,
     }
 
     skipped_projects = list(state.get("full_suite_skipped_projects") or [])
@@ -293,7 +305,7 @@ def finalize(state: TestingWorkflowState) -> dict[str, Any]:
             save_audit_file(audit_dir, file_num, "token-budget.md", token_summary)
 
     # Archive workflow artifacts (LLD and reports)
-    archival_result = _archive_workflow_artifacts(state)
+    archival_result = _archive_workflow_artifacts(state, failed_count)
     archived_files = archival_result["archived"]
 
     if archived_files:
@@ -368,9 +380,7 @@ def _generate_summary(metadata: TestReportMetadata) -> str:
     Returns:
         Summary markdown string.
     """
-    e2e_status = "Passed" if metadata["e2e_passed"] else (
-        "Skipped" if metadata["e2e_passed"] is None else "Failed"
-    )
+    e2e_status = _e2e_status_label(metadata["e2e_verdict"])
 
     return f"""# Testing Workflow Summary
 

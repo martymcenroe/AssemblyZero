@@ -63,7 +63,24 @@ class TestReportMetadata(TypedDict):
     test_count: int
     passed_count: int
     failed_count: int
-    e2e_passed: bool
+    # #3034: N6's verdict, "passed", "failed", "not_run", "skipped" or "".
+    e2e_verdict: str
+
+
+# #3034: the one word every document renders for an E2E verdict: the audit
+# summary and the test report N7 writes, and the lessons file. A verdict no
+# node wrote is "Unknown"; it is never guessed from pytest's output.
+_E2E_STATUS_LABELS = {
+    "passed": "Passed",
+    "failed": "Failed",
+    "not_run": "Not Run",
+    "skipped": "Skipped",
+}
+
+
+def _e2e_status_label(verdict: str | None) -> str:
+    """The label for an E2E verdict; "Unknown" when none was written."""
+    return _E2E_STATUS_LABELS.get(verdict or "", "Unknown")
 
 
 # Base directories relative to repo root
@@ -246,7 +263,7 @@ def generate_test_report(
 | Failed | {metadata["failed_count"]} |
 | Coverage ({metadata["coverage_scope"]}) | {metadata["coverage_achieved"]:.1f}% |
 | Target | {metadata["coverage_target"]}% |
-| E2E Passed | {"Yes" if metadata["e2e_passed"] else "No" if metadata.get("e2e_passed") is not None else "Skipped"} |
+| E2E Status | {_e2e_status_label(metadata["e2e_verdict"])} |
 | Iterations | {metadata["total_iterations"]} |
 
 ## Test Files
