@@ -38,6 +38,7 @@ from assemblyzero.workflows.testing.nodes.review_test_plan import (
     extract_requirement_ids,
 )
 from assemblyzero.workflows.testing.nodes.scaffold_tests import (
+    CLIENT_STUB_MESSAGE,
     MOCK_STUB_MESSAGE,
     _extract_impl_module,
     generate_test_file_content,
@@ -432,6 +433,45 @@ class TestTestScaffolding:
         assert "1 error" in output, output
         assert "NotImplementedError" in output, output
         assert MOCK_STUB_MESSAGE in output, output
+
+    def test_generate_test_file_content_test_client_stub_raises(self, tmp_path):
+        """#4900: the scaffolded test_client fixture raises until implemented.
+
+        The generated file for an integration scenario is run by a real
+        pytest: the test that requests the stub errors at setup with the
+        stub's message, instead of receiving None and failing later on an
+        attribute lookup that points at the test.
+        """
+        scenarios: list[TestScenario] = [
+            {
+                "name": "test_calls_api",
+                "description": "Integration test against the API",
+                "requirement_ref": "REQ-1",
+                "test_type": "integration",
+                "mock_needed": False,
+                "assertions": [],
+            }
+        ]
+
+        content = generate_test_file_content(scenarios, "example", 4900)
+
+        assert "def test_calls_api(test_client):" in content
+        fixture_body = content.split("def test_client():")[1].split("def test_")[0]
+        assert "yield None" not in fixture_body
+        assert "raise NotImplementedError(" in fixture_body
+
+        test_file = tmp_path / "test_scaffold_4900.py"
+        test_file.write_text(content, encoding="utf-8")
+        run = subprocess.run(
+            [sys.executable, "-m", "pytest", str(test_file), "-q", "-p", "no:cacheprovider",
+             "--rootdir", str(tmp_path)],
+            capture_output=True, text=True, cwd=tmp_path, timeout=120, check=False,
+        )
+        output = run.stdout + run.stderr
+        assert run.returncode == 1, output
+        assert "1 error" in output, output
+        assert "NotImplementedError" in output, output
+        assert CLIENT_STUB_MESSAGE in output, output
 
     def test_generate_test_file_content_multiple_types(self):
         """generate_test_file_content groups by type."""

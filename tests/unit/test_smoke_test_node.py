@@ -309,3 +309,128 @@ def test_integration_smoke_test_no_entry_points(tmp_path):
     assert result["smoke_test_passed"] is False
     assert result["error_message"]
     assert len(result["smoke_test_results"]) == 0
+
+
+# #4899: declared entry points from pyproject.toml
+# ------------------------------------------------
+
+_CLI_MODULE = """\
+import argparse
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="demo-cli")
+    parser.add_argument("--name")
+    parser.parse_args()
+    return 0
+"""
+
+
+def test_declared_poetry_script_without_tools_dir_is_discovered_and_run(tmp_path, operator_alerts):
+    """#4899 R1: a [tool.poetry.scripts] entry and no tools/ is discovered, run, and passes."""
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.poetry]\nname = "demo"\nversion = "0.1.0"\n\n'
+        '[tool.poetry.scripts]\ndemo-cli = "demo_cli:main"\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "demo_cli.py").write_text(_CLI_MODULE, encoding="utf-8")
+    assert not (tmp_path / "tools").exists()
+
+    found = discover_entry_points(tmp_path)
+    assert [str(entry).split(" = ")[0] for entry in found] == ["demo-cli"]
+
+    result = integration_smoke_test(
+        {
+            "smoke_test_enabled": True,
+            "smoke_test_results": [],
+            "smoke_test_passed": False,
+            "project_root": tmp_path,
+        }
+    )
+
+    assert result["smoke_test_passed"] is True, result
+    assert "error_message" not in result
+    assert len(result["smoke_test_results"]) == 1
+    assert result["smoke_test_results"][0]["success"] is True
+    assert "demo-cli" in result["smoke_test_results"][0]["entry_point"]
+    assert operator_alerts == []
+
+
+def test_declared_project_script_in_src_layout_is_really_run(tmp_path, operator_alerts):
+    """#4899 R1: a [project.scripts] callable is executed: one that fails at import halts the gate."""
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\nversion = "0.1.0"\n\n'
+        '[project.scripts]\ngood = "demo_pkg.cli:main"\nbroken = "demo_pkg.broken:main"\n',
+        encoding="utf-8",
+    )
+    package = tmp_path / "src" / "demo_pkg"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    (package / "cli.py").write_text(_CLI_MODULE, encoding="utf-8")
+    (package / "broken.py").write_text(
+        "import module_that_does_not_exist_4899\n\n\ndef main():\n    return 0\n",
+        encoding="utf-8",
+    )
+
+    result = integration_smoke_test(
+        {
+            "smoke_test_enabled": True,
+            "smoke_test_results": [],
+            "smoke_test_passed": True,
+            "project_root": tmp_path,
+        }
+    )
+
+    by_name = {r["entry_point"].split(" = ")[0]: r for r in result["smoke_test_results"]}
+    assert sorted(by_name) == ["broken", "good"]
+    assert by_name["good"]["success"] is True, by_name["good"]
+    assert by_name["broken"]["success"] is False
+    assert by_name["broken"]["error_type"] == "ModuleNotFoundError"
+    assert "module_that_does_not_exist_4899" in by_name["broken"]["error_message"]
+    assert result["smoke_test_passed"] is False
+    assert "broken" in result["error_message"]
+    assert len(operator_alerts) == 1
+
+
+def test_declared_script_without_module_attr_fails_the_gate(tmp_path, operator_alerts):
+    """#4899: a declared script that names no 'module:attr' callable is a failing entry, not a pass."""
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\nversion = "0.1.0"\n\n[project.scripts]\nodd = "no_colon_here"\n',
+        encoding="utf-8",
+    )
+
+    result = integration_smoke_test(
+        {
+            "smoke_test_enabled": True,
+            "smoke_test_results": [],
+            "smoke_test_passed": True,
+            "project_root": tmp_path,
+        }
+    )
+
+    assert result["smoke_test_passed"] is False
+    assert result["smoke_test_results"][0]["error_type"] == "ConfigurationError"
+    assert len(operator_alerts) == 1
+
+
+def test_declared_scripts_unparseable_pyproject_raises_and_alerts(tmp_path, operator_alerts):
+    """#4899: a pyproject.toml that does not parse is an error, never read as 'no scripts'."""
+    import tomllib
+
+    (tmp_path / "pyproject.toml").write_text("[project\nname = ", encoding="utf-8")
+
+    with pytest.raises(tomllib.TOMLDecodeError):
+        discover_entry_points(tmp_path)
+    assert len(operator_alerts) == 1
+
+
+def test_smoke_node_docstring_names_the_declared_script_invocation():
+    """#4899 R3: the node's docstring says how a declared script is invoked."""
+    import assemblyzero.nodes.smoke_test_node as node
+
+    for doc in (node.__doc__ or "", integration_smoke_test.__doc__ or ""):
+        assert "[tool.poetry.scripts]" in doc
+        assert "[project.scripts]" in doc
+        assert "module:attr" in doc
+        assert '"--help"]' in doc
+        assert "poetry run" in doc

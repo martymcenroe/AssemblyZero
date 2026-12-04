@@ -59,6 +59,14 @@ MOCK_STUB_MESSAGE = (
     "from this test's signature"
 )
 
+# What the scaffolded test_client stub raises until it is replaced (#4900):
+# yielding None let a test fail later on `None.get(...)`, which points at the
+# test instead of at the stub nobody filled in.
+CLIENT_STUB_MESSAGE = (
+    "test_client is a scaffold stub; implement a real client or remove it "
+    "from this test's signature"
+)
+
 
 # =============================================================================
 # Issue #335: Data Structures for Parsed LLD Tests
@@ -638,9 +646,10 @@ def generate_test_file_content(
             "# Integration/E2E fixtures",
             "@pytest.fixture",
             "def test_client():",
-            '    """Test client for API calls."""',
-            "    # TODO: Implement test client",
-            "    yield None",
+            '    """Scaffold stub: replace with a real client before a test using it can pass."""',
+            "    raise NotImplementedError(",
+            f"        {CLIENT_STUB_MESSAGE!r}",
+            "    )",
             "",
             "",
         ])
