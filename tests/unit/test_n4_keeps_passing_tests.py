@@ -23,7 +23,7 @@ import pytest
 from assemblyzero.workflows.testing.nodes.implementation.keep_passing_tests import (
     Kept,
     keep_passing_tests_as_written,
-    passing_test_names,
+    passing_test_ids,
 )
 from assemblyzero.workflows.testing.nodes.verify_phases import _hill_climb
 from assemblyzero.workflows.testing.state import TestingWorkflowState
@@ -106,11 +106,16 @@ def test_collect_with_thresholds_computes_composite():
     assert c.collect().composite == 10.0
 '''
 
-PASSING = {
+PATH = "tests/unit/test_collector.py"
+
+NAMES = {
     "test_req_9_buffer_growth_on_mismatch",
     "test_req_10_oserror_fallback",
     "test_req_13_mac_linux_raises_notimplemented",
 }
+
+# #3041: the contract is node ids, not bare names.
+PASSING = {f"{PATH}::{name}" for name in NAMES}
 
 GREEN_OUTPUT = """\
 tests/unit/test_collector.py::test_req_9_buffer_growth_on_mismatch PASSED [ 25%]
@@ -137,51 +142,51 @@ def _function_text(source: str, name: str) -> str:
 
 class TestRun39sPatch:
     def test_the_three_passing_tests_keep_run_32s_text(self):
-        kept = keep_passing_tests_as_written(RUN_32, RUN_39, PASSING)
+        kept = keep_passing_tests_as_written(RUN_32, RUN_39, PASSING, path=PATH)
 
-        for name in PASSING:
+        for name in NAMES:
             assert _function_text(kept.source, name) == _function_text(RUN_32, name)
-        assert sorted(kept.restored) == sorted(PASSING)
+        assert sorted(kept.restored) == sorted(NAMES)
         assert kept.returned == []
 
     def test_req_13_asserts_notimplementederror_again(self):
-        kept = keep_passing_tests_as_written(RUN_32, RUN_39, PASSING)
+        kept = keep_passing_tests_as_written(RUN_32, RUN_39, PASSING, path=PATH)
 
         body = _function_text(kept.source, "test_req_13_mac_linux_raises_notimplemented")
         assert "pytest.raises(NotImplementedError)" in body
         assert "ntdll" not in kept.source
 
     def test_the_failing_coverage_test_keeps_the_patch(self):
-        kept = keep_passing_tests_as_written(RUN_32, RUN_39, PASSING)
+        kept = keep_passing_tests_as_written(RUN_32, RUN_39, PASSING, path=PATH)
 
         body = _function_text(kept.source, "test_collect_with_thresholds_computes_composite")
         assert body == _function_text(RUN_39, "test_collect_with_thresholds_computes_composite")
 
     def test_the_decorator_travels_with_the_test(self):
-        kept = keep_passing_tests_as_written(RUN_32, RUN_39, PASSING)
+        kept = keep_passing_tests_as_written(RUN_32, RUN_39, PASSING, path=PATH)
 
         body = _function_text(kept.source, "test_req_10_oserror_fallback")
         assert body.startswith("@pytest.mark.parametrize")
         assert kept.source.count("@pytest.mark.parametrize") == 1
 
     def test_the_result_still_parses_and_ends_with_a_newline(self):
-        kept = keep_passing_tests_as_written(RUN_32, RUN_39, PASSING)
+        kept = keep_passing_tests_as_written(RUN_32, RUN_39, PASSING, path=PATH)
 
         ast.parse(kept.source)
         assert kept.source.endswith("\n")
         assert not kept.source.endswith("\n\n")
 
-    def test_the_names_come_from_the_green_output(self):
-        names = passing_test_names(GREEN_OUTPUT)
+    def test_the_ids_come_from_the_green_output(self):
+        ids = passing_test_ids(GREEN_OUTPUT)
 
-        assert names == PASSING | {"test_inside_a_class"}
+        assert ids == PASSING | {"tests/unit/test_other.py::TestGroup::test_inside_a_class"}
 
     def test_with_the_output_as_the_contract_the_result_is_the_same(self):
         by_output = keep_passing_tests_as_written(
-            RUN_32, RUN_39, passing_test_names(GREEN_OUTPUT),
+            RUN_32, RUN_39, passing_test_ids(GREEN_OUTPUT), path=PATH,
         )
 
-        assert by_output == keep_passing_tests_as_written(RUN_32, RUN_39, PASSING)
+        assert by_output == keep_passing_tests_as_written(RUN_32, RUN_39, PASSING, path=PATH)
 
 
 class TestNothingToKeep:
@@ -197,7 +202,7 @@ class TestNothingToKeep:
             "assert c.collect().composite == 10.0",
         )
 
-        kept = keep_passing_tests_as_written(RUN_32, only_the_failing_one, PASSING)
+        kept = keep_passing_tests_as_written(RUN_32, only_the_failing_one, PASSING, path=PATH)
 
         assert kept == Kept(only_the_failing_one, [], [])
 
@@ -222,7 +227,7 @@ class TestADeletedPassingTestComesBack:
         )
         assert "test_req_13" not in without_req_13
 
-        kept = keep_passing_tests_as_written(RUN_32, without_req_13, PASSING)
+        kept = keep_passing_tests_as_written(RUN_32, without_req_13, PASSING, path=PATH)
 
         assert kept.returned == ["test_req_13_mac_linux_raises_notimplemented"]
         assert _function_text(kept.source, "test_req_13_mac_linux_raises_notimplemented") == \
@@ -244,7 +249,10 @@ class TestADeletedPassingTestComesBack:
             "        assert 1\n"
         )
 
-        kept = keep_passing_tests_as_written(before, after, {"test_kept", "test_gone"})
+        kept = keep_passing_tests_as_written(
+            before, after,
+            {f"{PATH}::TestGroup::test_kept", f"{PATH}::TestGroup::test_gone"}, path=PATH,
+        )
 
         assert kept.returned == ["test_gone"]
         tree = ast.parse(kept.source)
@@ -257,13 +265,17 @@ class TestADeletedPassingTestComesBack:
         after = "def test_new():\n    assert 3\n"
 
         with pytest.raises(ValueError, match="TestGroup.test_gone"):
-            keep_passing_tests_as_written(before, after, {"test_gone"})
+            keep_passing_tests_as_written(
+                before, after, {f"{PATH}::TestGroup::test_gone"}, path=PATH,
+            )
 
     def test_a_changed_method_is_restored_in_place(self):
         before = "class TestGroup:\n    def test_kept(self):\n        assert 1\n"
         after = "class TestGroup:\n    def test_kept(self):\n        assert 99\n"
 
-        kept = keep_passing_tests_as_written(before, after, {"test_kept"})
+        kept = keep_passing_tests_as_written(
+            before, after, {f"{PATH}::TestGroup::test_kept"}, path=PATH,
+        )
 
         assert kept.restored == ["test_kept"]
         assert kept.source == before
@@ -316,7 +328,7 @@ class TestTheVerifierNamesTheContract:
 
         _hill_climb(self._state(repo, impl, test, audit, best), repo, 47, 99.0,
                     ["t_x", "t_y", "test_req_13_mac_linux_raises_notimplemented"],
-                    worse, passing_tests=["test_req_9_buffer_growth_on_mismatch"])
+                    worse, passing_tests=[f"{PATH}::test_req_9_buffer_growth_on_mismatch"])
 
         assert worse["contract_tests"] == sorted(PASSING)
         assert impl.read_text(encoding="utf-8") == "BEST = 1\n"
@@ -327,7 +339,7 @@ class TestTheVerifierNamesTheContract:
         _hill_climb(self._state(repo, impl, test, audit), repo, 49, 99.0, ["t_x"],
                     first, passing_tests=sorted(PASSING))
         best = first["best_iteration"]
-        latest = ["test_a", "test_b"]
+        latest = [f"{PATH}::test_a", f"{PATH}::test_b"]
         same = {}
 
         _hill_climb(self._state(repo, impl, test, audit, best), repo, 49, 99.0,
@@ -378,20 +390,20 @@ class TestTheSpecSuiteGovernsASharedName:
             release_spec_twins,
         )
 
-        contract, released = release_spec_twins(PASSING, SPEC_SUITE)
+        contract, released = release_spec_twins(PASSING, SPEC_SUITE, plan_path=PATH)
 
-        assert released == {"test_req_13_mac_linux_raises_notimplemented"}
+        assert released == {f"{PATH}::test_req_13_mac_linux_raises_notimplemented"}
         assert contract == {
-            "test_req_9_buffer_growth_on_mismatch", "test_req_10_oserror_fallback",
+            f"{PATH}::test_req_9_buffer_growth_on_mismatch", f"{PATH}::test_req_10_oserror_fallback",
         }
 
     def test_the_released_copy_is_the_patchs_to_change(self):
         from assemblyzero.workflows.testing.nodes.implementation.keep_passing_tests import (
             release_spec_twins,
         )
-        contract, _ = release_spec_twins(PASSING, SPEC_SUITE)
+        contract, _ = release_spec_twins(PASSING, SPEC_SUITE, plan_path=PATH)
 
-        kept = keep_passing_tests_as_written(RUN_32, RUN_39, contract)
+        kept = keep_passing_tests_as_written(RUN_32, RUN_39, contract, path=PATH)
 
         assert sorted(kept.restored) == [
             "test_req_10_oserror_fallback", "test_req_9_buffer_growth_on_mismatch",
@@ -423,9 +435,9 @@ class TestTheSpecSuiteGovernsASharedName:
         )
         suite = "class TestReq:\n    def test_req_9_buffer_growth_on_mismatch(self):\n        assert 1\n"
 
-        _, released = release_spec_twins(PASSING, suite)
+        _, released = release_spec_twins(PASSING, suite, plan_path=PATH)
 
-        assert released == {"test_req_9_buffer_growth_on_mismatch"}
+        assert released == {f"{PATH}::test_req_9_buffer_growth_on_mismatch"}
 
     def test_the_implementer_releases_before_it_keeps(self):
         source = (

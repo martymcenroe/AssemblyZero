@@ -27,23 +27,43 @@ import ast
 import re
 import sys
 from collections.abc import Iterator
+from pathlib import PurePosixPath
 from typing import NamedTuple
 
 #: A `-v` outcome line: `tests/unit/test_x.py::TestA::test_b[case] PASSED [ 12%]`.
 _VERBOSE_PASSED = re.compile(r"^(?P<nodeid>\S+::\S+)\s+PASSED\b", re.MULTILINE)
 
 
-def passing_test_names(pytest_output: str) -> set[str]:
-    """Bare names of the tests a `-v` run reported PASSED.
+def passing_test_ids(pytest_output: str) -> set[str]:
+    """Node ids of the tests a `-v` run reported PASSED, parametrization dropped.
 
-    The same bare form `_extract_failed_test_names` uses for failures:
-    `tests/unit/test_x.py::TestA::test_b[case] PASSED` -> `test_b`.
+    `tests/unit/test_x.py::TestA::test_b[case] PASSED` -> the id
+    `tests/unit/test_x.py::TestA::test_b` (#3041). A bare name lost the file
+    and the class, so a failing `test_init` was frozen whenever any other
+    `test_init` passed. Dropping `[case]` is kept on purpose: a function that
+    passes for one case is frozen whole. The split is on the first `[`, so a
+    parameter id holding `::` is dropped with it.
     """
-    names: set[str] = set()
+    ids: set[str] = set()
     for match in _VERBOSE_PASSED.finditer(pytest_output):
-        leaf = match.group("nodeid").rsplit("::", 1)[-1]
-        names.add(leaf.split("[", 1)[0])
-    return names
+        ids.add(match.group("nodeid").split("[", 1)[0])
+    return ids
+
+
+def _id_path(path: str) -> str:
+    """`path` as pytest spells a node id's file: `/` separators, no `./`."""
+    return PurePosixPath(path.replace("\\", "/")).as_posix()
+
+
+def _no_path(what: str) -> ValueError:
+    """The ERROR line and the error for a call that cannot name its file."""
+    message = (
+        f"the passing set names each test by its file (#3041) and no path was "
+        f"given for the {what}, so which of its tests are the contract cannot "
+        f"be decided; the stage stops"
+    )
+    print(f"ERROR [test contract] {message}", file=sys.stderr, flush=True)
+    return ValueError(message)
 
 
 class Kept(NamedTuple):
@@ -131,6 +151,12 @@ def keep_passing_tests_as_written(
 ) -> Kept:
     """`after`, with every passing test's text taken from `before`.
 
+    `passing` holds node ids (`passing_test_ids`, #3041), and `path` is the
+    file being revised, as pytest names it from the repository root; a test
+    is passing when `path::Class::name` (or `path::name`) is in the set. With
+    something to decide and no `path`, an ERROR line and ValueError: a bare
+    name is not an identity. `Kept` still names tests by function name.
+
     A passing test whose text the edit changed gets its prior text back in
     place. One the edit deleted is put back: at the end of the module, or at
     the end of its class when the class is still there.
@@ -147,6 +173,9 @@ def keep_passing_tests_as_written(
         return Kept(after, [], [])
     before_tree = _parse(before, "prior text", path)
     after_tree = _parse(after, "revised text", path)
+    if not path:
+        raise _no_path("test file being revised")
+    prefix = _id_path(path)
 
     before_lines = before.splitlines()
     after_lines = after.splitlines()
@@ -166,7 +195,8 @@ def keep_passing_tests_as_written(
     returned: list[str] = []
     lost: list[str] = []
     for key, (node, owner) in before_tests.items():
-        if node.name not in passing:
+        # The test's node id: this file, then `Class::name` or `name` (#3041).
+        if f"{prefix}::{key.replace('.', '::')}" not in passing:
             continue
         prior = _text(before_lines, _span(node))
         current = after_tests.get(key)
@@ -222,8 +252,9 @@ def keep_passing_tests_as_written(
 
 def release_spec_twins(
     contract: set[str], spec_suite_source: str | None, path: str = "",
+    plan_path: str = "",
 ) -> tuple[set[str], set[str]]:
-    """The contract without the names the spec suite defines, and those names (#2910).
+    """The contract without the plan file's twins of spec tests, and those twins (#2910).
 
     A plan-owned test file's `test_req_N` tests are copies of the spec's
     requirements: the LLD plans a unit file per module and the spec suite is
@@ -235,15 +266,27 @@ def release_spec_twins(
     name both files carry, the spec's copy governs and the plan file's is
     the implementer's to change.
 
+    The contract holds node ids (#3041). A twin is an id of the plan file
+    (`plan_path`, the file being revised) whose test function has a name the
+    spec suite defines, at module level, in a class or under a guard; the
+    same name in another file is not this file's twin and stays held.
+
     No contract or no spec suite releases nothing. A spec suite (at `path`)
     that does not parse is an ERROR line and a SyntaxError: which names it
-    defines cannot be known (#3585).
+    defines cannot be known (#3585). No `plan_path` with both in hand is an
+    ERROR line and a ValueError: which ids are the plan file's cannot be known.
     """
     if not contract or not spec_suite_source:
         return set(contract), set()
     tree = _parse(spec_suite_source, "spec suite", path)
-    twins ={node.name for node, _ in _test_functions(tree).values()}
-    released = set(contract) & twins
+    if not plan_path:
+        raise _no_path("plan file whose twins the spec suite releases")
+    names = {node.name for node, _ in _test_functions(tree).values()}
+    prefix = f"{_id_path(plan_path)}::"
+    released = {
+        test_id for test_id in contract
+        if test_id.startswith(prefix) and test_id.rsplit("::", 1)[-1] in names
+    }
     return set(contract) - released, released
 
 

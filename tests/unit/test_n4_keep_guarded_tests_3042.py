@@ -36,8 +36,8 @@ SPEC_PATH = "tests/test_issue_7.py"
 
 
 def _passing(*keys: str) -> set[str]:
-    """The passing set for these `name` / `Class.name` keys of PATH."""
-    return {key.rsplit(".", 1)[-1] for key in keys}
+    """The passing set (node ids, #3041) for these `name` / `Class.name` keys of PATH."""
+    return {f"{PATH}::{key.replace('.', '::')}" for key in keys}
 
 
 def _keep(before: str, after: str, *keys: str):
@@ -45,7 +45,7 @@ def _keep(before: str, after: str, *keys: str):
 
 
 def _release(spec: str, *keys: str):
-    return release_spec_twins(_passing(*keys), spec, path=SPEC_PATH)
+    return release_spec_twins(_passing(*keys), spec, path=SPEC_PATH, plan_path=PATH)
 
 
 GUARDED = '''\

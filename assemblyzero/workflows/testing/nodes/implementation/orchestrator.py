@@ -72,7 +72,7 @@ from .decline_routing import (
 )
 from .keep_passing_tests import (
     keep_passing_tests_as_written,
-    passing_test_names,
+    passing_test_ids,
     release_spec_twins,
 )
 from .unrequested_changes import spec_hunks, spec_subsection, unrequested_lines
@@ -1617,7 +1617,10 @@ def implement_code(state: TestingWorkflowState) -> dict[str, Any]:
             and filepath.endswith(".py")
             and test_matcher.is_protected_test_file(filepath)
         ):
-            contract = set(state.get("contract_tests") or []) or passing_test_names(
+            # Node ids, `file::Class::test` (#3041): `filepath` is the
+            # repo-relative path pytest's ids start with when it runs from
+            # the repository root.
+            contract = set(state.get("contract_tests") or []) or passing_test_ids(
                 green_phase_output
             )
             # #2910: the spec suite governs a name both files carry. On
@@ -1629,7 +1632,8 @@ def implement_code(state: TestingWorkflowState) -> dict[str, Any]:
                 spec_source = _read_or_stop(
                     spec_suite, "the spec suite, which decides the contract (#2910)"
                 )
-                contract, released = release_spec_twins(contract, spec_source, path=str(spec_suite))
+                contract, released = release_spec_twins(contract, spec_source,
+                                                        path=str(spec_suite), plan_path=filepath)
                 if released:
                     print(
                         f"        [N4] {len(released)} test(s) also in the spec suite "
