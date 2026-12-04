@@ -75,8 +75,41 @@ def load_test_types() -> dict[str, Any]:
     return types
 
 
+#: #3005: what may follow a detection pattern and still be a mention of it.
+#: LLDs write plurals ("apis", "tokens", "classes"); nothing else may follow.
+_PLURAL_ENDINGS = ("", "s", "es")
+
+
+def _mentions(text: str, pattern: str) -> bool:
+    """True when `pattern` occurs in `text` as a whole word, or its plural.
+
+    #3005: a bare substring test found `ui` inside "suite", `form` inside
+    "format" and `cli` inside "client", so nearly every LLD was detected as
+    needing a browser and a terminal. A match counts only when no letter or
+    digit touches it on the left, and on the right nothing but a plural
+    ending stands before a character that is not a letter or digit. The
+    boundary is checked character by character rather than with `\\b`,
+    because a pattern may end in punctuation (`input()`), where `\\b` would
+    demand a word character after it.
+    """
+    start = text.find(pattern)
+    while start != -1:
+        end = start + len(pattern)
+        if start == 0 or not text[start - 1].isalnum():
+            for ending in _PLURAL_ENDINGS:
+                if text.startswith(ending, end):
+                    after = end + len(ending)
+                    if after == len(text) or not text[after].isalnum():
+                        return True
+        start = text.find(pattern, start + 1)
+    return False
+
+
 def detect_test_types(content: str) -> list[str]:
     """Detect which test types are needed based on content.
+
+    A pattern detects its type only where it stands as a whole word (or its
+    plural) in the content (#3005); see `_mentions`.
 
     Args:
         content: LLD or test plan content.
@@ -91,7 +124,7 @@ def detect_test_types(content: str) -> list[str]:
     for type_name, type_def in test_types.items():
         patterns = type_def.get("detection_patterns", [])
         for pattern in patterns:
-            if pattern.lower() in content_lower:
+            if _mentions(content_lower, pattern.lower()):
                 detected.add(type_name)
                 break
 
