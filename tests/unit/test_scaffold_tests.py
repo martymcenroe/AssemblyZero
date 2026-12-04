@@ -217,62 +217,6 @@ class TestGenerateTestCode:
 
 
 # =============================================================================
-# Test: detect_stub_patterns() - Validation
-# =============================================================================
-
-
-class TestDetectStubPatterns:
-    """Tests for detecting stub test patterns."""
-
-    def test_detects_assert_false(self):
-        """Detects `assert False` pattern."""
-        from assemblyzero.workflows.testing.nodes.validate_tests_mechanical import (
-            detect_stub_patterns,
-        )
-
-        test_content = '''
-def test_example():
-    assert False, "stub"
-'''
-
-        errors = detect_stub_patterns(test_content)
-
-        assert len(errors) > 0
-        assert any("assert False" in e.lower() or "stub" in e.lower() for e in errors)
-
-    def test_detects_tdd_red_message(self):
-        """Detects 'TDD RED' in assertion message."""
-        from assemblyzero.workflows.testing.nodes.validate_tests_mechanical import (
-            detect_stub_patterns,
-        )
-
-        test_content = '''
-def test_example():
-    assert False, "TDD RED: not implemented"
-'''
-
-        errors = detect_stub_patterns(test_content)
-
-        assert len(errors) > 0
-
-    def test_no_error_for_real_assertion(self):
-        """No error for tests with real assertions."""
-        from assemblyzero.workflows.testing.nodes.validate_tests_mechanical import (
-            detect_stub_patterns,
-        )
-
-        test_content = '''
-def test_example():
-    result = add(2, 3)
-    assert result == 5
-'''
-
-        errors = detect_stub_patterns(test_content)
-
-        assert len(errors) == 0
-
-
-# =============================================================================
 # Test: validate_test_structure() - AST Validation
 # =============================================================================
 

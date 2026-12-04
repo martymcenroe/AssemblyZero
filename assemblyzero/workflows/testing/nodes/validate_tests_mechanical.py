@@ -14,7 +14,6 @@ import functools
 import hashlib
 import logging
 import os
-import re
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -45,50 +44,6 @@ MAX_SCAFFOLD_ATTEMPTS = 3
 DETERMINISTIC_FAILURE = "DETERMINISTIC FAILURE"
 
 
-# =============================================================================
-# Stub Pattern Detection
-# =============================================================================
-
-# Patterns that indicate a stub test
-STUB_PATTERNS = [
-    re.compile(r'assert\s+False', re.IGNORECASE),
-    re.compile(r'raise\s+NotImplementedError', re.IGNORECASE),
-    re.compile(r'TDD\s*(?:RED|:)', re.IGNORECASE),
-    re.compile(r'Implementation\s+pending', re.IGNORECASE),
-    re.compile(r'not\s+implemented', re.IGNORECASE),
-    re.compile(r'#\s*TODO:\s*implement', re.IGNORECASE),
-    re.compile(r'#\s*stub', re.IGNORECASE),
-]
-
-
-def detect_stub_patterns(test_content: str) -> list[str]:
-    """Find stub test patterns that indicate placeholder tests.
-
-    Issue #335: Detects common stub patterns like `assert False`,
-    `raise NotImplementedError`, "TDD RED", etc.
-
-    Args:
-        test_content: The generated test file content.
-
-    Returns:
-        List of error messages describing detected stub patterns.
-    """
-    errors = []
-
-    lines = test_content.split('\n')
-    for i, line in enumerate(lines, 1):
-        for pattern in STUB_PATTERNS:
-            if pattern.search(line):
-                # Get a clean snippet of the line
-                snippet = line.strip()[:60]
-                errors.append(
-                    f"Line {i}: Stub pattern detected: '{snippet}'"
-                )
-                break  # Only report first pattern match per line
-
-    return errors
-
-
 def count_stub_tests(test_content: str) -> tuple[int, int, list[str]]:
     """Count test functions whose BODY can never pass. (#2317)
 
@@ -100,11 +55,10 @@ def count_stub_tests(test_content: str) -> tuple[int, int, list[str]]:
     test -- it is a test no implementation can satisfy, so a suite made
     entirely of them cannot converge no matter what the coder writes.
 
-    Decided on the AST rather than by regex, because the line-based
-    STUB_PATTERNS above cannot tell a placeholder body from a genuine test
-    that merely mentions one of those strings (a test asserting on the text
-    "not implemented", for instance). That imprecision is part of why the
-    detection was blanket-disabled by #386 rather than made accurate.
+    Decided on the AST rather than by regex: a line-based scan cannot tell a
+    placeholder body from a genuine test that merely mentions one of those
+    strings, which is part of why the detection was blanket-disabled by #386
+    rather than made accurate.
 
     Text that does not parse counts (0, 0, []): there is no function to
     count, and this is a count, not the parse check. N2.5 hands the same text
@@ -119,11 +73,7 @@ def count_stub_tests(test_content: str) -> tuple[int, int, list[str]]:
     total = 0
     stub_names: list[str] = []
 
-    for node in ast.walk(tree):
-        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            continue
-        if not node.name.startswith("test_"):
-            continue
+    for node in _test_function_nodes(tree):
         total += 1
 
         meaningful = []
@@ -213,6 +163,25 @@ def _is_raises_block(node: ast.AST) -> bool:
             if expr.func.attr == "raises":
                 return True
     return False
+
+
+def _test_function_nodes(
+    tree: ast.AST,
+) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:
+    """Every test function in ``tree``, plain or async, in `ast.walk` order.
+
+    #3078: `ast.AsyncFunctionDef` is a sibling of `ast.FunctionDef`, not a
+    subclass, and `validate_scenario_coverage` checked for the first alone, so
+    every scenario mapped to an `async def test_*` read as missing and the run
+    halted calling correct tests the wrong side. Every walk over test functions
+    in this module goes through here, so a further one cannot see one kind and
+    miss the other. A test function is one whose name starts with `test_`.
+    """
+    return [
+        node for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and node.name.startswith("test_")
+    ]
 
 
 def _module_functions(tree: ast.AST) -> dict[str, ast.AST]:
@@ -451,45 +420,44 @@ def validate_test_structure(
     targets = _code_under_test_names(tree) - set(functions)
 
     # Check each test function
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith('test_'):
-            if _carries_an_assertion(node, functions, imported_sources):
-                continue
+    for node in _test_function_nodes(tree):
+        if _carries_an_assertion(node, functions, imported_sources):
+            continue
 
-            # #2754, operator ruling 2026-09-04: no assertion, but it calls
-            # into the code under test -- the assertion is "does not raise",
-            # and boostgauge's shipped `test_V4_equal_timestamp_is_accepted`
-            # says so in a trailing comment. A stub is the other case: no
-            # assertion AND no call into the code under test, which is what
-            # the checks below still refuse.
-            if _exercises_code_under_test(node, targets, functions):
-                continue
+        # #2754, operator ruling 2026-09-04: no assertion, but it calls
+        # into the code under test -- the assertion is "does not raise",
+        # and boostgauge's shipped `test_V4_equal_timestamp_is_accepted`
+        # says so in a trailing comment. A stub is the other case: no
+        # assertion AND no call into the code under test, which is what
+        # the checks below still refuse.
+        if _exercises_code_under_test(node, targets, functions):
+            continue
 
-            # Check if function only has pass
-            func_has_only_pass = (
-                len(node.body) == 1 and
-                isinstance(node.body[0], (ast.Pass, ast.Expr)) and
-                (isinstance(node.body[0], ast.Pass) or
-                 (isinstance(node.body[0], ast.Expr) and
-                  isinstance(node.body[0].value, ast.Constant)))
+        # Check if function only has pass
+        func_has_only_pass = (
+            len(node.body) == 1 and
+            isinstance(node.body[0], (ast.Pass, ast.Expr)) and
+            (isinstance(node.body[0], ast.Pass) or
+             (isinstance(node.body[0], ast.Expr) and
+              isinstance(node.body[0].value, ast.Constant)))
+        )
+
+        if func_has_only_pass:
+            errors.append(
+                f"Function '{node.name}' has no assertions - only pass/docstring"
             )
-
-            if func_has_only_pass:
+        else:
+            # Check if any assert exists (even assert False)
+            any_assert = any(
+                isinstance(child, ast.Assert)
+                for child in ast.walk(node)
+            )
+            if not any_assert:
                 errors.append(
-                    f"Function '{node.name}' has no assertions - only pass/docstring"
+                    f"Function '{node.name}' has no assertion the checker can "
+                    f"see, in its body or one level down; assert in the body "
+                    f"or call a helper that does"
                 )
-            else:
-                # Check if any assert exists (even assert False)
-                any_assert = any(
-                    isinstance(child, ast.Assert)
-                    for child in ast.walk(node)
-                )
-                if not any_assert:
-                    errors.append(
-                        f"Function '{node.name}' has no assertion the checker can "
-                        f"see, in its body or one level down; assert in the body "
-                        f"or call a helper that does"
-                    )
 
     return errors
 
@@ -593,10 +561,7 @@ def validate_scenario_coverage(
     except SyntaxError:
         return []
 
-    test_functions = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef) and node.name.startswith('test_'):
-            test_functions.add(node.name.lower())
+    test_functions = {node.name.lower() for node in _test_function_nodes(tree)}
 
     # Check each scenario
     for scenario in scenarios:
@@ -973,6 +938,9 @@ def _halt_validation_cannot_run(
             "real_test_count": 0,
         },
         "scaffold_attempts": scaffold_attempts + 1,
+        # #3079: replaced, not left as the previous attempt wrote it, so the
+        # state names the reason the run stopped and no other.
+        "scaffold_validation_errors": [message],
         "scaffold_route": "escalate",
         "next_node": "end",
         "error_message": message,
