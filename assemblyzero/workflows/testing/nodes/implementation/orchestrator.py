@@ -899,14 +899,41 @@ def implement_code(state: TestingWorkflowState) -> dict[str, Any]:
             "implementation_files": [],
         }
 
-    # Read test content for context
+    # Read test content for context (#4300): every listed test file is the
+    # contract N5 grades against. A missing or unreadable file stops N4 loudly
+    # with ERROR on stderr and error_message -> HALT, never emitting an orphan
+    # `# From <file>` header.
     test_content = ""
     for tf in test_files:
         tf_path = Path(tf)
-        if tf_path.exists():
-            test_content += f"# From {tf}\n"
-            test_content += _read_or_stop(tf_path, "a test file for the prompt")
-            test_content += "\n\n"
+        if not tf_path.is_absolute() and not tf_path.exists():
+            candidate = repo_root / tf_path
+            if candidate.exists():
+                tf_path = candidate
+        if not tf_path.exists():
+            message = (
+                f"[N4] Listed test file does not exist: {tf}. "
+                f"N4 stops: implementation cannot be written without its tests."
+            )
+            print(f"ERROR {message}", file=sys.stderr, flush=True)
+            return {
+                "error_message": message,
+                "implementation_files": [],
+            }
+        try:
+            content = tf_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            message = (
+                f"[N4] could not read listed test file {tf}: "
+                f"{type(exc).__name__}: {exc}. N4 stops: implementation cannot "
+                f"be written without its tests."
+            )
+            print(f"ERROR {message}", file=sys.stderr, flush=True)
+            return {
+                "error_message": message,
+                "implementation_files": [],
+            }
+        test_content += f"# From {tf}\n{content}\n\n"
 
     # Limit files to prevent runaway
     files_to_modify = files_to_modify[:50]
@@ -1508,6 +1535,28 @@ def implement_code(state: TestingWorkflowState) -> dict[str, Any]:
             if outcome.no_edit is not None:
                 declined.append((filepath, outcome.no_edit))
                 _route_decline(filepath, outcome.no_edit)
+            elif code is not None:
+                # #4299: validate edit-script output with the same mechanical
+                # checks the full-file path runs before anything reaches disk.
+                validation_result = validate_code_response(
+                    code,
+                    filepath,
+                    existing_content,
+                    repo_root=str(repo_root) if repo_root else "",
+                    planned_paths=planned_paths,
+                    spec_text=lld_content,
+                )
+                if isinstance(validation_result, tuple):
+                    valid, validation_error = validation_result
+                else:
+                    valid = bool(validation_result)
+                    validation_error = "" if valid else "Unknown validation error"
+                if not valid:
+                    print(
+                        f"        [EDIT-SCRIPT] validation failed for {filepath}: "
+                        f"{validation_error}"
+                    )
+                    code = None
 
             # #2866: a failed patch on a planned TEST file is not a licence to
             # rewrite it. On boostgauge #4 the fallback below regenerated a

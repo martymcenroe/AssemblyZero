@@ -372,9 +372,11 @@ class TestAReadN4NeedsStopsIt:
             test_files=[str(test_file)],
         )
 
-        with pytest.raises(PermissionError):
-            orchestrator.implement_code(state)
+        result = orchestrator.implement_code(state)
 
+        assert "test_widget.py" in result["error_message"]
+        assert "PermissionError" in result["error_message"]
+        assert route_after_implement(result) == "HALT"
         assert model.calls == []
         assert _loud(capsys.readouterr().err, "test_widget.py", "could not read")
 

@@ -91,11 +91,6 @@ class TestTheWorkflowAuditLog:
 
 
 class TestTheCoverageRow:
-    @pytest.mark.xfail(
-        strict=True,
-        reason="ledger 0908 audit.py:320 is open: verify_phases (another batch) "
-        "compares and records parse_pytest_output's coverage as a number",
-    )
     def test_320_no_total_row_is_not_measured(self):
         assert audit.parse_pytest_output("5 passed in 0.5s")["coverage"] is None
 

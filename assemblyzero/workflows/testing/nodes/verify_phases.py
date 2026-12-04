@@ -92,7 +92,10 @@ from assemblyzero.workflows.testing.nodes.validate_tests_mechanical import (
     count_stub_tests,
 )
 from assemblyzero.workflows.testing.runner_registry import get_runner, resolve_framework
-from assemblyzero.workflows.testing.runners.base_runner import CoverageReportError
+from assemblyzero.workflows.testing.runners.base_runner import (
+    CoverageReportError,
+    RunnerError,
+)
 from assemblyzero.workflows.testing.state import (
     DEFAULT_MAX_ITERATIONS,
     TestingWorkflowState,
@@ -3065,8 +3068,10 @@ def _verify_green_pytest_single(state: TestingWorkflowState) -> dict[str, Any]:
     output = result["stdout"] + "\n" + result["stderr"]
     parsed = result["parsed"]
 
+    raw_coverage = parsed.get("coverage")
+    shown_cov = f"{raw_coverage:.1f}%" if raw_coverage is not None else "not measured"
     print(f"    [N5] Results: {parsed.get('passed', 0)} passed, {parsed.get('failed', 0)} failed | "
-          f"Whole-file coverage: {parsed.get('coverage', 0):.1f}% | Exit: {exit_code} "
+          f"Whole-file coverage: {shown_cov} | Exit: {exit_code} "
           f"({describe_run_outcome(exit_code, parsed.get('failed'))})")
 
     # Save output to audit trail (#3585: a named audit dir that is gone halts)
@@ -3075,11 +3080,10 @@ def _verify_green_pytest_single(state: TestingWorkflowState) -> dict[str, Any]:
     passed_count = parsed.get("passed", 0)
     failed_count = parsed.get("failed", 0)
     error_count = parsed.get("errors", 0)
-    # #4436: the figure every route below reads. While tests fail coverage
-    # decides nothing, so it stays pytest's whole-file total there. When every
-    # test passed it becomes the coverage of the lines the run changed; with
-    # none to judge, the whole-file total stands as a report (R2, R3).
-    coverage_achieved = parsed.get("coverage", 0)
+    # #4436 / #4312: the figure every route below reads. While tests fail
+    # coverage decides nothing. When every test passed, an absent TOTAL row
+    # (raw_coverage is None) halts below as a measurement failure, never 0.0%.
+    coverage_achieved = float(raw_coverage) if raw_coverage is not None else 0.0
     verdict: ChangedLineCoverage | None = None
 
     # #2637: before any coverage arithmetic, establish that coverage was
@@ -3100,12 +3104,17 @@ def _verify_green_pytest_single(state: TestingWorkflowState) -> dict[str, Any]:
     #   and must not be preempted by a coverage complaint.
     if exit_code in (0, 1) and failed_count == 0 and error_count == 0 and passed_count > 0:
         try:
+            if raw_coverage is None:
+                raise CoverageReportError(
+                    "pytest printed no coverage TOTAL row, so coverage was not measured"
+                )
             verdict = _judge_coverage(
                 state, repo_root, label, changed,
                 lambda: read_coverage_py_report(coverage_report, repo_root),
-                float(parsed.get("coverage", 0) or 0.0), coverage_target,
+                float(raw_coverage), coverage_target,
             )
         except CoverageReportError as e:
+            _discard_coverage_report(coverage_report)
             reasons = read_coverage(output).reasons
             cause = f"{e}; coverage said: {'; '.join(reasons)}" if reasons else e
             _msg = _halt_coverage_unreadable(label, cause)["error_message"]
@@ -3818,6 +3827,17 @@ def _halt_coverage_unreadable(label: str, error: Exception | str) -> dict[str, A
     return {"next_node": "end", "error_message": message}
 
 
+def _halt_runner_failed(node: str, label: str, error: Exception) -> dict[str, Any]:
+    """Halt when a test runner raises RunnerError or CoverageReportError (#4309).
+
+    Writes one ERROR line to stderr and returns error_message so the router
+    sends the run to HALT (preserving halt state, recovery plan, and alert).
+    """
+    message = f"[{node}] Runner error for {label}: {type(error).__name__}: {error}"
+    print(f"    [{node}] ERROR {message}", file=sys.stderr)
+    return {"next_node": "end", "error_message": message}
+
+
 def _halt_full_suite_gate(label: str, why: str, node: str = "N5") -> dict[str, Any]:
     """The gate's halt when the whole suite cannot run, or collects nothing
     (#3087). A gate that cannot run cannot be told from one that passed, so
@@ -3935,7 +3955,12 @@ def _full_suite_gate(
             return _halt_full_suite_gate(
                 label, f"its runner cannot run: {type(e).__name__}: {e}", node,
             )
-        full_run = runner.run_tests(test_paths=None)
+        try:
+            full_run = runner.run_tests(test_paths=None)
+        except (CoverageReportError, RunnerError) as e:
+            return _halt_full_suite_gate(
+                label, f"its runner failed: {type(e).__name__}: {e}", node,
+            )
         full_output = full_run["raw_output"]
         full_parsed = full_run
         full_exit = full_run["exit_code"]
@@ -4427,7 +4452,10 @@ def _verify_red_non_pytest(
         print(f"    [N3] ERROR {message}")
         return {"error_message": message}
 
-    result = runner.run_tests(test_paths=test_files)
+    try:
+        result = runner.run_tests(test_paths=test_files)
+    except (CoverageReportError, RunnerError) as e:
+        return _halt_runner_failed("N3", framework.value, e)
 
     output = result["raw_output"]
     passed = result["passed"]
@@ -4676,6 +4704,8 @@ def _verify_green_non_pytest(
         )
     except CoverageReportError as e:
         return _halt_coverage_unreadable(label, e)
+    except RunnerError as e:
+        return _halt_runner_failed("N5", label, e)
 
     output = result["raw_output"]
     passed = result["passed"]
@@ -4689,8 +4719,13 @@ def _verify_green_non_pytest(
     # as a report (R2, R3); scenario coverage has no lines and is as it was.
     verdict: ChangedLineCoverage | None = None
     if coverage_type == CoverageType.SCENARIO:
-        # Playwright: coverage = passed / total_scenarios
-        coverage_achieved = runner.compute_scenario_coverage(result, total_scenarios) * 100.0
+        # Playwright: coverage = passed / total_scenarios (#4309: ValueError halts)
+        try:
+            coverage_achieved = (
+                runner.compute_scenario_coverage(result, total_scenarios) * 100.0
+            )
+        except ValueError as e:
+            return _halt_coverage_unreadable(label, e)
         shown_coverage = f"{coverage_achieved:.1f}%"
     else:
         # Jest/Vitest: line coverage the run measured. None while tests fail

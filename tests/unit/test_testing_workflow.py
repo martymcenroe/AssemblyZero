@@ -3081,7 +3081,7 @@ class TestAuditModuleExtras:
         assert "42-testing" in str(result)
 
     def test_parse_pytest_output_no_coverage(self):
-        """parse_pytest_output handles output without coverage."""
+        """parse_pytest_output reports None when no coverage TOTAL row is printed (#4312)."""
         from assemblyzero.workflows.testing.audit import parse_pytest_output
 
         output = "5 passed, 1 failed in 2.3s"
@@ -3089,7 +3089,7 @@ class TestAuditModuleExtras:
 
         assert result["passed"] == 5
         assert result["failed"] == 1
-        assert result["coverage"] == 0
+        assert result["coverage"] is None
 
 
 class TestDocumentModuleFull:
