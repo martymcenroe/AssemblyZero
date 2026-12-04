@@ -10,7 +10,7 @@ Logs are in the primary checkout, `data/scratch-2026-12-04-d33/`.
 | 2997 after the fix | both new files and the eight existing files above | 251 passed (234 existing and 17 new) | `03-2997-after.txt` |
 | Audits | `test_fail_open_audit.py`, `test_gate_registry.py`, `test_audit_gate_hygiene_4248.py` | 108 passed | `04-audits.txt` |
 | Ruff | `nodes.py`, `prompts.py`, `instrumentation.py`, `test_scout_nodes.py` and the two new files | clean on the branch; the four existing files are clean on origin/main too | `05-ruff-branch.txt`, `05-ruff-main.txt` |
-| Full unit suite | `tests/unit/` | SUITE_PENDING | |
+| Full unit suite | `tests/unit/` | 17429 passed, 66 skipped, 7 deselected, 6 xfailed (592.09s) | |
 
 ## New tests
 

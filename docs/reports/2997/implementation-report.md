@@ -27,4 +27,4 @@ Base: origin/main `f96d733a`. Both issues were open; every requirement was re-re
 
 No `except` was added or removed and no halt site was added. `fail_open_baseline.json`, `loud_failure_baseline.json` and `gate_registry_baseline.json` are unchanged. No version bump (0.1.0).
 
-Full unit suite: SUITE_PENDING.
+Full unit suite: 17429 passed, 66 skipped, 7 deselected, 6 xfailed (592.09s).
