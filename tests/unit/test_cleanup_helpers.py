@@ -171,11 +171,23 @@ class TestGetWorktreeBranch:
 class TestDeleteLocalBranch:
     @patch("assemblyzero.workflows.testing.nodes.cleanup_helpers.run_command")
     def test_delete_local_branch_success(self, mock_run: MagicMock) -> None:
-        """T140: git -C <repo> branch -d succeeds, returns True."""
+        """T140: the branch exists, git -C <repo> branch -d succeeds, returns True.
+
+        Two calls since #3022: a read-only ``rev-parse`` asks whether the
+        branch exists, then the safe ``-d`` delete runs."""
         mock_run.return_value = MagicMock(returncode=0, stdout="", stderr="")
         result = delete_local_branch("/repo", "issue-180-cleanup")
         assert result is True
-        mock_run.assert_called_once_with(
+        assert mock_run.call_count == 2
+        mock_run.assert_any_call(
+            ["git", "-C", "/repo", "rev-parse", "--verify", "--quiet",
+             "refs/heads/issue-180-cleanup"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=SUBPROCESS_TIMEOUT,
+        )
+        mock_run.assert_any_call(
             ["git", "-C", "/repo", "branch", "-d", "issue-180-cleanup"],
             capture_output=True,
             text=True,
@@ -183,15 +195,16 @@ class TestDeleteLocalBranch:
             timeout=SUBPROCESS_TIMEOUT,
         )
 
-    @patch("assemblyzero.workflows.testing.nodes.cleanup_helpers.run_command")
-    def test_delete_local_branch_not_found(self, mock_run: MagicMock) -> None:
-        """T150: Branch doesn't exist, returns False."""
-        mock_run.side_effect = subprocess.CalledProcessError(
-            returncode=1,
-            cmd=["git", "-C", "/repo", "branch", "-d", "nonexistent"],
-            stderr="error: branch 'nonexistent' not found.",
+    def test_delete_local_branch_not_found(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """T150: Branch doesn't exist in a real repository, returns False."""
+        monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+        subprocess.run(
+            ["git", "init", "-q", str(tmp_path / "repo")],
+            capture_output=True, text=True, check=True, timeout=30,
         )
-        result = delete_local_branch("/repo", "nonexistent")
+        result = delete_local_branch(tmp_path / "repo", "nonexistent")
         assert result is False
 
 

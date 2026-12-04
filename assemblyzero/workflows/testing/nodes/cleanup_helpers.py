@@ -221,19 +221,42 @@ def delete_local_branch(repo_root: str | Path, branch_name: str) -> bool:
         repo_root: Path to the repository owning the branch (#4298).
         branch_name: Name of the branch to delete.
 
+    Whether the branch exists is asked first, by exit code, with
+    ``git rev-parse --verify --quiet refs/heads/<name>`` (#3022): exit 1 is an
+    absent branch, and no delete runs. git's stderr decides nothing; it is
+    translated by locale, and its prose once decided this (#3585).
+
     Returns:
         True if deleted, False if branch didn't exist.
 
     Raises:
         ValueError: If ``repo_root`` is empty.
-        subprocess.CalledProcessError: If git branch -d fails for reasons
-            other than branch-not-found (e.g. the branch is not merged, or is
-            checked out elsewhere). Only git's own "error: branch '<name>' not
-            found" for THIS branch reads as already deleted (#3585, ledger
-            0908 line 193); any stderr starting "error: branch" used to.
+        subprocess.CalledProcessError: If ``rev-parse`` exits other than 0 or
+            1 (exit 128: ``repo_root`` is not a repository, which is never
+            "already deleted"), or if ``git branch -d`` refuses a branch that
+            exists (e.g. it is not merged, or is checked out elsewhere).
         subprocess.TimeoutExpired: If git CLI exceeds SUBPROCESS_TIMEOUT.
     """
     repo = _require_repo_root(repo_root)
+    exists = run_command(
+        ["git", "-C", str(repo), "rev-parse", "--verify", "--quiet",
+         f"refs/heads/{branch_name}"],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=SUBPROCESS_TIMEOUT,
+    )
+    if exists.returncode == 1:
+        logger.info("[N9] Branch already gone: %s", branch_name)
+        return False
+    if exists.returncode != 0:
+        _loud(
+            f"`git -C {repo} rev-parse --verify --quiet refs/heads/{branch_name}` "
+            f"failed (exit {exists.returncode}): {(exists.stderr or '').strip()}"
+        )
+        raise subprocess.CalledProcessError(
+            exists.returncode, exists.args, exists.stdout, exists.stderr
+        )
     try:
         run_command(
             ["git", "-C", str(repo), "branch", "-d", branch_name],
@@ -242,17 +265,14 @@ def delete_local_branch(repo_root: str | Path, branch_name: str) -> bool:
             check=True,
             timeout=SUBPROCESS_TIMEOUT,
         )
-        logger.info("[N9] Deleted local branch: %s", branch_name)
-        return True
     except subprocess.CalledProcessError as exc:
-        if f"error: branch '{branch_name}' not found" in (exc.stderr or ""):
-            logger.info("[N9] Branch not found (already deleted?): %s", branch_name)
-            return False
         _loud(
             f"`git -C {repo} branch -d {branch_name}` failed (exit {exc.returncode}): "
             f"{(exc.stderr or '').strip()}"
         )
         raise
+    logger.info("[N9] Deleted local branch: %s", branch_name)
+    return True
 
 
 def archive_lineage(
