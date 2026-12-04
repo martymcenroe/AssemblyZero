@@ -121,4 +121,4 @@ the operator's ruling.
 
 ## Suite
 
-Full unit suite: SUITE_PENDING.
+Full unit suite: 17537 passed, 66 skipped, 7 deselected, 6 xfailed in 670.23s.
