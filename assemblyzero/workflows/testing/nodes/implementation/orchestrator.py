@@ -1089,6 +1089,17 @@ def implement_code(state: TestingWorkflowState) -> dict[str, Any]:
     batch_failed_specs: list[dict] = []
     if batch_specs:
         print(f"\n    [BATCH] {len(batch_specs)} small files eligible for batching")
+        # #3057: the batch call asks for several files, so it gets the same
+        # stable body under a several-files opening, built once for every
+        # batch of the run. The per-file calls keep stable_system_prompt.
+        batch_system_prompt = build_stable_system_prompt(
+            lld_content=lld_content,
+            repo_structure=repo_structure,
+            path_enforcement_section=path_enforcement_section,
+            test_content=test_content,
+            context_content=state.get("context_content", ""),
+            batch=True,
+        )
         for batch_start in range(0, len(batch_specs), BATCH_SIZE):
             batch = batch_specs[batch_start:batch_start + BATCH_SIZE]
             batch_paths = [s["path"] for s in batch]
@@ -1098,12 +1109,12 @@ def implement_code(state: TestingWorkflowState) -> dict[str, Any]:
 
             with ProgressReporter("Batch generating", interval=15):
                 # #3036: the third member (the verdict) is not used here; any
-                # error falls back to individual calls.
+                # error falls back to individual calls. #3057: no file_path,
+                # which describes one file; the system prompt is supplied.
                 response, api_error, *_verdict = call_claude_for_file(
                     prompt=batch_prompt,
-                    file_path=batch_paths[0],
                     seat=SMALL_SEAT,
-                    system_prompt=stable_system_prompt,
+                    system_prompt=batch_system_prompt,
                 )
 
             if api_error:

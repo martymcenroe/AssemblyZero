@@ -1,0 +1,40 @@
+# Test report: issues 3057, 3058 and 3060 (batch D42)
+
+New file: `tests/unit/test_n4_batch_prompt_request_cap_mock_path_3057_3058_3060.py`, 16 tests. The one seam is `orchestrator.call_claude_for_file`, replaced by a fake that records the prompt, `file_path`, seat and system prompt; the provider gate behind it refuses. Each `implement_code` test runs in a git-initialised `tmp_path` repository.
+
+## Before the change (untouched code at `a56a961c`)
+
+Log `new-tests-before.txt`: 11 failed, 5 passed.
+
+| Test | Issue | Before | Why it failed |
+|---|---|---|---|
+| a batch prompt asks for several files | 3057 | failed | no `batch` keyword |
+| b single-file prompt unchanged | 3057 | failed | passes `batch=False`, no such keyword |
+| c stable body the same for both | 3057 | failed | no `batch` keyword |
+| d batch call carries batch prompt, no file_path | 3057 | failed | single-file system prompt, `file_path` `src/pkg/a.py` |
+| e per-file call keeps single-file prompt | 3057 | passed | pins the per-file path |
+| f unparseable batch falls back | 3057 | passed | pins the fallback |
+| g system prompt replaces the LLD term | 3058 | failed | third argument is a TypeError |
+| g completed files add the same term | 3058 | failed | third argument is a TypeError |
+| h large system prompt prunes the message | 3058 | failed | no `[PRUNE]`, full message sent |
+| i message over the old cap still prunes | 3058 | passed | pins the old guard |
+| j small request prunes nothing | 3058 | passed | pins no-prune |
+| k token halt counts the test content | 3058 | failed | did not raise; the call went out |
+| m request still over the cap warns | 3058 | failed | no `[WARN]` line |
+| n completed_files names the written path | 3060 | failed | literal `issue_{issue_number}_impl.py` |
+| o completed_files holds the written content | 3060 | passed | pins the pair |
+| p absent issue number falls to 42 | 3060 | failed | literal `issue_{issue_number}_impl.py` |
+
+Case (l) of the order is covered by existing tests, run unchanged: the 800,000-character LLD halt in `tests/unit/test_n4_halt_events_name_repo_and_reason_3055.py` and `test_946_context_over_the_limit` in `tests/unit/test_orchestrator_loud_failure.py`, whose `lambda *_a` patch still fits the positional third argument. Case (q) is `tests/unit/test_testing_workflow.py::TestImplementCodeAdditional::test_mock_implement_code`, run unchanged.
+
+## After each step
+
+- #3057 (log `after-3057.txt`): the new file's #3057 class with `test_stable_system_prompt.py`, `test_tdd_context_injection.py`, `test_batch_file_generation.py`, `test_batch_prompt_file_tags_3046.py`, `test_single_file_prompt_no_dead_params_3047.py`, `test_orchestrator_loud_failure.py`, `test_testing_execution_batch3_4299_4312.py`, `test_implement_code_routing.py`: 138 passed.
+
+## Audit tests and ruff
+
+Pending.
+
+## Full suite
+
+SUITE_PENDING
