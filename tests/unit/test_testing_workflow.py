@@ -1535,7 +1535,7 @@ __pycache__/
             "audit_dir": str(audit_dir),
             "file_counter": 1,
             "iteration_count": 0,
-            "lld_content": "Test LLD",
+            "lld_content": "# Test LLD\n\n### 2.1 Files Changed\n\n| File | Change Type | Description |\n|------|-------------|-------------|\n| `src/module.py` | Add | New module |\n",
             "test_files": [],
             "test_scenarios": [],
             "files_to_modify": [
@@ -3215,7 +3215,7 @@ class TestImplementCodeFullCoverage:
             "audit_dir": str(audit_dir),
             "file_counter": 1,
             "iteration_count": 0,
-            "lld_content": "Test LLD",
+            "lld_content": "# Test LLD\n\n### 2.1 Files Changed\n\n| File | Change Type | Description |\n|------|-------------|-------------|\n| `src/module.py` | Add | New module |\n",
             "test_files": [],
             "test_scenarios": [],
             "files_to_modify": [
@@ -3259,7 +3259,7 @@ def example():
             "audit_dir": str(audit_dir),
             "file_counter": 1,
             "iteration_count": 0,
-            "lld_content": "Test LLD",
+            "lld_content": "# Test LLD\n\n### 2.1 Files Changed\n\n| File | Change Type | Description |\n|------|-------------|-------------|\n| `src/module.py` | Add | New module |\n",
             "test_files": [],
             "test_scenarios": [],
             "files_to_modify": [

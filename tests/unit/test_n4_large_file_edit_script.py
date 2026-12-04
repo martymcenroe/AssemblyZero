@@ -40,6 +40,14 @@ BIG = "".join(f"VALUE_{i:04d} = {i}  {PAD}\n" for i in range(800)) + (
 SMALL = "# " + ("x" * 900) + "\n" + "def value():\n    return 0\n"
 
 SPEC = """\
+## 2. Files to Implement
+
+| Order | File | Change Type | Description |
+|-------|------|-------------|-------------|
+| 1 | `src/pkg/big.py` | Modify | add new_value |
+| 2 | `src/pkg/small.py` | Modify | small change |
+| 3 | `tests/unit/test_big.py` | Modify | test update |
+
 ## 5. Function Specifications
 
 Nothing here is a Section 6 heading.

@@ -215,7 +215,7 @@ class TestWorkflowExitCode:
             "audit_dir": str(audit_dir),
             "file_counter": 1,
             "iteration_count": 0,
-            "lld_content": "Test LLD",
+            "lld_content": "# Test LLD\n\n### 2.1 Files Changed\n\n| File | Change Type | Description |\n|------|-------------|-------------|\n| `src/module.py` | Add | Test |\n",
             "test_files": [],
             "test_scenarios": [],
             "files_to_modify": [

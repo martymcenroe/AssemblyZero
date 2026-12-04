@@ -1,20 +1,21 @@
-"""The LLD path extractor's "no Section 2.1" answer is a contract (ADR 0236, #3585).
+"""LLD and Implementation Spec path extraction (#3585, #4270).
 
-Ledger 0908 asks for a raise when the content has no Section 2.1. That
-prescription is not taken. On a real implementation run the content handed to
-``extract_paths_from_lld`` is the implementation SPEC (``load_lld`` puts the
-spec in ``lld_content``), whose files table is ``## 2. Files to Implement`` and
-which has no Section 2.1 by design. The implementation node then adds every
-path of the spec's files table to the allowed set itself. A raise there would
-halt every implementation run; the empty answer is the legitimate one, so it is
-pinned here and documented in the docstring.
-
-Named for the line the ledger gives at ``79e18ad1``.
+#4270 supersedes the earlier won't-do on site 97: ``extract_paths_from_lld``
+now parses BOTH LLD Section 2.1 (``### 2.1 Files Changed``) and the
+implementation spec's Section 2 (``## 2. Files to Implement``, 4-column
+``| Order | File | Change Type | Description |``), and raises
+``FilesTableNotFoundError`` naming the headings it looked for whenever a
+document has neither section instead of quietly reading absence as "no paths".
 """
 
 from __future__ import annotations
 
-from assemblyzero.utils.lld_path_enforcer import extract_paths_from_lld
+import pytest
+
+from assemblyzero.utils.lld_path_enforcer import (
+    FilesTableNotFoundError,
+    extract_paths_from_lld,
+)
 
 SPEC = """# Implementation Spec: Something
 
@@ -44,12 +45,19 @@ LLD = """# 1 - Feature: Something
 ### 2.2 Dependencies
 """
 
+NO_TABLE_DOC = """# Notes
 
-def test_97_a_spec_with_no_section_2_1_yields_no_paths_quietly(operator_alerts):
+## 1. Overview
+
+Just prose, no files table section.
+"""
+
+
+def test_97_a_spec_with_files_to_implement_yields_its_paths(operator_alerts):
     spec = extract_paths_from_lld(SPEC)
 
-    assert spec["all_allowed_paths"] == set()
-    assert spec["implementation_files"] == []
+    assert spec["all_allowed_paths"] == {"assemblyzero/thing.py"}
+    assert spec["implementation_files"] == ["assemblyzero/thing.py"]
     assert operator_alerts == []
 
 
@@ -59,8 +67,9 @@ def test_97_an_lld_with_section_2_1_yields_its_paths(operator_alerts):
     assert spec["all_allowed_paths"] == {"assemblyzero/thing.py"}
 
 
-def test_97_the_docstring_says_why_absence_is_quiet():
-    doc = extract_paths_from_lld.__doc__ or ""
-
-    assert "Files to Implement" in doc
-    assert "no Section 2.1" in doc
+def test_97_a_document_with_no_files_table_raises_naming_headings():
+    with pytest.raises(FilesTableNotFoundError) as excinfo:
+        extract_paths_from_lld(NO_TABLE_DOC)
+    msg = str(excinfo.value)
+    assert "2. Files to Implement" in msg
+    assert "2.1" in msg

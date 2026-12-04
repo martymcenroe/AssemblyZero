@@ -4,7 +4,10 @@ Issue #188: Test IDs match LLD Section 10.0.
 """
 
 
+import pytest
+
 from assemblyzero.utils.lld_path_enforcer import (
+    FilesTableNotFoundError,
     LLDPathSpec,
     build_implementation_prompt_section,
     detect_scaffolded_test_files,
@@ -125,9 +128,9 @@ class TestExtractPathsFromLLD:
         assert "tests/unit/test_lld_path_enforcer.py" not in spec["implementation_files"]
 
     def test_empty_lld_content(self):
-        """Empty LLD content returns empty spec."""
-        spec = extract_paths_from_lld("")
-        assert len(spec["all_allowed_paths"]) == 0
+        """Empty content has no files table heading and raises (#4270)."""
+        with pytest.raises(FilesTableNotFoundError, match="Files to Implement"):
+            extract_paths_from_lld("")
 
 
 class TestDetectScaffoldedTestFiles:
