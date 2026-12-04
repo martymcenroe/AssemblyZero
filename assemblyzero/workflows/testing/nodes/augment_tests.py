@@ -778,7 +778,8 @@ def augment_tests_for_coverage(state: TestingWorkflowState) -> dict[str, Any]:
     merged = ""
     addition = ""
     for attempt in range(1, MAX_GENERATION_ATTEMPTS + 1):
-        response, error = call_claude_for_file(
+        # #3036: the third member (the verdict) is not used; any error halts.
+        response, error, *_verdict = call_claude_for_file(
             prompt, file_path=str(test_path), model=model,
             timeout_seconds=AUGMENT_TIMEOUT_SECONDS, effort=effort,
             seat="impl.augment_tests",  # #3577: the call record names this seat
@@ -885,7 +886,7 @@ def augment_tests_for_coverage(state: TestingWorkflowState) -> dict[str, Any]:
         print(
             f"    [N4c] repair pass for {len(vetted.dropped)} dropped test(s) (#2903)"
         )
-        response, error = call_claude_for_file(
+        response, error, *_verdict = call_claude_for_file(
             repair_prompt, file_path=str(test_path), model=model,
             timeout_seconds=AUGMENT_TIMEOUT_SECONDS, effort=effort,
             seat="impl.augment_tests",  # #3577: the call record names this seat

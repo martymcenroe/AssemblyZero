@@ -270,8 +270,10 @@ def run_edit_script(
             system_prompt=EDIT_SCRIPT_CODE_SYSTEM_PROMPT,
         )
 
-    if isinstance(result, tuple) and len(result) == 2:
-        response, api_error_raw = result
+    # #3036: the reply is (response, error, retryable); the verdict is not
+    # used here (any error falls back), and a two-member reply is still read.
+    if isinstance(result, tuple) and len(result) in (2, 3):
+        response, api_error_raw = result[0], result[1]
     else:
         response, api_error_raw = result, ""
     if isinstance(api_error_raw, str) and api_error_raw:
@@ -514,9 +516,15 @@ def generate_file_with_retry(
         # Issue #643: pass stable system prompt for caching
         result = call_claude_for_file(prompt, file_path=filepath, seat=seat, system_prompt=system_prompt)
 
-        # Unpack result — call_claude_for_file returns (response, error_str)
-        # but callers may mock with (response, usage_dict); only treat str as error
-        if isinstance(result, tuple) and len(result) == 2:
+        # Unpack result — call_claude_for_file returns (response, error_str,
+        # retryable) (#3036), but callers may mock with (response, error_str)
+        # or (response, usage_dict); only treat str as error. An error that
+        # arrives with no verdict is retried through the gate, as it was
+        # before the verdict was a value.
+        retryable = True
+        if isinstance(result, tuple) and len(result) == 3:
+            response, api_error_raw, retryable = result
+        elif isinstance(result, tuple) and len(result) == 2:
             response, api_error_raw = result
         else:
             response, api_error_raw = result, ""
@@ -527,8 +535,9 @@ def generate_file_with_retry(
         # Check for API error
         if api_error:
             last_error = f"API error: {api_error}"
-            # Issue #546: Non-retryable errors (auth, billing) skip retry loop
-            if "[NON-RETRYABLE]" in api_error:
+            # Issue #546: Non-retryable errors (auth, billing) skip retry loop.
+            # #3036: the provider's verdict decides, never the error's text.
+            if not retryable:
                 emit("workflow.halt_and_plan", repo=repo, metadata={"filepath": filepath, "reason": "non_retryable_api_error"})
                 raise ImplementationError(
                     filepath=filepath,
@@ -1088,7 +1097,9 @@ def implement_code(state: TestingWorkflowState) -> dict[str, Any]:
             batch_prompt = build_batch_file_prompt(batch)
 
             with ProgressReporter("Batch generating", interval=15):
-                response, api_error = call_claude_for_file(
+                # #3036: the third member (the verdict) is not used here; any
+                # error falls back to individual calls.
+                response, api_error, *_verdict = call_claude_for_file(
                     prompt=batch_prompt,
                     file_path=batch_paths[0],
                     seat=SMALL_SEAT,

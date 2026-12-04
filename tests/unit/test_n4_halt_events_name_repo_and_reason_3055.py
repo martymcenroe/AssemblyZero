@@ -120,7 +120,7 @@ def _generate(repo_root, max_retries: int = 1, **kw):
 
 
 def _non_retryable(root, model, repo_root):
-    model.replies = [("", "[NON-RETRYABLE] invalid api key")]
+    model.replies = [("", "invalid api key", False)]  # #3036: the verdict is a value
     _generate(repo_root)
 
 

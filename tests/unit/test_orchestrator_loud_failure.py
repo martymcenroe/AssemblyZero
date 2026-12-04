@@ -262,7 +262,7 @@ def _generate(max_retries: int = 1):
 
 class TestEveryRaiseInTheRetryLoopIsLoud:
     def test_239_a_non_retryable_api_error(self, model, capsys):
-        model.replies = [("", "[NON-RETRYABLE] invalid api key")]
+        model.replies = [("", "invalid api key", False)]  # #3036: the verdict is a value
 
         with pytest.raises(ImplementationError, match="Non-retryable API error"):
             _generate()

@@ -11,6 +11,7 @@ import time
 
 from assemblyzero.core.llm_provider import get_provider
 from assemblyzero.core.seats import resolve_active
+from assemblyzero.workflows.testing.adversarial_gemini import ForbiddenModelError
 
 from .routing import CODE_SEAT
 
@@ -215,7 +216,7 @@ def call_claude_for_file(
     timeout_seconds: float | None = None,
     effort: str | None = None,
     seat: str | None = None,
-) -> tuple[str, str]:
+) -> tuple[str, str, bool]:
     """Call the coder seat's model for a single file implementation.
 
     #3553/#3563: the name is historical. The model is the run profile's
@@ -239,7 +240,11 @@ def call_claude_for_file(
     thinks past a fifteen-minute ceiling on Opus and Sonnet alike, and
     `low` returns the tests in ten seconds.
 
-    Returns (response, error).
+    Returns (response, error, retryable). `retryable` is meaningful only when
+    `error` is set: it is the provider's own `LLMCallResult.retryable`, and it
+    is False for a model id that is not a provider spec and for any exception
+    (#3036: an error nobody classified is not known to be transient). No
+    verdict is written into the error's text.
     NO RETRIES - if it fails, it fails.
 
     Issue #783: Uses unified provider gate (get_provider) instead of
@@ -256,17 +261,18 @@ def call_claude_for_file(
 
     # Issue #783: Use the unified provider.
     # An exception from the seat, the gate or the transport is returned as
-    # the call's error (this function's contract: the caller retries, then
-    # raises ImplementationError, which the runner alerts on), after an ERROR
-    # line naming its type, the seat and the file (#3585).
+    # the call's error with a False verdict (this function's contract: the
+    # caller halts with ImplementationError, which the runner alerts on),
+    # after an ERROR line naming its type, the seat and the file (#3585).
+    # #3036: the verdict is the third member, never text in the error.
     try:
         resolved = resolve_active(seat or CODE_SEAT)
         if model:
             if ":" not in model:
                 return "", (
-                    f"[NON-RETRYABLE] model {model!r} is not a provider spec "
+                    f"model {model!r} is not a provider spec "
                     "(provider:model); the coder's model is the profile's seat (#3553)"
-                )
+                ), False
             spec = model
         else:
             spec = resolved.spec
@@ -277,16 +283,17 @@ def call_claude_for_file(
             timeout_seconds=timeout,
         )
         if result.success:
-            return result.response, ""
-        else:
-            error_msg = result.error_message or "Unknown error"
-            if not result.retryable:
-                return "", f"[NON-RETRYABLE] {error_msg}"
-            return "", error_msg
+            return result.response, "", False
+        return "", (result.error_message or "Unknown error"), result.retryable
     except Exception as e:  # noqa: BLE001 - returned as the call's error, after the ERROR line
         print(
             f"ERROR [N4] provider call raised {type(e).__name__} for seat "
             f"{seat or CODE_SEAT}, file {file_path or '(none)'}: {e}",
             file=sys.stderr, flush=True,
         )
-        return "", f"Provider error: {type(e).__name__}: {e}"
+        # #3036: no exception is retried -- an error nobody classified is not
+        # known to be transient -- and a model the gate fences says so. One
+        # handler, not two: a second `except` is a second fail-open site.
+        if isinstance(e, ForbiddenModelError):
+            return "", f"Provider refused the model: {e}", False
+        return "", f"Provider error: {type(e).__name__}: {e}", False

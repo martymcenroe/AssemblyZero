@@ -40,7 +40,7 @@ class TestProviderTimeout:
             "assemblyzero.workflows.testing.nodes.implementation.claude_client.get_provider",
             return_value=mock_provider,
         ):
-            response, error = call_claude_for_file("test prompt")
+            response, error, _retryable = call_claude_for_file("test prompt")
 
             assert response == ""
             assert "timeout" in error.lower()
@@ -55,7 +55,7 @@ class TestProviderTimeout:
             "assemblyzero.workflows.testing.nodes.implementation.claude_client.get_provider",
             side_effect=Exception("connection failed"),
         ):
-            response, error = call_claude_for_file("test prompt")
+            response, error, _retryable = call_claude_for_file("test prompt")
 
             assert response == ""
             assert "Provider error" in error
@@ -121,7 +121,7 @@ class TestErrorPropagation:
             "assemblyzero.workflows.testing.nodes.implementation.claude_client.get_provider",
             return_value=mock_provider,
         ):
-            response, error = call_claude_for_file(prompt)
+            response, error, _retryable = call_claude_for_file(prompt)
 
             assert "timeout" in error.lower()
             assert str(expected_timeout) in error
@@ -153,7 +153,7 @@ class TestNonRetryableErrors:
     """Tests for non-retryable error handling."""
 
     def test_non_retryable_error_prefixed(self):
-        """Non-retryable provider errors get [NON-RETRYABLE] prefix."""
+        """Non-retryable provider errors carry a False verdict (#3036), no prefix."""
         from assemblyzero.workflows.testing.nodes.implement_code import (
             call_claude_for_file,
         )
@@ -176,10 +176,11 @@ class TestNonRetryableErrors:
             "assemblyzero.workflows.testing.nodes.implementation.claude_client.get_provider",
             return_value=mock_provider,
         ):
-            response, error = call_claude_for_file("test prompt")
+            response, error, retryable = call_claude_for_file("test prompt")
 
             assert response == ""
-            assert error.startswith("[NON-RETRYABLE]")
+            assert error == "invalid_api_key"
+            assert retryable is False
 
 
 # =============================================================================
@@ -265,7 +266,7 @@ class TestProviderGate:
             "assemblyzero.workflows.testing.nodes.implementation.claude_client.get_provider",
             return_value=mock_provider,
         ) as mock_get:
-            response, error = call_claude_for_file("write code")
+            response, error, _retryable = call_claude_for_file("write code")
 
             # #3553/#3563: no model means the `impl.code` seat of the profile
             # in hand, the built-in default here, never `claude:opus`.
