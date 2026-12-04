@@ -63,8 +63,10 @@ argument '<name>'`, which a test pins for each of the five.
 `lld_content` was the third required parameter. Every caller passed it by
 keyword (the two orchestrator calls and every test call); a test reads the
 orchestrator with `ast` and asserts no call passes positionally. No caller
-exists outside `orchestrator.py` and the tests (`git grep` of
-`build_single_file_prompt` over `assemblyzero/`, `tools/` and `tests/`).
+exists outside `orchestrator.py` and the tests (a fixed-string grep of
+`build_single_file_prompt` over `assemblyzero/`, `tools/` and `tests/`; the
+two re-exports in `implementation/__init__.py` and `implement_code.py`
+import the name and do not call it).
 
 Call sites: the two `build_single_file_prompt(...)` calls in
 `assemblyzero/workflows/testing/nodes/implementation/orchestrator.py` (the full
@@ -80,18 +82,20 @@ copy #643 caches.
 
 - `build_single_file_prompt` still shows a Modify file's existing contents,
   and the completed files under "Previously Implemented Files", in a `python`
-  fence whatever the file is. Neither issue asks for it.
+  fence whatever the file is. Neither issue asks for it; it is one defect,
+  filed as #4989.
 - `extract_code_block`'s fence pattern is greedy and spans every fence in a
   file's block, so when a response carries two blocks under one marker the
   tag preference never sees the second one and the extracted text keeps the
-  stray fence lines. Seen while writing the round-trip tests; not in either
-  issue and not changed here.
+  stray fence lines. Seen while writing the round-trip tests; already open as
+  #3050, not changed here.
 
 ## Audits and lint
 
-Fail-open, gate-registry and gate-hygiene audits, and `ruff check` on the
-touched files against the same files on origin/main: see the test report.
-No `except` added or removed, no halt site added, no baseline changed.
+The fail-open, gate-registry and gate-hygiene audits pass (108). No `except`
+added or removed, no halt site added, no baseline changed. `ruff check` on
+the touched files adds no finding and removes one (F841, the unused
+`block_tag` in `build_batch_file_prompt`); figures in the test report.
 
 ## Full unit suite
 
