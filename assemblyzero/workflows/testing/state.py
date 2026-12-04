@@ -235,6 +235,9 @@ class TestingWorkflowState(TypedDict, total=False):
     previous_coverage: float  # Previous iteration coverage for stagnation detection
     previous_passed: int  # Previous iteration pass count for stagnation detection
     e2e_output: str
+    #: #3030: "not_run" when N6 collected no E2E test and none was named;
+    #: #3034 gives the other outcomes their values.
+    e2e_verdict: str
     previous_e2e_passed: int  # Previous E2E pass count for stagnation detection
     previous_e2e_failures: list[str]  # Issue #504: Previous E2E failed test names for identity comparison
     previous_green_failures: list[str]  # Issue #501: Previous green phase failed test names for identity comparison

@@ -33,13 +33,15 @@ from assemblyzero.workflows.testing.audit import (
     save_audit_file,
 )
 from assemblyzero.workflows.testing.circuit_breaker import check_circuit_breaker
-from assemblyzero.workflows.testing.state import TestingWorkflowState
+from assemblyzero.workflows.testing.state import (
+    DEFAULT_MAX_ITERATIONS,
+    TestingWorkflowState,
+)
 
 
 # Safety limits for E2E testing
 DEFAULT_E2E_MAX_ISSUES = 5
 DEFAULT_E2E_MAX_PRS = 3
-DEFAULT_E2E_MAX_ITERATIONS = 5
 E2E_TIMEOUT_SECONDS = 600  # 10 minutes
 
 
@@ -451,9 +453,19 @@ def e2e_validation(state: TestingWorkflowState) -> dict[str, Any]:
             "    No E2E tests in this run: no E2E or integration test file, "
             "and no test marked e2e or integration -- nothing to validate"
         )
+        # #3030: not a failure, but never silent: its own countable event in
+        # the run record, and the same fact in state. A lost write raises.
+        log_workflow_execution(
+            target_repo=repo_root,
+            issue_number=state.get("issue_number", 0),
+            workflow_type="testing",
+            event="e2e_not_run",
+            details={"reason": "no tests matched the e2e/integration markers"},
+        )
         return {
             "e2e_output": output,
             "file_counter": file_num,
+            "e2e_verdict": "not_run",
             "next_node": "N7_finalize",
             "error_message": "",
         }
@@ -534,7 +546,7 @@ def e2e_validation(state: TestingWorkflowState) -> dict[str, Any]:
             }
 
         # Loop back to implementation if within max iterations
-        max_iterations = state.get("max_iterations", DEFAULT_E2E_MAX_ITERATIONS)
+        max_iterations = state.get("max_iterations", DEFAULT_MAX_ITERATIONS)
         if iteration_count < max_iterations:
             return {
                 "e2e_output": output,
