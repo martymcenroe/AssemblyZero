@@ -7,8 +7,8 @@ Usage:
 Options:
     --scope {all|links|worktrees|harvest|todo}  Probes to run (default: all)
     --apply                                     Write the fixes and commit them
-                                                (default: a dry run that writes
-                                                and commits nothing)
+                                                (default: a dry run that writes,
+                                                commits and files nothing)
     --auto-fix {true|false}                     Plan auto-fixes at all (default:
                                                 true; any other value is refused)
     --silent                                    Suppress stdout on success
@@ -18,14 +18,20 @@ Options:
 
 A mutating tool defaults to a dry run (#3235): without --apply no file is
 changed, no worktree is pruned and nothing is committed. --dry-run is retired
-and refused. The report of unfixable findings is still filed in a dry run;
-see #4930.
+and refused. A dry run files no report either: it prints the report of
+unfixable findings on stdout instead (#4930).
+
+--apply without --create-pr commits on the checked-out branch, so it refuses
+the default branch (the one origin/HEAD names, and main or master whatever
+the remote says) and a detached HEAD before it writes anything (#4932).
 
 Exit codes (#3234: each failure class has its own, so a caller can branch on it):
     0  every finding fixed, or none found
     1  unfixable findings remain
     2  fatal: the workflow halted or raised
     3  the working directory is not inside a git repository
+    4  refused: --apply without --create-pr on the default branch or a
+       detached HEAD
 
 Every failure message goes to stderr, --silent or not: --silent quiets only
 the summary a successful run prints on stdout.
@@ -52,6 +58,11 @@ EXIT_CLEAN = 0
 EXIT_UNFIXABLE = 1
 EXIT_FATAL = 2
 EXIT_NOT_A_GIT_REPO = 3
+EXIT_REFUSED_BRANCH = 4
+
+# #4932: --apply without --create-pr commits on the checked-out branch. These
+# names are refused whatever the remote says; origin/HEAD adds the remote's own.
+_ALWAYS_DEFAULT_BRANCHES = ("main", "master")
 
 # #3235: --auto-fix took any string and read every unknown one as false, so
 # "--auto-fix ture" silently turned fixing off. Only these spellings count.
@@ -89,9 +100,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=False,
         help=(
             "Write the auto-fixes and commit them (or open a PR with "
-            "--create-pr). Without it the run is a dry run: no file is "
-            "changed, no worktree pruned, nothing committed (#3235). The "
-            "report of unfixable findings is still filed (#4930)."
+            "--create-pr). Without --create-pr it refuses the default "
+            "branch and a detached HEAD (#4932). Without --apply the run is "
+            "a dry run: no file is changed, no worktree pruned, nothing "
+            "committed and no report filed; the report of unfixable "
+            "findings is printed instead (#3235, #4930)."
         ),
     )
     parser.add_argument(
@@ -173,6 +186,47 @@ def build_initial_state(args: argparse.Namespace) -> JanitorState:
     )
 
 
+def default_branch_refusal(repo_root: str) -> str | None:
+    """Say why --apply may not commit in repo_root, or None when it may (#4932).
+
+    The commit lands on the checked-out branch. It is refused on a detached
+    HEAD, on main or master, and on the branch origin/HEAD names. A repository
+    with no origin/HEAD is judged on the two names alone.
+    """
+    current = subprocess.run(
+        ["git", "symbolic-ref", "--quiet", "--short", "HEAD"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if current.returncode == 1:
+        return "a detached HEAD names no branch for the commit to land on"
+    if current.returncode != 0:
+        stderr_text = (current.stderr or "").strip()
+        return (
+            f"git symbolic-ref HEAD failed (rc={current.returncode}): "
+            f"{stderr_text or 'no stderr'}; the branch cannot be checked"
+        )
+    branch = current.stdout.strip()
+
+    defaults = set(_ALWAYS_DEFAULT_BRANCHES)
+    remote_head = subprocess.run(
+        ["git", "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    remote_default = remote_head.stdout.strip()
+    if remote_head.returncode == 0 and remote_default.startswith("origin/"):
+        defaults.add(remote_default[len("origin/"):])
+
+    if branch in defaults:
+        return f"'{branch}' is the default branch"
+    return None
+
+
 def _print_summary(state: JanitorState) -> None:
     """Print a human-readable summary to stdout."""
     findings_count = len(state.get("all_findings", []))
@@ -225,6 +279,8 @@ def main(argv: list[str] | None = None) -> int:
         EXIT_FATAL (2) if the workflow halted or raised
         EXIT_NOT_A_GIT_REPO (3) if the working directory is not inside a
             git repository
+        EXIT_REFUSED_BRANCH (4) if --apply without --create-pr would commit
+            on the default branch or a detached HEAD (#4932)
 
     Each failure writes its reason to stderr whether or not --silent is
     given (#3234).
@@ -255,6 +311,28 @@ def main(argv: list[str] | None = None) -> int:
             consequence=f"janitor workflow aborted with exit code {EXIT_NOT_A_GIT_REPO}",
         )
         return EXIT_NOT_A_GIT_REPO
+
+    # #4932: without --create-pr the fixes are committed on the checked-out
+    # branch, so refuse the default branch before any file is written.
+    if args.apply and not args.create_pr:
+        refusal = default_branch_refusal(result.stdout.strip())
+        if refusal:
+            print(
+                f"ERROR: refusing --apply: {refusal}. Run it on a feature "
+                "branch, or add --create-pr to open a pull request instead "
+                "(#4932). Nothing was written or committed.",
+                file=sys.stderr,
+            )
+            alert.alert_operator(
+                what="check the branch janitor --apply would commit on",
+                where="tools/run_janitor_workflow.py main",
+                cause=refusal,
+                consequence=(
+                    f"janitor workflow refused with exit code "
+                    f"{EXIT_REFUSED_BRANCH}; nothing written or committed"
+                ),
+            )
+            return EXIT_REFUSED_BRANCH
 
     try:
         initial_state = build_initial_state(args)
