@@ -279,7 +279,7 @@ ATLAS: dict[str, dict] = {
         ),
         "successors": {
             "N8_5_final_suite": "documented",
-            "END": "documentation failed or was skipped",
+            "HALT": "documentation failed or no issue_number in state",
         },
     },
     "N8_5_final_suite": {
@@ -307,7 +307,8 @@ ATLAS: dict[str, dict] = {
             "created, never the operator's own working state."
         ),
         "successors": {
-            "END": "always",
+            "END": "cleanup completed",
+            "HALT": "cleanup recorded an error",
         },
     },
     "HALT": {

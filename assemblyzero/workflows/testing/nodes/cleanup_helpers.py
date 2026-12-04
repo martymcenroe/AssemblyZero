@@ -97,27 +97,45 @@ def check_pr_merged(pr_url: str) -> bool:
     return result.stdout.strip() == "MERGED"
 
 
-def remove_worktree(worktree_path: str | Path) -> bool:
-    """Remove a git worktree (without --force).
+def _require_repo_root(repo_root: str | Path) -> Path:
+    """Validate that a caller named the repository explicitly (#4298)."""
+    if repo_root is None or not str(repo_root).strip():
+        raise ValueError("repo_root is required and cannot be empty")
+    return Path(repo_root)
+
+
+def _normalize_worktree_path(path: str | Path) -> str:
+    """Normalize a worktree path to match `git worktree list --porcelain` (#4298)."""
+    raw = str(path).strip()
+    if not raw:
+        return ""
+    return Path(raw).resolve(strict=False).as_posix()
+
+
+def remove_worktree(repo_root: str | Path, worktree_path: str | Path) -> bool:
+    """Remove a git worktree (without --force) belonging to ``repo_root``.
 
     Args:
-        worktree_path: Absolute path to the worktree directory.
+        repo_root: Path to the repository that owns the worktree (#4298).
+        worktree_path: Path to the worktree directory.
 
     Returns:
         True if worktree was removed successfully, False if it didn't exist.
 
     Raises:
+        ValueError: If ``repo_root`` is empty.
         subprocess.CalledProcessError: If git worktree remove fails
             (e.g., dirty worktree).
         subprocess.TimeoutExpired: If git CLI exceeds SUBPROCESS_TIMEOUT.
     """
+    repo = _require_repo_root(repo_root)
     worktree_path = Path(worktree_path)
     if not worktree_path.exists():
         logger.info("[N9] Worktree path does not exist: %s", worktree_path)
         return False
 
     result = run_command(
-        ["git", "worktree", "remove", str(worktree_path)],
+        ["git", "-C", str(repo), "worktree", "remove", str(worktree_path)],
         capture_output=True,
         text=True,
         timeout=SUBPROCESS_TIMEOUT,
@@ -130,28 +148,34 @@ def remove_worktree(worktree_path: str | Path) -> bool:
     return True
 
 
-def get_worktree_branch(worktree_path: str | Path) -> str | None:
-    """Extract the branch name associated with a worktree.
+def get_worktree_branch(
+    repo_root: str | Path, worktree_path: str | Path
+) -> str | None:
+    """Extract the branch name associated with a worktree of ``repo_root``.
 
     Args:
-        worktree_path: Absolute path to the worktree directory.
+        repo_root: Path to the repository that owns the worktree (#4298).
+        worktree_path: Path to the worktree directory.
 
     Returns:
         Branch name string, or None if worktree not found in git worktree list.
 
     Raises:
+        ValueError: If ``repo_root`` is empty.
         subprocess.CalledProcessError: If `git worktree list` fails (#3585,
             ledger 0908 line 144). It used to log a WARNING and return None,
             which N9 read as "no branch to delete".
         subprocess.TimeoutExpired: If git CLI exceeds SUBPROCESS_TIMEOUT.
     """
-    # Keep as plain string to match git porcelain output format exactly.
-    # Do NOT use Path.resolve() — on Windows it transforms Unix-style paths
-    # from porcelain output into Windows paths, breaking the comparison.
+    repo = _require_repo_root(repo_root)
     worktree_str = str(worktree_path)
+    wt_candidate = Path(worktree_path)
+    if not wt_candidate.is_absolute():
+        wt_candidate = repo / wt_candidate
+    target_norm = _normalize_worktree_path(wt_candidate)
 
     result = run_command(
-        ["git", "worktree", "list", "--porcelain"],
+        ["git", "-C", str(repo), "worktree", "list", "--porcelain"],
         capture_output=True,
         text=True,
         check=False,
@@ -160,7 +184,7 @@ def get_worktree_branch(worktree_path: str | Path) -> str | None:
 
     if result.returncode != 0:
         _loud(
-            f"`git worktree list` failed (exit {result.returncode}), so the "
+            f"`git -C {repo} worktree list` failed (exit {result.returncode}), so the "
             f"branch of {worktree_str} is unknown: {(result.stderr or '').strip()}"
         )
         raise subprocess.CalledProcessError(
@@ -172,7 +196,10 @@ def get_worktree_branch(worktree_path: str | Path) -> str | None:
     for line in result.stdout.splitlines():
         if line.startswith("worktree "):
             current_worktree = line[len("worktree "):]
-        elif line.startswith("branch ") and current_worktree == worktree_str:
+        elif line.startswith("branch ") and current_worktree is not None and (
+            current_worktree == worktree_str
+            or _normalize_worktree_path(current_worktree) == target_norm
+        ):
             branch_ref = line[len("branch "):]
             # Strip refs/heads/ prefix
             if branch_ref.startswith("refs/heads/"):
@@ -182,21 +209,23 @@ def get_worktree_branch(worktree_path: str | Path) -> str | None:
     return None
 
 
-def delete_local_branch(branch_name: str) -> bool:
-    """Delete a local git branch using the safe ``-d`` (refuses unmerged).
+def delete_local_branch(repo_root: str | Path, branch_name: str) -> bool:
+    """Delete a local git branch in ``repo_root`` using safe ``-d`` (refuses unmerged).
 
-    Uses ``git branch -d`` (NOT ``-D``): ``-D`` is on the banned-commands
+    Uses ``git -C <repo_root> branch -d`` (NOT ``-D``): ``-D`` is on the banned-commands
     list. ``-d`` refuses to delete a branch not reachable from HEAD, which is
     the intended safety net. Squash-merge orphans that ``-d`` refuses are
     retired by the caller via the ADR-0217 graft recipe, never a force delete.
 
     Args:
+        repo_root: Path to the repository owning the branch (#4298).
         branch_name: Name of the branch to delete.
 
     Returns:
         True if deleted, False if branch didn't exist.
 
     Raises:
+        ValueError: If ``repo_root`` is empty.
         subprocess.CalledProcessError: If git branch -d fails for reasons
             other than branch-not-found (e.g. the branch is not merged, or is
             checked out elsewhere). Only git's own "error: branch '<name>' not
@@ -204,9 +233,10 @@ def delete_local_branch(branch_name: str) -> bool:
             0908 line 193); any stderr starting "error: branch" used to.
         subprocess.TimeoutExpired: If git CLI exceeds SUBPROCESS_TIMEOUT.
     """
+    repo = _require_repo_root(repo_root)
     try:
         run_command(
-            ["git", "branch", "-d", branch_name],
+            ["git", "-C", str(repo), "branch", "-d", branch_name],
             capture_output=True,
             text=True,
             check=True,
@@ -219,7 +249,7 @@ def delete_local_branch(branch_name: str) -> bool:
             logger.info("[N9] Branch not found (already deleted?): %s", branch_name)
             return False
         _loud(
-            f"`git branch -d {branch_name}` failed (exit {exc.returncode}): "
+            f"`git -C {repo} branch -d {branch_name}` failed (exit {exc.returncode}): "
             f"{(exc.stderr or '').strip()}"
         )
         raise

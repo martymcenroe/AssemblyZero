@@ -456,8 +456,9 @@ class TestWorktreeRemovalRetry:
     """#1781: transient Windows file locks — retry before declaring residue."""
 
     @patch("assemblyzero.workflows.orchestrator.stages.time.sleep")
+    @patch("assemblyzero.workflows.testing.nodes.cleanup_helpers.get_worktree_branch", return_value=None)
     @patch("assemblyzero.workflows.testing.nodes.cleanup_helpers.remove_worktree")
-    def test_lock_then_success_is_removed(self, mock_remove, mock_sleep, tmp_path):
+    def test_lock_then_success_is_removed(self, mock_remove, _mock_branch, mock_sleep, tmp_path):
         from assemblyzero.workflows.orchestrator.stages import (
             _remove_orchestrator_worktrees,
         )

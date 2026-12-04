@@ -552,7 +552,12 @@ GATE_REGISTRY: tuple[Gate, ...] = (
         # #4303: N0 sets audit_dir on every route to N7, so an unset one is a
         # state no run should reach. It read as the working directory, which
         # the lineage move would then have deleted.
-        + _s(f"{_TS}/nodes/finalize.py::finalize::return", 0),
+        + _s(f"{_TS}/nodes/finalize.py::finalize::return", 0)
+        # #4308: N8/N9 state preconditions (missing issue_number after N8, or
+        # missing required cleanup state keys in N9) now route to HALT instead
+        # of raising CleanupError.
+        + _s(f"{_TS}/nodes/cleanup.py::stop_after_document::return", 0)
+        + _s(f"{_TS}/nodes/cleanup.py::cleanup::return", 0),
     ),
     Gate(
         "infra.missing_spec", "impl", JUDGES_INFRASTRUCTURE, ACTION_HALT,
@@ -656,7 +661,10 @@ GATE_REGISTRY: tuple[Gate, ...] = (
         "Failed to write file",
         # Index 2, not 3: #2736 retired the path-enforcement raise above this
         # one in the same function, and a site index is positional (#2738).
-        _s(f"{_TS}/nodes/implementation/orchestrator.py::implement_code::raise", 2),
+        _s(f"{_TS}/nodes/implementation/orchestrator.py::implement_code::raise", 2)
+        # #4308: N9 cleanup I/O, PR-merge check, worktree removal, summary
+        # write, and lineage archival failures now return error_message to HALT.
+        + _s(f"{_TS}/nodes/cleanup.py::cleanup::return", 1, 2, 3, 4, 5),
     ),
     Gate(
         "impl.scenario_ratio_guard", "impl", JUDGES_UPSTREAM, ACTION_HALT,

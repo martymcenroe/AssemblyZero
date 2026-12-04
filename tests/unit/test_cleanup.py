@@ -15,8 +15,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from assemblyzero.workflows.testing.nodes.cleanup import (
-    CleanupError,
     cleanup,
+    route_after_cleanup,
     route_after_document,
 )
 
@@ -28,25 +28,24 @@ class TestRouteAfterDocument:
         state: dict[str, Any] = {"issue_number": 180}
         assert route_after_document(state) == "N9_cleanup"
 
-    # #3585 (ledger 0908 line 47): no issue_number after N8 used to route to
-    # END with an INFO line, and the run ended without its cleanup. It raises.
-    def test_route_no_issue(self) -> None:
-        """T290: Raises CleanupError when no issue_number."""
+    # #3585 / #4308: no issue_number after N8 routes to HALT with ERROR on stderr.
+    def test_route_no_issue(self, capsys: pytest.CaptureFixture[str]) -> None:
+        """T290: Routes to HALT when no issue_number."""
         state: dict[str, Any] = {"lld_content": "something"}
-        with pytest.raises(CleanupError, match="issue_number"):
-            route_after_document(state)
+        assert route_after_document(state) == "HALT"
+        assert "issue_number" in capsys.readouterr().err
 
-    def test_route_issue_zero(self) -> None:
-        """Raises when issue_number is 0 (falsy)."""
+    def test_route_issue_zero(self, capsys: pytest.CaptureFixture[str]) -> None:
+        """Routes to HALT when issue_number is 0 (falsy)."""
         state: dict[str, Any] = {"issue_number": 0}
-        with pytest.raises(CleanupError, match="issue_number"):
-            route_after_document(state)
+        assert route_after_document(state) == "HALT"
+        assert "issue_number" in capsys.readouterr().err
 
-    def test_route_issue_none(self) -> None:
-        """Raises when issue_number is None."""
+    def test_route_issue_none(self, capsys: pytest.CaptureFixture[str]) -> None:
+        """Routes to HALT when issue_number is None."""
         state: dict[str, Any] = {"issue_number": None}
-        with pytest.raises(CleanupError, match="issue_number"):
-            route_after_document(state)
+        assert route_after_document(state) == "HALT"
+        assert "issue_number" in capsys.readouterr().err
 
 
 # === T010: N9 node wired in graph ===
@@ -133,8 +132,8 @@ class TestCleanupHappyPath:
         assert "done" in _normalize_path(result["learning_summary_path"])
         assert result["cleanup_skipped_reason"] == ""
         mock_check.assert_called_once()
-        mock_remove_wt.assert_called_once()
-        mock_del_branch.assert_called_once_with("issue-180-cleanup")
+        mock_remove_wt.assert_called_once_with(repo_root, str(tmp_path / "worktree"))
+        mock_del_branch.assert_called_once_with(repo_root, "issue-180-cleanup")
         mock_build.assert_called_once()
         mock_archive.assert_called_once()
 
@@ -256,8 +255,9 @@ class TestCleanupDirtyWorktree:
             "workflow_status": "completed",
         }
 
-        with pytest.raises(CleanupError, match="modified or untracked"):
-            cleanup(state)
+        result = cleanup(state)
+        assert "modified or untracked" in result["error_message"]
+        assert route_after_cleanup(result) == "HALT"
         mock_remove_wt.assert_called_once()  # never with --force
 
 
@@ -267,8 +267,8 @@ class TestCleanupErrorHandling:
     def test_cleanup_all_errors_caught(
         self, mock_check: MagicMock, tmp_path: Path
     ) -> None:
-        """T270: #3585 -- a PR check that times out raises CleanupError; it
-        used to be logged and recorded as a skip reason."""
+        """T270: #3585 / #4308 -- a PR check that times out records error_message
+        and routes to HALT."""
         mock_check.side_effect = subprocess.TimeoutExpired(
             cmd=["gh"], timeout=10
         )
@@ -282,14 +282,16 @@ class TestCleanupErrorHandling:
             "workflow_status": "failed",
         }
 
-        with pytest.raises(CleanupError, match="TimeoutExpired"):
-            cleanup(state)
+        result = cleanup(state)
+        assert "TimeoutExpired" in result["error_message"]
+        assert route_after_cleanup(result) == "HALT"
 
     @patch("assemblyzero.workflows.testing.nodes.cleanup.check_pr_merged")
     def test_cleanup_called_process_error_caught(
         self, mock_check: MagicMock, tmp_path: Path
     ) -> None:
-        """T270b: #3585 -- a CalledProcessError from the PR check raises."""
+        """T270b: #3585 / #4308 -- a CalledProcessError from the PR check records
+        error_message and routes to HALT."""
         mock_check.side_effect = subprocess.CalledProcessError(
             returncode=1, cmd=["gh"], stderr="not found"
         )
@@ -303,8 +305,9 @@ class TestCleanupErrorHandling:
             "workflow_status": "failed",
         }
 
-        with pytest.raises(CleanupError, match="CalledProcessError"):
-            cleanup(state)
+        result = cleanup(state)
+        assert "CalledProcessError" in result["error_message"]
+        assert route_after_cleanup(result) == "HALT"
 
 
 # === T300: State fields updated correctly ===

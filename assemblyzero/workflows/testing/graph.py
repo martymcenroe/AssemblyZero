@@ -80,9 +80,11 @@ from assemblyzero.workflows.testing.nodes import (
     implement_code_under_profile,
     mechanical_hooks,
     load_lld,
+    route_after_cleanup,
     route_after_document,
     review_test_plan,
     scaffold_tests,
+    stop_after_document,
     verify_final_suite,
     verify_green_phase,
     verify_red_phase,
@@ -893,7 +895,13 @@ def build_testing_workflow() -> StateGraph:
     # via the impl PR) instead of being left untracked. The 907/908 c/p docs are
     # suppressed for external repos upstream (#1627), so this stages only the
     # keeper docs there.
-    _add("N8_document", _wrap_with_checkpoint(document, "post-document"))
+    _add(
+        "N8_document",
+        _wrap_with_checkpoint(
+            _records_its_stop(document, stop_after_document, "N8"),
+            "post-document",
+        ),
+    )
     # #4523: the full suite again, over what N7.5 and N8 wrote, before N9 lands.
     _add("N8_5_final_suite",
          _records_its_stop(verify_final_suite, _stop_after_final_suite, "N8.5"))
@@ -1069,14 +1077,14 @@ def build_testing_workflow() -> StateGraph:
         },
     )
 
-    # N8 -> N8.5 (conditional routing) or END - Issue #180. #4523: what
-    # route_after_document sends to N9 passes the final suite first.
+    # N8 -> N8.5 (conditional routing) or HALT - Issue #180 / #4308. #4523:
+    # what route_after_document sends to N9 passes the final suite first.
     workflow.add_conditional_edges(
         "N8_document",
         route_after_document,
         {
             "N9_cleanup": "N8_5_final_suite",
-            "end": END,
+            "HALT": "HALT",
         },
     )
 
@@ -1094,7 +1102,14 @@ def build_testing_workflow() -> StateGraph:
     # HALT -> END (Issue #486: HALT processes error, then terminates)
     workflow.add_edge("HALT", END)
 
-    # N9 -> END
-    workflow.add_edge("N9_cleanup", END)
+    # N9 -> HALT on error_message, else END (#4308)
+    workflow.add_conditional_edges(
+        "N9_cleanup",
+        route_after_cleanup,
+        {
+            "HALT": "HALT",
+            "end": END,
+        },
+    )
 
     return workflow

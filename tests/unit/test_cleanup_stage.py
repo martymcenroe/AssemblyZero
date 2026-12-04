@@ -143,13 +143,13 @@ def test_remove_worktrees_removes_both_and_deletes_merged_lld_branch(tmp_path):
     with patch("assemblyzero.workflows.requirements.git_operations.lld_worktree_path_for", return_value=lld_wt), \
          patch.object(stages, "worktree_path_for", return_value=impl_wt), \
          patch("assemblyzero.workflows.testing.nodes.cleanup_helpers.remove_worktree",
-               side_effect=lambda p: removed.append(str(p)) or True), \
+               side_effect=lambda repo, p: removed.append(str(p)) or True), \
          patch("assemblyzero.workflows.testing.nodes.cleanup_helpers.get_worktree_branch", return_value="42-lld"), \
          patch("assemblyzero.workflows.testing.nodes.cleanup_helpers.delete_local_branch") as m_del:
         stages._remove_orchestrator_worktrees(str(target), 42, lld_merged=True, notes=[])
 
     assert str(lld_wt) in removed and str(impl_wt) in removed, "both worktrees must be removed"
-    m_del.assert_called_once_with("42-lld"), "merged LLD branch -d attempted"
+    m_del.assert_called_once_with(str(target), "42-lld"), "merged LLD branch -d attempted"
 
 
 def test_remove_worktrees_skips_lld_branch_delete_when_unmerged(tmp_path):

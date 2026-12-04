@@ -83,8 +83,10 @@ class TestTheGraphReachesHalt:
             "N6_e2e_validation",
             "N7_finalize",
             "N7_5_adversarial",  # #3725: a review that cannot run halts
+            "N8_document",  # #4308: missing issue_number or doc error halts
             # #4523: a final suite that cannot run, or a repair the cap refuses
             "N8_5_final_suite",
+            "N9_cleanup",  # #4308: cleanup error routes to HALT
         }, inbound
 
     def test_halt_still_ends_the_run(self):
