@@ -63,4 +63,5 @@ which pins `iteration == 1` for `052-green-phase.txt`.
 - `ruff check` on the four touched files: one finding, `I001` (import order)
   at `cleanup_helpers.py:10`, which origin/main carries unchanged. The change
   adds none.
-- Full unit suite (`pytest tests/unit/ -q`): SUITE_RESULT.
+- Full unit suite (`pytest tests/unit/ -q`): 17264 passed, 0 failed,
+  66 skipped, 7 deselected, 6 xfailed, in 9 min 10 s.
