@@ -554,7 +554,7 @@ def route_after_finalize(
 # =============================================================================
 
 
-def create_requirements_graph() -> StateGraph:
+def create_requirements_graph(start_at: str = N0_LOAD_INPUT) -> StateGraph:
     """Create the requirements workflow graph.
 
     Graph structure (LLD workflow):
@@ -570,8 +570,17 @@ def create_requirements_graph() -> StateGraph:
 
     Issue #401: N0b analyzes target codebase for context (LLD workflows only).
 
+    Args:
+        start_at: The node START enters. A resumed review (#536) enters at
+            N3 with its draft already in state, and every route after it is
+            this graph's own. #3237: it used to hand-build a second copy of
+            the graph, whose routes drifted from these.
+
     Returns:
         Uncompiled StateGraph.
+
+    Raises:
+        ValueError: start_at is not a node of this graph.
     """
     # Create graph with state schema
     graph = StateGraph(RequirementsWorkflowState)
@@ -599,8 +608,13 @@ def create_requirements_graph() -> StateGraph:
     _add(HALT, create_halt_node("requirements"))  # Issue #486
 
     # Add edges
-    # START -> N0
-    graph.add_edge(START, N0_LOAD_INPUT)
+    # START -> N0, or the node a resumed run enters at (#3237)
+    if start_at not in graph.nodes:
+        raise ValueError(
+            f"start_at={start_at!r} is not a node of the requirements graph; "
+            f"its nodes are {sorted(graph.nodes)}"
+        )
+    graph.add_edge(START, start_at)
 
     # HALT -> END (Issue #486: HALT processes error, then terminates)
     graph.add_edge(HALT, END)

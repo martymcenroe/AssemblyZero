@@ -12,6 +12,15 @@ Options:
     --create-pr                                 Create PR instead of direct commit
     --reporter {github|local}                   Report backend (default: github)
 
+Exit codes (#3234: each failure class has its own, so a caller can branch on it):
+    0  every finding fixed, or none found
+    1  unfixable findings remain
+    2  fatal: the workflow halted or raised
+    3  the working directory is not inside a git repository
+
+Every failure message goes to stderr, --silent or not: --silent quiets only
+the summary a successful run prints on stdout.
+
 Issue #94: Lu-Tze: The Janitor
 """
 
@@ -27,6 +36,13 @@ from assemblyzero.workflows.janitor.state import JanitorState, ProbeScope
 
 ALL_SCOPES: list[ProbeScope] = ["links", "worktrees", "harvest", "todo"]
 VALID_SCOPES = ["all"] + ALL_SCOPES
+
+# #3234: a wrong working directory and a crash inside the graph returned the
+# same 2. The graph's own HALT node sets EXIT_FATAL, so a crash keeps it.
+EXIT_CLEAN = 0
+EXIT_UNFIXABLE = 1
+EXIT_FATAL = 2
+EXIT_NOT_A_GIT_REPO = 3
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -162,9 +178,14 @@ def main(argv: list[str] | None = None) -> int:
     """Entry point. Build graph, execute, return exit code.
 
     Returns:
-        0 if all issues fixed or no issues found
-        1 if unfixable issues remain
-        2 if a fatal error occurred
+        EXIT_CLEAN (0) if all issues fixed or no issues found
+        EXIT_UNFIXABLE (1) if unfixable issues remain
+        EXIT_FATAL (2) if the workflow halted or raised
+        EXIT_NOT_A_GIT_REPO (3) if the working directory is not inside a
+            git repository
+
+    Each failure writes its reason to stderr whether or not --silent is
+    given (#3234).
     """
     args = parse_args(argv)
 
@@ -189,9 +210,9 @@ def main(argv: list[str] | None = None) -> int:
             what="validate git repository before running janitor workflow",
             where="tools/run_janitor_workflow.py main",
             cause=f"git rev-parse failed (rc={result.returncode}): {stderr_text or 'not a git repository'}",
-            consequence="janitor workflow aborted with exit code 2",
+            consequence=f"janitor workflow aborted with exit code {EXIT_NOT_A_GIT_REPO}",
         )
-        return 2
+        return EXIT_NOT_A_GIT_REPO
 
     try:
         initial_state = build_initial_state(args)
@@ -206,9 +227,9 @@ def main(argv: list[str] | None = None) -> int:
             what="execute janitor workflow",
             where="tools/run_janitor_workflow.py main",
             cause=f"{type(e).__name__}: {e}",
-            consequence="janitor workflow aborted with exit code 2",
+            consequence=f"janitor workflow aborted with exit code {EXIT_FATAL}",
         )
-        return 2
+        return EXIT_FATAL
 
     return _extract_exit_code(final_state)
 

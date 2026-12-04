@@ -84,9 +84,11 @@ class _Driver:
     def __init__(self, *outcomes):
         self.outcomes = list(outcomes)
         self.calls: list[dict] = []
+        self.graphs: list = []
 
     def __call__(self, compiled, state, *, stage, max_iterations):
         self.calls.append(dict(state))
+        self.graphs.append(compiled)
         outcome = self.outcomes[min(len(self.calls), len(self.outcomes)) - 1]
         if isinstance(outcome, BaseException):
             raise outcome
@@ -103,7 +105,7 @@ class _GraphFactory:
         self.raises = raises
         self.calls = 0
 
-    def __call__(self):
+    def __call__(self, **kwargs):
         self.calls += 1
         if self.raises is not None:
             raise self.raises
@@ -547,6 +549,60 @@ class TestResumeReview:
         assert operator_alerts == []
         assert driver.calls[0]["issue_title"] == "A title"
 
+    def test_3237_the_resumed_review_runs_the_one_graph_entered_at_review(
+        self, target, monkeypatch, capsys, operator_alerts,
+    ):
+        """It hand-built a second graph that drifted from the real one.
+
+        The real builder runs here (only the driver is a stand-in, so no node
+        runs and no model is called); the test reads the compiled graph the
+        resumed review handed to the driver.
+        """
+        from assemblyzero.workflows.requirements.graph import create_requirements_graph
+        from tools import run_requirements_workflow as tool
+
+        _lineage(target, "001-issue.md", "002-draft.md")
+        driver = _Driver(_lld_saved(target))
+        monkeypatch.setattr(tool, "invoke_with_budget", driver)
+
+        rc = _main("--type", "lld", "--issue", "42", "--resume-review",
+                   "--repo", str(target), "--mock")
+
+        assert rc == 0, capsys.readouterr().err
+        resumed = driver.graphs[0].get_graph()
+        full = create_requirements_graph().compile().get_graph()
+
+        def routes(graph):
+            return {(e.source, e.target, e.conditional)
+                    for e in graph.edges if e.source != "__start__"}
+
+        def entries(graph):
+            return {e.target for e in graph.edges if e.source == "__start__"}
+
+        assert entries(resumed) == {"N3_review"}
+        assert entries(full) == {"N0_load_input"}
+        resumed_routes = {(s, t) for s, t, _ in routes(resumed)}
+        # Ponder's router returns N1.5; the copy's map had no such key.
+        assert ("N_ponder_stibbons", "N1_5_validate_mechanical") in resumed_routes
+        # #565: a passed test plan goes to N2 or N3, never back into Ponder.
+        assert ("N1b_validate_test_plan", "N3_review") in resumed_routes
+        assert ("N1b_validate_test_plan", "N2_human_gate_draft") in resumed_routes
+        assert ("N1b_validate_test_plan", "N_ponder_stibbons") not in resumed_routes
+        # #2233: a blocked finalize repairs by edit script.
+        assert ("N5_finalize", "N1_generate_draft") in resumed_routes
+        # And every route from every node the resume reaches is the full
+        # graph's (get_graph leaves out N0-N0c, which review never reaches).
+        reached = {s for s, _, _ in routes(resumed)}
+        assert {"N3_review", "N1_generate_draft", "N_ponder_stibbons",
+                "N2_human_gate_draft", "N4_human_gate_verdict"} <= reached
+        assert routes(resumed) == {r for r in routes(full) if r[0] in reached}
+
+    def test_3237_an_entry_point_the_graph_lacks_is_refused(self):
+        from assemblyzero.workflows.requirements.graph import create_requirements_graph
+
+        with pytest.raises(ValueError, match="N9_nowhere"):
+            create_requirements_graph(start_at="N9_nowhere")
+
 
 # --- The batch (--all) and resume (--resume) ----------------------------------
 
@@ -616,6 +672,82 @@ class TestBatchAndResume:
         assert rc == 0, capsys.readouterr().err
         assert len(driver.calls) == 2
         assert operator_alerts == []
+
+    @staticmethod
+    def _earlier_run(target: Path, brief: Path, *artifacts: str) -> Path:
+        """A lineage an earlier run left, in its run subdirectory (#1467)."""
+        run_dir = target / AUDIT_ACTIVE_DIR / generate_slug(str(brief)) / "2026-01-01T00-00-00Z"
+        run_dir.mkdir(parents=True)
+        for name in artifacts:
+            (run_dir / name).write_text(f"# {name}\n", encoding="utf-8")
+        return run_dir
+
+    def test_3238_a_brief_that_halted_earlier_fails_the_batch_after_the_rest_run(
+        self, target, monkeypatch, capsys, operator_alerts,
+    ):
+        """It was skipped as done, counted Skipped not Failed, and exited 0."""
+        halted = _brief(target, "a.md")
+        _brief(target, "b.md")
+        self._earlier_run(target, halted, "001-brief.md", "002-draft.md", "003-verdict.md")
+        driver, _ = _install(monkeypatch, ISSUE_FILED)
+
+        rc = _main("--type", "issue", "--all", "--repo", str(target), "--mock")
+
+        out = capsys.readouterr().out
+        assert rc == 1
+        assert len(driver.calls) == 1  # b.md ran; a.md was not run again
+        assert "SKIPPED (halted, resumable" in out
+        assert "Halted:      1" in out
+        assert len(operator_alerts) == 1
+        alert = operator_alerts[0]
+        assert "a.md" in alert["cause"] and "--resume" in alert["cause"]
+        assert "b.md" not in alert["where"]
+        assert "ran every other brief" in alert["consequence"]
+
+    def test_3238_a_brief_a_run_finished_is_skipped_as_complete(
+        self, target, monkeypatch, capsys, operator_alerts,
+    ):
+        done = _brief(target, "a.md")
+        self._earlier_run(target, done, "001-brief.md", "002-draft.md", "003-final.md")
+        driver, _ = _install(monkeypatch, ISSUE_FILED)
+
+        rc = _main("--type", "issue", "--all", "--repo", str(target), "--mock")
+
+        out = capsys.readouterr().out
+        assert rc == 0
+        assert not driver.calls
+        assert "SKIPPED (complete" in out
+        assert operator_alerts == []
+
+    def test_3238_a_brief_whose_run_stopped_before_drafting_runs_again(
+        self, target, monkeypatch, capsys, operator_alerts,
+    ):
+        """N0 made the directory and saved the brief, then the run died."""
+        died = _brief(target, "a.md")
+        self._earlier_run(target, died, "001-brief.md")
+        driver, _ = _install(monkeypatch, ISSUE_FILED)
+
+        rc = _main("--type", "issue", "--all", "--repo", str(target), "--mock")
+
+        out = capsys.readouterr().out
+        assert rc == 0
+        assert len(driver.calls) == 1
+        assert "REPROCESSING" in out
+        assert "Reprocessed: 1" in out
+        assert operator_alerts == []
+
+    def test_3238_a_lineage_from_before_run_subdirectories_is_read_too(self, target):
+        from tools import run_requirements_workflow as tool
+
+        lineage = target / AUDIT_ACTIVE_DIR / "old-brief"
+        lineage.mkdir(parents=True)
+        (lineage / "001-brief.md").write_text("# b\n", encoding="utf-8")
+        (lineage / "002-draft.md").write_text("# d\n", encoding="utf-8")
+
+        assert tool.brief_lineage_state("old-brief", target) == "halted"
+        (lineage / "003-final.md").write_text("# f\n", encoding="utf-8")
+        assert tool.brief_lineage_state("old-brief", target) == "complete"
+        assert tool.brief_lineage_state("never-ran", target) == "new"
 
     def test_1291_resume_with_nothing_to_resume_refuses(
         self, target, monkeypatch, capsys, operator_alerts,

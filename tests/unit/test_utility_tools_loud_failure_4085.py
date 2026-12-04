@@ -329,7 +329,7 @@ class TestRunJanitorWorkflow4099:
             return_value=MagicMock(returncode=128, stdout="", stderr="fatal: not a repo"),
         ):
             rc = mod.main(["--silent"])
-        assert rc == 2
+        assert rc == mod.EXIT_NOT_A_GIT_REPO == 3  # #3234: 2 is a crash
         assert "ERROR:" in capsys.readouterr().err
         assert len(operator_alerts) == 1
 
