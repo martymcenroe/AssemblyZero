@@ -11,10 +11,19 @@ For each repo:
 3. Cleans up empty directories and settings files
 4. Creates issue, branch, commit, push, PR
 
+Before any repository is listed or touched, the run verifies the global
+replacement in ~/.claude (settings.json, its PreToolUse entries and the hook
+scripts) and refuses if any check fails, for a dry run too (#3136).
+
+A run is a dry run unless --execute is given (see #3135). The source holds
+`git checkout`, a banned command, so the opt-in is --execute with the typed
+phrase from tools/_gate.py, `approve forbidden clean-security-hooks for <owner>`,
+asked once before any repository is touched.
+
 Usage:
-    poetry run python tools/batch_cleanup_security_hooks.py --dry-run
     poetry run python tools/batch_cleanup_security_hooks.py
     poetry run python tools/batch_cleanup_security_hooks.py --repo unleashed
+    poetry run python tools/batch_cleanup_security_hooks.py --execute
 """
 
 import argparse
@@ -32,6 +41,9 @@ PROJECTS_ROOT: Path | None = None
 
 # Optional Claude-home test override; None means Path.home() / ".claude" (#3136).
 CLAUDE_HOME: Path | None = None
+
+# The operation token in the --execute gate phrase (tools/_gate.py; see #3135).
+OPERATION = "clean-security-hooks"
 
 # Hook files being removed (now global)
 HOOK_FILES_TO_REMOVE = ["secret-guard.sh", "bash-gate.sh"]
@@ -469,12 +481,18 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(description="Batch cleanup per-repo security hooks")
     parser.add_argument("--owner", default="martymcenroe", help="GitHub owner")
-    parser.add_argument("--dry-run", action="store_true",
-                        help="Show what would be done without making changes")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--execute", action="store_true",
+                      help="Make the changes (asks for a typed confirmation phrase); "
+                           "without it nothing is changed")
+    mode.add_argument("--dry-run", action="store_true",
+                      help="Accepted alias for the default dry run")
     parser.add_argument("--repo", help="Clean a single repo (for testing)")
     args = parser.parse_args(argv)
+    dry_run = not args.execute
 
-    print(f"Security Hook Cleanup -- {'DRY RUN' if args.dry_run else 'LIVE'}")
+    banner = "DRY RUN (default; pass --execute to make changes)" if dry_run else "EXECUTE"
+    print(f"Security Hook Cleanup -- {banner}")
     print(f"Owner: {args.owner}")
     print()
 
@@ -485,6 +503,12 @@ def main(argv: list[str] | None = None) -> int:
         verify_global_security_hooks()
     except RuntimeError:
         return 1
+
+    if args.execute:
+        # see #3135: the typed phrase, once, after the global check and before
+        # any repository is touched; a wrong phrase or EOF exits 2 from the gate.
+        import _gate
+        _gate.require_confirmation(OPERATION, args.owner)
 
     if args.repo:
         repos = [args.repo]
@@ -503,7 +527,7 @@ def main(argv: list[str] | None = None) -> int:
 
         print(f"  [{repo_name}] Processing...")
         try:
-            status = cleanup_repo(args.owner, repo_name, args.dry_run)
+            status = cleanup_repo(args.owner, repo_name, dry_run)
             results[repo_name] = status
             print(f"  [{repo_name}] {status}")
         except Exception as e:  # noqa: BLE001

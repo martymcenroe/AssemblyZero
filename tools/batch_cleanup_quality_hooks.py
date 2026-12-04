@@ -11,10 +11,15 @@ For each repo:
 3. Cleans up empty directories
 4. Creates issue, branch, commit, push, PR
 
+A run is a dry run unless --execute is given (see #3135). The source holds
+`git checkout`, a banned command, so the opt-in is --execute with the typed
+phrase from tools/_gate.py, `approve forbidden clean-quality-hooks for <owner>`,
+asked once before any repository is touched.
+
 Usage:
-    poetry run python tools/batch_cleanup_quality_hooks.py --dry-run
     poetry run python tools/batch_cleanup_quality_hooks.py
     poetry run python tools/batch_cleanup_quality_hooks.py --repo Aletheia
+    poetry run python tools/batch_cleanup_quality_hooks.py --execute
 """
 
 import argparse
@@ -29,6 +34,9 @@ from assemblyzero.core.projects_root import locate_repo, projects_roots
 
 # Optional single-root test override; None reads assemblyzero.core.projects_root.projects_roots().
 PROJECTS_ROOT: Path | None = None
+
+# The operation token in the --execute gate phrase (tools/_gate.py; see #3135).
+OPERATION = "clean-quality-hooks"
 
 # Only these repos have quality hooks deployed
 TARGET_REPOS = {"Aletheia", "Talos", "Clio", "maintenance", "maintenance-pytest"}
@@ -325,13 +333,26 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(description="Batch cleanup per-repo quality hooks")
     parser.add_argument("--owner", default="martymcenroe", help="GitHub owner")
-    parser.add_argument("--dry-run", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--execute", action="store_true",
+                      help="Make the changes (asks for a typed confirmation phrase); "
+                           "without it nothing is changed")
+    mode.add_argument("--dry-run", action="store_true",
+                      help="Accepted alias for the default dry run")
     parser.add_argument("--repo", help="Clean a single repo")
     args = parser.parse_args(argv)
+    dry_run = not args.execute
 
-    print(f"Quality Hook Cleanup -- {'DRY RUN' if args.dry_run else 'LIVE'}")
+    banner = "DRY RUN (default; pass --execute to make changes)" if dry_run else "EXECUTE"
+    print(f"Quality Hook Cleanup -- {banner}")
     print(f"Owner: {args.owner}")
     print()
+
+    if args.execute:
+        # see #3135: the typed phrase, once, before any repository is touched;
+        # a wrong phrase or EOF exits 2 from the gate.
+        import _gate
+        _gate.require_confirmation(OPERATION, args.owner)
 
     if args.repo:
         repos = [args.repo]
@@ -345,7 +366,7 @@ def main(argv: list[str] | None = None) -> int:
     for repo_name in repos:
         print(f"  [{repo_name}] Processing...")
         try:
-            status = cleanup_repo(args.owner, repo_name, args.dry_run)
+            status = cleanup_repo(args.owner, repo_name, dry_run)
             results[repo_name] = status
             print(f"  [{repo_name}] {status}")
         except Exception as e:  # noqa: BLE001

@@ -11,7 +11,9 @@ prints a DEPRECATED error to stderr and exits 1 before parsing any argument,
 cloning, or calling git or gh (#3137). main() stays importable so its tests
 still drive it.
 
-Usage: none. Running the script is refused (#3137).
+Usage: none. Running the script is refused (#3137). main() itself is a dry
+run unless --execute is given, which asks for the typed phrase
+`approve forbidden deploy-hooks for <owner>` from tools/_gate.py (see #3135).
 """
 
 import argparse
@@ -29,6 +31,9 @@ from assemblyzero.core.projects_root import REPO_ROOT, locate_repo, projects_roo
 PROJECTS_ROOT: Path | None = None
 ASSEMBLY_ZERO = REPO_ROOT
 HOOKS_SOURCE = ASSEMBLY_ZERO / ".claude" / "hooks"
+
+# The operation token in the --execute gate phrase (tools/_gate.py; see #3135).
+OPERATION = "deploy-hooks"
 
 # Already patched -- skip these
 ALREADY_PATCHED = {"AssemblyZero", "Aletheia", "Talos", "Hermes", "Agora"}
@@ -360,14 +365,26 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(description="Batch deploy security hooks")
     parser.add_argument("--owner", default="martymcenroe", help="GitHub owner")
-    parser.add_argument("--dry-run", action="store_true",
-                        help="Show what would be done without making changes")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--execute", action="store_true",
+                      help="Make the changes (asks for a typed confirmation phrase); "
+                           "without it nothing is changed")
+    mode.add_argument("--dry-run", action="store_true",
+                      help="Accepted alias for the default dry run")
     parser.add_argument("--repo", help="Deploy to a single repo (for testing)")
     args = parser.parse_args(argv)
+    dry_run = not args.execute
 
-    print(f"Batch Hook Deployment -- {'DRY RUN' if args.dry_run else 'LIVE'}")
+    banner = "DRY RUN (default; pass --execute to make changes)" if dry_run else "EXECUTE"
+    print(f"Batch Hook Deployment -- {banner}")
     print(f"Owner: {args.owner}")
     print()
+
+    if args.execute:
+        # see #3135: the typed phrase, once, before any repository is touched;
+        # a wrong phrase or EOF exits 2 from the gate.
+        import _gate
+        _gate.require_confirmation(OPERATION, args.owner)
 
     if args.repo:
         repos = [args.repo]
@@ -386,7 +403,7 @@ def main(argv: list[str] | None = None) -> int:
 
         print(f"  [{repo_name}] Processing...")
         try:
-            status = deploy_to_repo(args.owner, repo_name, args.dry_run)
+            status = deploy_to_repo(args.owner, repo_name, dry_run)
             results[repo_name] = status
             print(f"  [{repo_name}] {status}")
         except Exception as e:  # noqa: BLE001
