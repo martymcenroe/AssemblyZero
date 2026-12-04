@@ -364,6 +364,11 @@ def build_batch_file_prompt(file_specs: list[dict]) -> str:
     Issue #647: Batch small/boilerplate files to reduce API call overhead.
     Each file is delimited by ``=== FILE: path ===`` markers.
 
+    Issue #3046: the fence follows each file. Batching takes the small files,
+    so a batch can hold ``.toml``, ``.json``, ``.md`` or ``.yml`` files; each
+    one is asked for in its own fence language and as its own content kind
+    (#447), and the output example shows a bare fence, not a ``python`` one.
+
     Args:
         file_specs: List of file spec dicts with 'path', 'change_type', 'description'.
 
@@ -379,19 +384,24 @@ def build_batch_file_prompt(file_specs: list[dict]) -> str:
         description = spec.get("description", "")
         info = get_file_type_info(path)
         tag = info["language_tag"]
-        block_tag = tag if tag else ""
+        descriptor = info["content_descriptor"]
 
         prompt += f"=== FILE: {path} ===\n"
         prompt += f"Change type: {change_type}\n"
-        prompt += f"Description: {description}\n\n"
+        prompt += f"Description: {description}\n"
+        if tag:
+            prompt += f"Output it as a ```{tag} block containing the {descriptor}.\n\n"
+        else:
+            prompt += f"Output it as a plain ``` block, with no language tag, containing the {descriptor}.\n\n"
 
     prompt += """## Output Format
 
-For EACH file, output the marker line followed by a fenced code block:
+For EACH file, output the marker line followed by a fenced code block. The
+fence language is the one named under each file above:
 
-=== FILE: path/to/file.py ===
-```python
-# file contents here
+=== FILE: path/to/file ===
+```
+file contents here
 ```
 
 IMPORTANT:
