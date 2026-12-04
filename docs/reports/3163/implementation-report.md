@@ -15,9 +15,47 @@ functions against fakes only (see the test report).
 
 ## Commits (one per step, in the order's sequence)
 
-1. Step 1, issue 3164: the branch is resolved once per repo; the four
-   existing-test setup edits; the new test file's harness and its 3164
+1. `60d13ffc` step 1, issue 3164: the branch is resolved once per repo; the
+   four existing-test setup edits; the new test file's harness and its 3164
    section; these two reports.
+2. Step 2, issue 3163: the payload is the module constant
+   `PROTECTION_PAYLOAD` asking for one approving review; the docstring, the
+   dry-run preview and the success detail follow it; the 3163 test section.
+
+## What the next apply run changes
+
+The next `--apply` run of the tool will set the default branch of each
+repository in `REPOS_NO_PROTECTION` to require one approving review before a
+pull request merges, where the tool used to send zero; every other protection
+field it sends is unchanged.
+
+Not measured: whether each of those repositories has the auto-reviewer
+installed, which decides whether that approval can arrive without a person.
+
+## Issue 3163: one approving review, held once
+
+Before building it, the two sources the order names were read at the tip and
+agree with each other and with the order: standard 0016 section 3, line 188,
+`required_pull_request_reviews.required_approving_review_count` is `1` under
+"Every repo MUST have these branch protection settings on `main`" (184); the
+governance audit's `CANONICAL["required_approving_review_count"]`
+(`tools/test_governance_system.py` 65) is `1`.
+
+The payload moved out of `set_branch_protection` to the module constant
+`PROTECTION_PAYLOAD: dict[str, Any]`, beside the two repo lists as the sibling
+tool's `TARGET_CONFIG` is, with `required_approving_review_count` `1` and a
+comment citing standard 0016 section 3. `"strict": REQUIRED_STATUS_CHECKS_STRICT`
+is spelled as before, so the 3222 AST walk still finds it.
+`set_branch_protection` sends the constant. The dry-run preview prints
+`json.dumps(PROTECTION_PAYLOAD, sort_keys=True)` in place of the hand-written
+string, so the preview and the PUT cannot differ. The docstring's list now
+names the standard and ends "and require one approving review". The success
+detail names the review count, read from the constant.
+
+The issue's alternative (keep 0 and say in the docstring that these repos have
+no auto-reviewer) was not built: the standard makes no exception. The count is
+held in this tool, not moved into `tools/_branch_protection.py` (the order's
+Decisions 1).
 
 ## Issue 3164: the default branch is resolved once per repo
 

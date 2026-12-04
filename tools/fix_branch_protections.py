@@ -2,9 +2,10 @@
 """Fix branch protections on repos identified by the GitHub Protection Audit.
 
 Sets branch protection on repos with NO protection (A01 FAIL) and disables
-wikis on repos where it is an attack surface.  The protection payload matches
-the existing fleet standard: block force-push, block deletion, enforce_admins,
-require pr-sentinel / issue-reference status check.
+wikis on repos where it is an attack surface.  The protection payload
+(``PROTECTION_PAYLOAD``) matches the fleet standard, standard 0016 section 3:
+block force-push, block deletion, enforce_admins, require pr-sentinel /
+issue-reference status check, and require one approving review.
 
 Both operations are privileged writes that 403 on the fleet's fine-grained
 PAT; they are sent via requests + the in-process classic-PAT pattern
@@ -33,6 +34,7 @@ import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import requests
 
@@ -71,6 +73,27 @@ REPOS_WIKI_CONTENT = [
     "collectibricks",
     "Hermes",
 ]
+
+# The protection body every PUT sends, and the read-back compares against.
+# Standard 0016 section 3 is the fleet's canonical configuration: every repo
+# MUST require one approving review (`required_approving_review_count` 1),
+# the value the governance audit's CANONICAL also holds (#3163).
+PROTECTION_PAYLOAD: dict[str, Any] = {
+    "required_pull_request_reviews": {
+        "dismiss_stale_reviews": False,
+        "require_code_owner_reviews": False,
+        "required_approving_review_count": 1,
+    },
+    "enforce_admins": True,
+    "restrictions": None,
+    "required_status_checks": {
+        # Standard 0016's value, shared with every protection writer (#3222).
+        "strict": REQUIRED_STATUS_CHECKS_STRICT,
+        "contexts": ["pr-sentinel / issue-reference"],
+    },
+    "allow_force_pushes": False,
+    "allow_deletions": False,
+}
 
 
 def _gh_headers(pat: str) -> dict[str, str]:
@@ -207,32 +230,19 @@ def set_branch_protection(repo: str, branch: str, pat: str) -> FixResult:
     full_repo = f"{GITHUB_USER}/{repo}"
     url = f"{GH_API}/repos/{full_repo}/branches/{branch}/protection"
 
-    payload = {
-        "required_pull_request_reviews": {
-            "dismiss_stale_reviews": False,
-            "require_code_owner_reviews": False,
-            "required_approving_review_count": 0,
-        },
-        "enforce_admins": True,
-        "restrictions": None,
-        "required_status_checks": {
-            # Standard 0016's value, shared with every protection writer (#3222).
-            "strict": REQUIRED_STATUS_CHECKS_STRICT,
-            "contexts": ["pr-sentinel / issue-reference"],
-        },
-        "allow_force_pushes": False,
-        "allow_deletions": False,
-    }
-
-    resp = requests.put(url, headers=_gh_headers(pat), json=payload, timeout=HTTP_TIMEOUT_S)
+    resp = requests.put(
+        url, headers=_gh_headers(pat), json=PROTECTION_PAYLOAD, timeout=HTTP_TIMEOUT_S,
+    )
     if resp.status_code == 200:
+        reviews = PROTECTION_PAYLOAD["required_pull_request_reviews"]
         return FixResult(
             repo=full_repo,
             action="set_branch_protection",
             success=True,
             detail=(
                 f"Protection on '{branch}': force-push blocked, deletion blocked, "
-                "enforce_admins=true, required check=pr-sentinel / issue-reference"
+                "enforce_admins=true, required check=pr-sentinel / issue-reference, "
+                f"required approving reviews={reviews['required_approving_review_count']}"
             ),
             http_status=200,
         )
@@ -362,11 +372,8 @@ def main(argv: list[str] | None = None) -> int:
                 full_repo = f"{GITHUB_USER}/{repo}"
                 print(f"\n  [{repo}]")
                 print(f"    would PUT /repos/{full_repo}/branches/{branch}/protection")
-                print(
-                    "    payload: enforce_admins=true, allow_force_pushes=false, "
-                    "allow_deletions=false, required_status_checks=[pr-sentinel / issue-reference], "
-                    "required_approving_review_count=0, restrictions=null"
-                )
+                # The constant the PUT sends, so the preview cannot drift (#3163).
+                print(f"    payload: {json.dumps(PROTECTION_PAYLOAD, sort_keys=True)}")
         else:
             with classic_pat_session() as pat:
                 for repo in REPOS_NO_PROTECTION:

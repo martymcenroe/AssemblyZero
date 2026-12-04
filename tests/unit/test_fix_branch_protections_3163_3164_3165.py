@@ -268,3 +268,51 @@ def test_3164_failed_lookup_aborts_the_run_and_writes_nothing(harness, capsys):
     assert rc == 1
     assert harness.server.puts == []
     assert "ERROR:" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
+# #3163: the payload asks for standard 0016's one approving review
+# ---------------------------------------------------------------------------
+
+REVIEW_COUNT_ROW = "`required_pull_request_reviews.required_approving_review_count`"
+
+
+def _standard_review_count() -> int:
+    """Read the approving-review count from standard 0016's settings table."""
+    for line in STANDARD_0016.read_text(encoding="utf-8").splitlines():
+        cells = [cell.strip() for cell in line.split("|")]
+        if len(cells) < 4:
+            continue
+        if cells[1] == REVIEW_COUNT_ROW:
+            value = cells[2].strip("`")
+            assert value.isdigit(), f"standard 0016 gives an unreadable review count: {cells[2]!r}"
+            return int(value)
+    raise AssertionError(f"standard 0016 has no {REVIEW_COUNT_ROW} row: {STANDARD_0016}")
+
+
+def test_3163_standard_0016_requires_one_approving_review():
+    assert _standard_review_count() == 1
+
+
+def test_3163_put_asks_for_the_standard_review_count(harness):
+    result = fix.set_branch_protection("repo-a", "main", "not-a-token")
+
+    assert result.success is True, result.detail
+    assert len(harness.server.puts) == 1, harness.server.puts
+    _, body = harness.server.puts[0]
+    sent = body["required_pull_request_reviews"]["required_approving_review_count"]
+    assert sent == _standard_review_count()
+
+
+def test_3163_dry_run_preview_shows_one_approving_review(harness, capsys):
+    harness.set_branches("main")
+
+    rc = fix.main([])
+
+    assert rc == 0
+    assert '"required_approving_review_count": 1' in capsys.readouterr().out
+    assert harness.server.puts == []
+
+
+def test_3163_docstring_names_the_approving_review():
+    assert "one approving review" in (fix.__doc__ or "")

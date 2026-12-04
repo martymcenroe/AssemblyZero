@@ -23,6 +23,7 @@ Full unit suite: SUITE_PENDING
 |---------|------:|----------------------------------|---------------:|
 | harness | 1 | 0 / 1 (`tests-before-3164.txt`) | 1 |
 | 3164 | 4 | 3 / 1 (`tests-before-3164.txt`; the passing one pins the failed lookup that aborts the run) | 4 |
+| 3163 | 4 | 3 / 1 (`tests-before-3163.txt`; the passing one pins standard 0016's count of 1) | 4 |
 
 ## Existing tests run with them
 
@@ -36,3 +37,4 @@ Full unit suite: SUITE_PENDING
 | Step | Log | Result |
 |------|-----|--------|
 | 1, issue 3164 | `tests-after-3164.txt` | 51 passed |
+| 2, issue 3163 | `tests-after-3163.txt` | 55 passed |
