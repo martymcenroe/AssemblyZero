@@ -211,7 +211,8 @@ WORKING_TREE = Artifact(
         key("leavings-janitor", "restore-machinery"): Cell(
             invariant=(
                 "Preserve-then-clear is structural: whatever the sweep "
-                "clears is recoverable from the refs the restorer searches."
+                "clears is recoverable from the preserved snapshots or refs "
+                "the restorer searches."
             ),
             fixture="tests/unit/test_restore_preserved_leavings.py",
         ),
@@ -241,8 +242,8 @@ WORKING_TREE = Artifact(
         key("launch-sweep", "restore-machinery"): Cell(
             invariant=(
                 "Whatever a launch sweeps is recoverable: preserve-then-"
-                "clear is structural, and the ref is pushed before the "
-                "file is removed."
+                "clear is structural, and the byte-verified snapshot is "
+                "written before the file is removed."
             ),
             fixture="tests/unit/test_restore_preserved_leavings.py",
         ),

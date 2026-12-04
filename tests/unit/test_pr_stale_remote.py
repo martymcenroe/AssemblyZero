@@ -77,8 +77,10 @@ def test_an_ancestor_remote_is_left_alone(remote_and_worktree) -> None:
     assert _remote_branches(origin) == sorted(["issue-7", "main"])
 
 
-def test_a_diverged_remote_is_preserved_and_cleared(remote_and_worktree) -> None:
-    """The live case, and the push must succeed afterwards."""
+def test_a_diverged_remote_is_refused_without_graveyard(
+    remote_and_worktree, capsys, operator_alerts
+) -> None:
+    """#4883: a diverged remote refuses loudly, creates zero graveyard/* branches, and leaves origin intact."""
     origin, work = remote_and_worktree
     (work / "old.txt").write_text("earlier run\n", encoding="utf-8")
     _git(work, "add", "old.txt")
@@ -98,21 +100,15 @@ def test_a_diverged_remote_is_preserved_and_cleared(remote_and_worktree) -> None
     assert rejected.returncode != 0
     assert NON_FAST_FORWARD in rejected.stderr.lower()
 
-    note = _reconcile_stale_remote_branch(work, "issue-7")
-
-    assert "preserved as graveyard/issue-7-" in note
-    assert "nothing was force-pushed" in note
+    with pytest.raises(RuntimeError, match="has diverged"):
+        _reconcile_stale_remote_branch(work, "issue-7")
 
     branches = _remote_branches(origin)
-    assert "issue-7" not in branches, "the colliding name must be cleared"
-    parked = [b for b in branches if b.startswith("graveyard/issue-7-")]
-    assert len(parked) == 1
-    assert _git(origin, "rev-parse", parked[0]).stdout.strip() == stale_sha, (
-        "the earlier run's commit must survive"
-    )
-
-    # And the push now works.
-    assert _git(work, "push", "-u", "origin", "issue-7").returncode == 0
+    assert "issue-7" in branches, "origin/issue-7 must remain untouched"
+    assert not [b for b in branches if b.startswith("graveyard/")], branches
+    assert _git(origin, "rev-parse", "issue-7").stdout.strip() == stale_sha
+    assert "ERROR:" in capsys.readouterr().err
+    assert len(operator_alerts) == 1
 
 
 def test_reconcile_never_force_pushes() -> None:

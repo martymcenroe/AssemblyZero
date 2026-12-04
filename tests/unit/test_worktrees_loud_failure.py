@@ -24,7 +24,6 @@ from types import SimpleNamespace
 import pytest
 
 from assemblyzero.speedrun import worktrees as wt
-from assemblyzero.speedrun.preserved import ledger_path, read_ledger
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
@@ -81,14 +80,13 @@ def _failing(fragment: tuple[str, ...], code: int, stderr: str):
 # --- kept behaviour --------------------------------------------------------
 
 
-def test_a_healthy_sweep_alerts_nobody(repo, origin, operator_alerts):
+def test_a_healthy_sweep_alerts_nobody(repo, operator_alerts):
     clean = _worktree(repo, 1)
-    dirty = _worktree(repo, 2, dirty=True)
 
     result = wt.sweep_pipeline_worktrees(repo, log=lambda _m: None)
 
     assert result.problems == []
-    assert not clean.exists() and not dirty.exists()
+    assert not clean.exists()
     assert operator_alerts == []
 
 
@@ -201,60 +199,40 @@ def test_236_every_readonly_path_is_cleared(tmp_path, monkeypatch):
     assert set(calls) == {root, root / "src", root / "src" / "f.txt"}
 
 
-# --- preserving a dirty worktree ---------------------------------------------
+# --- keeping a dirty worktree intact without graveyard/* (#4883) ------------
 
 
-def test_274_a_failed_git_add_is_a_failed_entry_and_alerts(repo, origin, operator_alerts, monkeypatch):
-    path = _worktree(repo, 5, dirty=True)
-    monkeypatch.setattr(wt, "_run", _failing(("add", "-A"), 128, "fatal: unable to index file"))
-
-    entry = wt._preserve_dirty(repo, path.resolve(), lambda _m: None)
-
-    assert not entry.ok
-    assert "git add" in entry.detail
-    assert path.exists() and (path / "wip.py").exists()
-    assert len(operator_alerts) == 1
-    assert "unable to index" in operator_alerts[0]["cause"]
-
-
-def test_286_a_failed_push_keeps_the_worktree_and_alerts(repo, operator_alerts):
-    path = _worktree(repo, 6, dirty=True)  # no origin: the push fails
-
-    entry = wt._preserve_dirty(repo, path.resolve(), lambda _m: None)
-
-    assert not entry.ok and entry.action == "reported"
-    assert path.exists(), "a branch that is only local does not license removing the worktree"
-    assert _git(repo, "show", f"{entry.branch}:wip.py").stdout.strip() == "half_done = True"
-    assert [r.branch for r in read_ledger(repo)] == [entry.branch]
-    assert len(operator_alerts) == 1
-    assert "push" in operator_alerts[0]["what"]
-
-
-def test_295_a_branch_the_ledger_cannot_record_is_a_failed_entry_and_alerts(
+def test_dirty_worktree_is_kept_intact_and_alerts_with_changed_files(
     repo, origin, operator_alerts
 ):
-    path = _worktree(repo, 7, dirty=True)
-    (repo / "data" / "speedrun").write_text("not a directory\n", encoding="utf-8")
+    path = _worktree(repo, 5, dirty=True)
 
     entry = wt._preserve_dirty(repo, path.resolve(), lambda _m: None)
 
-    assert not entry.ok and entry.action == "preserved-and-removed"
-    assert not path.exists(), "the content is on a pushed branch; removal still happens"
+    assert not entry.ok and entry.action == "kept-dirty"
+    assert entry.branch is None
+    assert "wip.py" in entry.detail
+    assert path.exists() and (path / "wip.py").read_text(encoding="utf-8") == "half_done = True\n"
     assert len(operator_alerts) == 1
-    assert str(ledger_path(repo)) in operator_alerts[0]["cause"]
+    assert "issue-5" in operator_alerts[0]["what"]
+    assert "wip.py" in operator_alerts[0]["cause"]
+    assert _git(repo, "for-each-ref", "--format=%(refname)", "refs/heads/graveyard/").stdout == ""
+    assert _git(origin, "for-each-ref", "--format=%(refname)", "refs/heads/graveyard/").stdout == ""
 
 
-def test_300_a_preserved_worktree_that_cannot_be_removed_alerts(
-    repo, origin, operator_alerts, monkeypatch
+def test_dirty_worktree_with_broken_status_still_keeps_files_and_alerts(
+    repo, operator_alerts, monkeypatch
 ):
-    path = _worktree(repo, 8, dirty=True)
-    monkeypatch.setattr(wt, "_run", _failing(("worktree", "remove"), 1, "fatal: locked"))
+    path = _worktree(repo, 6, dirty=True)
+    monkeypatch.setattr(wt, "_run", _failing(("status", "--short"), 128, "fatal: index corrupt"))
 
     entry = wt._preserve_dirty(repo, path.resolve(), lambda _m: None)
 
-    assert not entry.ok and "not removed" in entry.detail
+    assert not entry.ok and entry.action == "kept-dirty"
+    assert entry.branch is None
+    assert path.exists() and (path / "wip.py").exists()
     assert len(operator_alerts) == 1
-    assert "locked" in operator_alerts[0]["cause"]
+    assert "uncommitted changes" in operator_alerts[0]["cause"]
 
 
 # --- an orphan, a clean worktree, and the sweep itself ----------------------

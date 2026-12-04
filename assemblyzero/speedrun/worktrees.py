@@ -14,12 +14,13 @@ rest, which is how ten accumulated in a single day.
 | State | Action |
 |---|---|
 | clean, registered | plain `git worktree remove` |
-| dirty, registered | commit to `graveyard/<branch>-<timestamp>`, push, then plain remove |
+| dirty, registered | leave in place, report and alert (no graveyard branch, no `--force`, #4883) |
 | on disk, not registered | move under `data/worktrees/orphaned/`, never delete |
 
-**Nothing here deletes content, on any path.** Dirty work is committed to a
-branch before its worktree goes; an unregistered directory is relocated, never
-removed. That is what lets this ship without waiting on a proven archive.
+**Nothing here deletes content, on any path.** Dirty worktrees are left intact
+and surfaced loudly; an unregistered directory is relocated, never removed.
+ADR-0217 Option G' was withdrawn on 2026-11-15 (#4797, #4883), so the sweep
+never creates or pushes a `graveyard/*` branch.
 
 **Never `--force`, anywhere.** A worktree that resists a plain remove is a fact
 to surface, not to overpower -- it is reported by name and the roll continues.
@@ -28,16 +29,16 @@ to surface, not to overpower -- it is reported by name and the roll continues.
 **Every failure reaches the operator (ADR 0236, #3585).** A worktree list that
 cannot be read raises before anything moves, because reading it as "nothing
 registered" would relocate every pipeline worktree as an orphan. Each entry
-the sweep cannot finish alerts the operator with its cause, a graveyard push
-that fails keeps the worktree, ReadOnly clearing raises rather than clear part
-of a tree, and an unexpected OSError alerts and stops the sweep.
+the sweep cannot remove alerts the operator with its cause, ReadOnly clearing
+raises rather than clear part of a tree, and an unexpected OSError alerts and
+stops the sweep.
 """
 
 from __future__ import annotations
 
 import logging
-import re
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -47,7 +48,6 @@ from datetime import datetime
 from pathlib import Path
 
 from assemblyzero.core import alert
-from assemblyzero.speedrun.preserved import record_preserved
 
 logger = logging.getLogger(__name__)
 
@@ -70,7 +70,7 @@ def _now_tag() -> str:
 
 def _run(args: list[str]) -> subprocess.CompletedProcess:
     return subprocess.run(
-        args, capture_output=True, text=True, encoding="utf-8", errors="replace"
+        args, check=False, capture_output=True, text=True, encoding="utf-8", errors="replace"
     )
 
 
@@ -346,110 +346,43 @@ def _sweep_failed(
 
 
 def _preserve_dirty(repo: Path, path: Path, log) -> SweepEntry:
-    """Commit a dirty worktree's content to a graveyard branch, then remove it."""
+    """Keep a dirty registered worktree intact and alert the operator (#4883).
+
+    ADR-0217 Option G' was withdrawn on 2026-11-15 (#4797, #4883): dirty
+    worktrees are no longer committed to or pushed onto `graveyard/*` branches,
+    and `--force` remains permanently banned. Leaving the worktree untouched
+    and alerting the operator guarantees zero uncommitted work is lost and zero
+    parked branches are created.
+    """
     branch = current_branch(path) or "detached"
-    grave = f"graveyard/{branch}-{_now_tag()}"
-
-    created = _run(["git", "-C", str(path), "checkout", "-b", grave])
-    if created.returncode != 0:
-        stderr = (created.stderr or "").strip()
-        return _sweep_failed(
-            repo, path, "dirty", where="_preserve_dirty",
-            what=f"create graveyard branch {grave} for stranded worktree {path.name}",
-            cause=f"git checkout -b {grave} exited {created.returncode}: {stderr}",
-            consequence=(
-                "nothing is committed and the worktree is kept as it was; "
-                "its uncommitted changes remain unpreserved"
-            ),
-            detail=f"could not create {grave}: {stderr}",
-        )
-
-    added = _run(["git", "-C", str(path), "add", "-A"])
-    if added.returncode != 0:
-        stderr = (added.stderr or "").strip()
-        return _sweep_failed(
-            repo, path, "dirty", where="_preserve_dirty", branch=grave,
-            what=f"stage stranded worktree {path.name} for preservation on {grave}",
-            cause=f"git add -A exited {added.returncode}: {stderr}",
-            consequence=(
-                "nothing is committed and the worktree is kept as it was; "
-                "a commit now would preserve less than the tree holds"
-            ),
-            detail=f"git add -A failed: {stderr}",
-        )
-    committed = _run([
-        "git", "-C", str(path), "commit",
-        "-m", f"chore(graveyard): preserve stranded worktree {path.name}",
-    ])
-    if committed.returncode != 0 and "nothing to commit" not in committed.stdout.lower():
-        output = (committed.stderr or "").strip() or (committed.stdout or "").strip()
-        return _sweep_failed(
-            repo, path, "dirty", where="_preserve_dirty", branch=grave,
-            what=f"commit stranded worktree {path.name} onto {grave}",
-            cause=f"git commit exited {committed.returncode}: {output}",
-            consequence=(
-                "the worktree is kept as it was; staged changes were not "
-                f"committed onto {grave}"
-            ),
-            detail=f"commit failed: {output}",
-        )
-
-    pushed = _run(["git", "-C", str(path), "push", "-u", "origin", grave])
-
-    # #2355: write down what was preserved, as it is preserved. The archiver
-    # used to infer the set from a `graveyard/<run>*` prefix this line has
-    # never produced, so it bundled none of them. Written even when the push
-    # failed: the local branch holds the content either way.
-    unrecorded = ""
-    try:
-        record_preserved(
-            repo, grave, source="sweep", detail=f"stranded worktree {path.name}"
-        )
-    except (OSError, ValueError) as exc:
-        unrecorded = f"{type(exc).__name__}: {exc}"
-        alert.alert_operator(
-            what=f"record graveyard branch {grave} in the preserved-branch ledger",
-            where=f"{_WHERE} _preserve_dirty",
-            cause=unrecorded,
-            consequence=(
-                "the archive finds the branch only by its graveyard/ prefix, with "
-                "no attribution; the content is safe on the branch"
-            ),
-            repo=str(repo),
-        )
-
-    if pushed.returncode != 0:
-        # ADR 0236 (#3585): the local branch holds the content, but a branch
-        # that exists only here is not preserved against this checkout going,
-        # so the worktree stays until the push can be made.
-        stderr = (pushed.stderr or "").strip()
-        return _sweep_failed(
-            repo, path, "dirty", where="_preserve_dirty", branch=grave,
-            what=f"push graveyard branch {grave} for stranded worktree {path.name}",
-            cause=f"git push exited {pushed.returncode}: {stderr}",
-            consequence=(
-                f"the worktree is kept; its content is committed to {grave}, "
-                "which exists only in this checkout"
-            ),
-            detail=f"committed to {grave} but the push failed, so not removed: {stderr}",
-        )
-
-    removed = _remove_worktree(repo, path, log)
-    if removed.returncode != 0:
-        stderr = (removed.stderr or "").strip()
-        return _sweep_failed(
-            repo, path, "dirty", where="_preserve_dirty", branch=grave,
-            what=f"remove stranded worktree {path.name} after preserving it on {grave}",
-            cause=f"git worktree remove exited {removed.returncode}: {stderr}",
-            consequence=f"the worktree stays registered and on disk; its content is on {grave}",
-            detail=f"preserved on {grave} but not removed: {stderr}",
-        )
-    if unrecorded:
-        return SweepEntry(
-            path, "dirty", "preserved-and-removed", ok=False, branch=grave,
-            detail=f"not recorded in the preserved-branch ledger: {unrecorded}",
-        )
-    return SweepEntry(path, "dirty", "preserved-and-removed", branch=grave)
+    status = _run(["git", "-C", str(path), "status", "--short"])
+    dirty_lines = (
+        [line.strip() for line in status.stdout.splitlines() if line.strip()]
+        if status.returncode == 0
+        else []
+    )
+    preview = ", ".join(dirty_lines[:5])
+    if len(dirty_lines) > 5:
+        preview += f" (+{len(dirty_lines) - 5} more)"
+    summary = f": {preview}" if preview else ""
+    detail = (
+        f"worktree {path.name} on '{branch}' holds uncommitted changes{summary}; "
+        f"left in place without creating a parked branch (ADR-0217 Option G' withdrawn)"
+    )
+    return _sweep_failed(
+        repo,
+        path,
+        "dirty",
+        where="_preserve_dirty",
+        action="kept-dirty",
+        what=f"sweep dirty stranded worktree {path.name} (branch {branch})",
+        cause=detail,
+        consequence=(
+            "the worktree is kept intact with its uncommitted work; inspect, "
+            "commit, or clean it manually before removing"
+        ),
+        detail=detail,
+    )
 
 
 def _relocate_orphan(repo: Path, path: Path) -> SweepEntry:

@@ -12,12 +12,13 @@ Search order, verified against the measured incidents:
 * the live `{issue}-lld` branch and its origin twin — the lld stage pushes
   the approved LLD there (boostgauge PR #366 was exactly that branch, and
   the only ref carrying `LLD-331.md` through the 2026-08-27 deletions);
-* `graveyard/{issue}-lld-*` grafts — a HALT's RESTORE renames the branch
-  to an archive name and keeps the commits (#2516);
-* `graveyard/leavings-*` refs, newest first — where the file janitor
-  preserves what it clears (standard 0027; the 2026-08-15 boostgauge #1
-  incident in `restore_artifact`'s history was exactly two artifacts
-  sitting on these, preserved, pushed, and one `git show` away).
+* preserved leavings snapshots under `data/speedrun/leavings/<stamp>/`,
+  newest first — where the file janitor preserves what it clears with
+  byte-for-byte verification before unlinking (#4883, ADR-0217 Option G'
+  withdrawn on 2026-11-15);
+* legacy pre-existing `graveyard/{issue}-lld-*` and `graveyard/leavings-*`
+  refs, newest first — kept as a read-only fallback until fleet-wide
+  removal lands.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from assemblyzero.core.settlement import sha256_text
-from assemblyzero.speedrun.leavings import _run
+from assemblyzero.speedrun.leavings import LEAVINGS_ARCHIVE_REL, _run
 
 #: What ``git show <ref>:<path>`` says when the answer is simply "not here":
 #: the ref does not exist, or the path is not on it. A closed list of git's
@@ -157,19 +158,44 @@ def _settled_lld_sha(main: Path, issue: int) -> str | None:
     return record.get("artifact_sha256") or None
 
 
+def leavings_snapshot_files(repo_root: Path, rel: Path) -> list[Path]:
+    """Preserved snapshot copies of ``rel`` under ``data/speedrun/leavings/``, newest first (#4883)."""
+    roots: list[Path] = []
+    main = _main_checkout(repo_root)
+    for base in (main, repo_root):
+        resolved = base.resolve()
+        if resolved not in roots:
+            roots.append(resolved)
+    candidates: list[tuple[str, Path]] = []
+    for root in roots:
+        archive_root = root / LEAVINGS_ARCHIVE_REL
+        if not archive_root.is_dir():
+            continue
+        for snap_dir in archive_root.iterdir():
+            if not snap_dir.is_dir():
+                continue
+            target = snap_dir / rel
+            if target.is_file():
+                candidates.append((snap_dir.name, target))
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    return [path for _, path in candidates]
+
+
 def _sources(
     repo_root: Path, issue: int, rel: Path, base: str
 ) -> list[tuple[str, str]]:
-    """Where a missing input is rebuilt from, in order (#3764).
+    """Where a missing input is rebuilt from, in order (#3764, #4883).
 
-    Each entry is (kind, where): kind "file" is a path on disk, "ref" a git
-    ref. The newest authoritative copy comes first:
+    Each entry is (kind, where): kind "file" is a path on disk, "snapshot" is a
+    preserved leavings snapshot under `data/speedrun/leavings/`, and "ref" is a
+    git ref. The newest authoritative copy comes first:
 
     * the durable handoff copy (#3750), for the LLD only;
     * the base the run builds on: ``origin/<base>`` when the caller knows it,
       then this checkout's ``HEAD``, which a worktree cut from the base holds;
     * the live ``<N>-lld`` branch, which is the LLD before it lands;
-    * the graveyard refs, last, because their newest match may be months old.
+    * preserved leavings snapshots under ``data/speedrun/leavings/``, newest first;
+    * legacy pre-existing graveyard refs, last, until fleet-wide removal lands.
     """
     from assemblyzero.workflows.requirements.nodes.finalize import durable_lld_path
 
@@ -180,7 +206,11 @@ def _sources(
     if base:
         sources.append(("ref", f"origin/{base}"))
     sources.append(("ref", "HEAD"))
-    sources += [("ref", ref) for ref in input_refs(repo_root, issue)]
+    sources.append(("ref", f"{issue}-lld"))
+    sources.append(("ref", f"origin/{issue}-lld"))
+    sources += [("snapshot", str(p)) for p in leavings_snapshot_files(repo_root, rel)]
+    sources += [("ref", ref) for ref in graveyard_issue_lld_refs(repo_root, issue)]
+    sources += [("ref", ref) for ref in graveyard_leavings_refs(repo_root)]
     return sources
 
 
@@ -232,11 +262,23 @@ def restore_artifact(
     settled_sha = _settled_lld_sha(_main_checkout(repo_root), issue) if is_lld else None
 
     for kind, where in _sources(repo_root, issue, rel, base):
-        if kind == "file":
+        if kind in ("file", "snapshot"):
             source = Path(where)
             if not source.is_file():
                 continue
             content = source.read_text(encoding="utf-8")
+            if (
+                kind == "snapshot"
+                and settled_sha
+                and sha256_text(content) != settled_sha
+            ):
+                if log is not None:
+                    log(
+                        f"[REFUSED] {rel.as_posix()} in '{where}' is not the "
+                        f"settled LLD (settled {settled_sha[:12]}, this copy "
+                        f"{sha256_text(content)[:12]}); not used (#3764)"
+                    )
+                continue
         else:
             show_cmd = ["git", "show", f"{where}:{rel.as_posix()}"]
             show = _run(show_cmd, cwd=repo_root)

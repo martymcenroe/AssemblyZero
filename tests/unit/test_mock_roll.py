@@ -346,21 +346,22 @@ class TestSweepDoesNotClearTheRollingInput:
         assert result.problems == []
         assert not path.exists(), "the sweep cleared the input, as it would"
 
-        # Preserved, not destroyed -- standard 0027. The evidence survives on
-        # a pushed ref, which is what makes #2571's rebuild-from-refs possible.
-        branches = _git(
-            target_repo, "branch", "--list", "graveyard/leavings-*",
-            "--format=%(refname:short)",
+        # Preserved, not destroyed -- standard 0027. The evidence survives in
+        # a byte-verified snapshot under data/speedrun/leavings/ (no graveyard
+        # branch is created or pushed, #4883), which makes #2571's rebuild possible.
+        assert result.preserved_dir is not None
+        assert result.branch is None
+        preserved = result.preserved_dir / "docs/lld/active/LLD-331.md"
+        assert preserved.is_file()
+        assert "drafted by the pipeline" in preserved.read_text(encoding="utf-8")
+        local_graveyard = _git(
+            target_repo, "for-each-ref", "--format=%(refname)", "refs/heads/graveyard/",
         ).stdout.split()
-        assert branches
-        shown = _git(
-            target_repo, "show", f"{branches[0]}:docs/lld/active/LLD-331.md"
-        ).stdout
-        assert "drafted by the pipeline" in shown
-        on_origin = _git(
-            target_repo, "ls-remote", "--heads", "origin", branches[0]
-        ).stdout
-        assert branches[0] in on_origin, "unpushed is unpreserved"
+        remote_graveyard = _git(
+            target_repo, "ls-remote", "--heads", "origin", "graveyard/*",
+        ).stdout.split()
+        assert local_graveyard == []
+        assert remote_graveyard == []
 
 
 # ---------------------------------------------------------------------------

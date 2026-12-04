@@ -16,24 +16,25 @@ machinery cannot prove it authored.
 
 ## Preserve, then clear -- structurally
 
-A leaving is removed from the working tree only after it is reachable from a
-pushed graveyard ref. Commit or push failure leaves the file exactly where it
-was, reported. The preserving commit is built through a TEMPORARY index
-(`GIT_INDEX_FILE`), so the checkout's HEAD, real index, and working tree are
-never touched by the preservation itself.
+A leaving is removed from the working tree only after it is copied and
+byte-verified under `data/speedrun/leavings/<stamp>/` (already gitignored and
+structurally exempt from dirt classification). ADR-0217 Option G' was withdrawn
+on 2026-11-15 (#4797, #4883), so the janitor never creates or pushes a
+`graveyard/*` branch. Copy or verification failure leaves every file exactly
+where it was, reported and alerted.
 
 ## Every failure reaches the operator (ADR 0236, #3585)
 
 A `git status` that fails alerts and raises: it used to read as "no untracked
-files", or as one line of operator dirt. A preservation step that fails, a
-branch the preserved-branch ledger cannot record, and a file that cannot be
-removed each alert the operator with the cause. With no log passed, every
-line goes to stderr.
+files", or as one line of operator dirt. A preservation step that fails and a
+file that cannot be removed each alert the operator with the cause. With no log
+passed, every line goes to stderr.
 """
 
 from __future__ import annotations
 
-import os
+import filecmp
+import shutil
 import subprocess
 import sys
 from dataclasses import dataclass, field
@@ -41,7 +42,6 @@ from datetime import datetime
 from pathlib import Path
 
 from assemblyzero.core import alert
-from assemblyzero.speedrun.preserved import record_preserved
 
 _WHERE = "assemblyzero/speedrun/leavings.py"
 
@@ -103,9 +103,9 @@ def is_pipeline_input(rel_path: str, issues) -> bool:
     )
 
 
-GRAVEYARD_LEAVINGS_PREFIX = "graveyard/leavings"
+LEAVINGS_ARCHIVE_REL = Path("data/speedrun/leavings")
 
-_TS_FMT = "%Y%m%d-%H%M%S"
+_TS_FMT = "%Y%m%d-%H%M%S-%f"
 
 
 def _run(
@@ -114,6 +114,7 @@ def _run(
     return subprocess.run(
         cmd, cwd=str(cwd) if cwd else None, env=env,
         capture_output=True, text=True, encoding="utf-8", errors="replace",
+        check=False,
     )
 
 
@@ -139,6 +140,7 @@ class LeavingsEntry:
 class LeavingsResult:
     entries: list[LeavingsEntry] = field(default_factory=list)
     branch: str | None = None
+    preserved_dir: Path | None = None
 
     @property
     def problems(self) -> list[LeavingsEntry]:
@@ -147,7 +149,12 @@ class LeavingsResult:
     def summary(self) -> str:
         if not self.entries:
             return "file janitor: nothing to do"
-        kept = f" (preserved on {self.branch})" if self.branch else ""
+        if self.preserved_dir is not None:
+            kept = f" (preserved in {self.preserved_dir})"
+        elif self.branch:
+            kept = f" (preserved on {self.branch})"
+        else:
+            kept = ""
         return (
             f"file janitor: {len(self.entries)} handled, "
             f"{len(self.problems)} reported{kept}"
@@ -273,21 +280,29 @@ def classify_dirt(
     return machinery, operator
 
 
+def _next_snapshot_dir(repo: Path) -> Path:
+    """Return a unique, lexicographically sortable directory under data/speedrun/leavings/."""
+    base = repo / LEAVINGS_ARCHIVE_REL
+    tag = _now_tag()
+    candidate = base / tag
+    counter = 1
+    while candidate.exists():
+        candidate = base / f"{tag}-{counter:02d}"
+        counter += 1
+    return candidate
+
+
 def preserve_and_clear(
     repo: Path | str, files: list[str], *, log=None
 ) -> LeavingsResult:
-    """Commit `files` to a pushed graveyard branch, then remove them.
+    """Snapshot `files` under `data/speedrun/leavings/<stamp>/` with byte verification, then remove them.
 
-    All-or-nothing on the preservation: if the commit or the push fails, every
-    file stays in place and the failure is reported -- nothing is ever removed
-    unpreserved. Removal never uses git (the files are untracked); it is a
-    plain unlink plus pruning of directories the removals emptied, bounded to
-    the allowlist so an operator's directory is never rmdir'd.
-
-    Every failure alerts the operator (ADR 0236): a preservation step, a
-    branch the preserved-branch ledger cannot record (the files are still
-    cleared, because the pushed branch holds them), and each file that cannot
-    be removed. With no `log`, every line goes to stderr.
+    ADR-0217 Option G' was withdrawn on 2026-11-15 (#4797, #4883): the janitor
+    never creates or pushes a `graveyard/*` branch. Preservation is structural
+    and all-or-nothing: every file is copied and verified byte-for-byte against
+    its source before any original is unlinked. If creating the snapshot
+    directory, copying any file, or verifying any copy fails, every file stays
+    in place, the failure is logged, and the operator is alerted (ADR 0236).
     """
     repo = Path(repo).resolve()
     log = log or _log_to_stderr
@@ -295,114 +310,66 @@ def preserve_and_clear(
     if not files:
         return result
 
-    branch = f"{GRAVEYARD_LEAVINGS_PREFIX}-{_now_tag()}"
-    index = repo / ".git" / f"leavings-index-{os.getpid()}"
-    env = dict(os.environ)
-    env["GIT_INDEX_FILE"] = str(index)
+    dest_dir = _next_snapshot_dir(repo)
 
     def _fail_all(stage: str, detail: str) -> LeavingsResult:
         for f in files:
             result.entries.append(
-                LeavingsEntry(f, "reported", ok=False,
-                              detail=f"{stage} failed: {detail}")
+                LeavingsEntry(
+                    f, "reported", ok=False, detail=f"{stage} failed: {detail}"
+                )
             )
         log(f"  ERROR: file janitor: {stage} failed -- nothing cleared ({detail})")
         alert.alert_operator(
-            what=f"preserve {len(files)} pipeline file leaving(s) on {branch}",
+            what=f"preserve {len(files)} pipeline file leaving(s) in {dest_dir}",
             where=f"{_WHERE} preserve_and_clear",
-            cause=f"git {stage} failed: {detail}",
+            cause=f"{stage} failed: {detail}",
             consequence=(
                 "nothing is cleared: every file stays where it was, and a tree "
                 "dirty with them can refuse the next launch"
             ),
             repo=str(repo),
         )
-        index.unlink(missing_ok=True)
         return result
 
-    try:
-        read = _run(["git", "-C", str(repo), "read-tree", "HEAD"], env=env)
-        if read.returncode != 0:
-            return _fail_all("read-tree", read.stderr.strip())
+    for f in files:
+        source = repo / f
+        dest = dest_dir / f
+        try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, dest)
+            same = filecmp.cmp(source, dest, shallow=False)
+        except OSError as exc:
+            return _fail_all("snapshot", f"{type(exc).__name__}: {exc}")
+        if not same:
+            return _fail_all(
+                "verify",
+                f"preserved copy {dest} differs byte-for-byte from {source}",
+            )
 
-        added = _run(
-            ["git", "-C", str(repo), "add", "--", *files], env=env
-        )
-        if added.returncode != 0:
-            return _fail_all("add", added.stderr.strip())
-
-        tree = _run(["git", "-C", str(repo), "write-tree"], env=env)
-        if tree.returncode != 0:
-            return _fail_all("write-tree", tree.stderr.strip())
-
-        commit = _run(
-            [
-                "git", "-C", str(repo), "commit-tree", tree.stdout.strip(),
-                "-p", "HEAD",
-                "-m", "chore(graveyard): preserve pipeline file leavings "
-                      "before clearing (standard 0027)",
-            ],
-            env=env,
-        )
-        if commit.returncode != 0:
-            return _fail_all("commit-tree", commit.stderr.strip())
-
-        branched = _run(
-            ["git", "-C", str(repo), "branch", branch, commit.stdout.strip()]
-        )
-        if branched.returncode != 0:
-            return _fail_all("branch", branched.stderr.strip())
-
-        pushed = _run(
-            ["git", "-C", str(repo), "push", "-u", "origin", branch]
-        )
-        if pushed.returncode != 0:
-            # Spec (#2144): unpushed is unpreserved. The local branch is left
-            # for a human to inspect, the files are left in place.
-            return _fail_all("push", pushed.stderr.strip())
-    finally:
-        index.unlink(missing_ok=True)
-
-    # #2355: the archiver reads this record. `graveyard/leavings-<stamp>`
-    # carries no run prefix, so the old bundle rule could never find it.
-    try:
-        record_preserved(
-            repo, branch, source="leavings", detail=f"{len(files)} file(s)"
-        )
-    except (OSError, ValueError) as exc:
-        cause = f"{type(exc).__name__}: {exc}"
-        log(f"  ERROR: file janitor: {branch} is pushed but not recorded: {cause}")
-        alert.alert_operator(
-            what=f"record graveyard branch {branch} in the preserved-branch ledger",
-            where=f"{_WHERE} preserve_and_clear",
-            cause=cause,
-            consequence=(
-                "the files are still cleared, since the pushed branch holds them; "
-                "the archive finds the branch only by its graveyard/ prefix, with "
-                "no attribution"
-            ),
-            repo=str(repo),
-        )
-
-    result.branch = branch
+    result.preserved_dir = dest_dir
     for f in files:
         target = repo / f
         try:
             target.unlink()
         except OSError as exc:
             alert.alert_operator(
-                what=f"remove pipeline leaving {f} after preserving it on {branch}",
+                what=f"remove pipeline leaving {f} after preserving it in {dest_dir}",
                 where=f"{_WHERE} preserve_and_clear",
                 cause=f"{type(exc).__name__}: {exc}",
                 consequence=(
                     "the file stays in the working tree, where it can refuse the "
-                    "next launch; its content is on the pushed branch"
+                    "next launch; its content is preserved in the snapshot directory"
                 ),
                 repo=str(repo),
             )
             result.entries.append(
-                LeavingsEntry(f, "reported", ok=False,
-                              detail=f"preserved on {branch} but not removed: {exc}")
+                LeavingsEntry(
+                    f,
+                    "reported",
+                    ok=False,
+                    detail=f"preserved in {dest_dir} but not removed: {exc}",
+                )
             )
             continue
         _prune_empty_dirs(repo, target.parent)

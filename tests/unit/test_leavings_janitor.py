@@ -26,10 +26,11 @@ def _healthy_box(*_args, **_kwargs):
 
     return BoxHealth(True, [], "")
 
-import speedrun_new_attempt as attempt  # noqa: E402
-import speedrun_roll as sr  # noqa: E402
+import speedrun_new_attempt as attempt
+import speedrun_roll as sr
 
-from assemblyzero.speedrun.leavings import (  # noqa: E402
+from assemblyzero.speedrun.leavings import (
+    LEAVINGS_ARCHIVE_REL,
     classify_dirt,
     is_pipeline_input,
     preserve_and_clear,
@@ -40,7 +41,7 @@ from assemblyzero.speedrun.leavings import (  # noqa: E402
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
     result = subprocess.run(
         ["git", "-C", str(repo), *args],
-        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
     )
     assert result.returncode == 0, f"git {' '.join(args)}: {result.stderr}"
     return result
@@ -80,31 +81,37 @@ def _drop_leaving(repo: Path, rel: str = "docs/lld/active/LLD-002.md") -> Path:
 
 
 def _leavings_branches(repo: Path) -> list[str]:
-    out = _git(repo, "branch", "--list", "graveyard/leavings-*",
+    out = _git(repo, "branch", "--list", "graveyard/*",
                "--format=%(refname:short)").stdout
     return [line.strip() for line in out.splitlines() if line.strip()]
 
 
-# --- the janitor itself (#2144) -------------------------------------------
+def _leavings_snapshots(repo: Path) -> list[Path]:
+    root = repo / LEAVINGS_ARCHIVE_REL
+    if not root.is_dir():
+        return []
+    return sorted([p for p in root.iterdir() if p.is_dir()])
+
+
+# --- the janitor itself (#2144, #4883) ------------------------------------
 
 
 class TestPreserveAndClear:
-    def test_a_leaving_is_preserved_on_a_pushed_ref_then_cleared(self, repo):
+    def test_a_leaving_is_preserved_in_snapshot_then_cleared_with_no_graveyard(self, repo):
         _drop_leaving(repo)
 
         result = preserve_and_clear(repo, ["docs/lld/active/LLD-002.md"])
 
         assert result.problems == []
+        assert result.branch is None
+        assert result.preserved_dir is not None and result.preserved_dir.is_dir()
         assert not (repo / "docs" / "lld" / "active" / "LLD-002.md").exists()
-        branches = _leavings_branches(repo)
-        assert len(branches) == 1
-        shown = _git(
-            repo, "show", f"{branches[0]}:docs/lld/active/LLD-002.md"
-        ).stdout
-        assert "drafted by the pipeline" in shown
-        on_origin = _git(repo, "ls-remote", "--heads", "origin",
-                         branches[0]).stdout
-        assert branches[0] in on_origin, "unpushed is unpreserved"
+        assert _leavings_branches(repo) == []
+        on_origin = _git(repo, "ls-remote", "--heads", "origin", "graveyard/*").stdout
+        assert on_origin == ""
+        saved = result.preserved_dir / "docs" / "lld" / "active" / "LLD-002.md"
+        assert saved.is_file()
+        assert "drafted by the pipeline" in saved.read_text(encoding="utf-8")
 
     def test_the_emptied_directory_is_pruned_but_not_beyond(self, repo):
         _drop_leaving(repo, "docs/lld/drafts/spec-0002.md")
@@ -115,15 +122,18 @@ class TestPreserveAndClear:
         assert not (repo / "docs" / "lld" / "drafts").exists()
         assert (repo / "docs").exists(), "docs/ still has content and must stay"
 
-    def test_preservation_failure_leaves_the_file_in_place(self, repo):
-        """No origin to push to == no durable ref == nothing may be removed."""
-        _git(repo, "remote", "remove", "origin")
+    def test_preservation_failure_leaves_the_file_in_place(self, repo, operator_alerts):
+        """When snapshot creation fails, nothing may be removed."""
+        (repo / "data").mkdir(exist_ok=True)
+        (repo / "data" / "speedrun").write_text("not a dir\n", encoding="utf-8")
         leaving = _drop_leaving(repo)
 
         result = preserve_and_clear(repo, ["docs/lld/active/LLD-002.md"])
 
         assert leaving.exists(), "a file is never removed unpreserved"
         assert result.problems, "the failure must be reported, not swallowed"
+        assert _leavings_branches(repo) == []
+        assert len(operator_alerts) == 1
 
     def test_the_main_checkout_is_undisturbed_by_preservation(self, repo):
         _drop_leaving(repo)
@@ -192,7 +202,8 @@ class TestEntryJanitor:
 
         assert code == 0
         assert seen["leavings_at_roll_time"] == []
-        assert _leavings_branches(repo), "cleared but never preserved"
+        assert _leavings_snapshots(repo), "cleared but never preserved"
+        assert _leavings_branches(repo) == []
 
 
 class TestExitReconcile:
@@ -205,7 +216,8 @@ class TestExitReconcile:
 
         assert code == 0
         assert not (repo / "docs" / "lld" / "active" / "LLD-002.md").exists()
-        assert _leavings_branches(repo)
+        assert _leavings_snapshots(repo)
+        assert _leavings_branches(repo) == []
 
     def test_reconcile_runs_on_the_failure_path_too(self, repo):
         def _roll(repo_root, issue, log_dir, az_root, extra):
@@ -216,7 +228,8 @@ class TestExitReconcile:
 
         assert code == 91
         assert not (repo / "docs" / "lld" / "active" / "LLD-002.md").exists()
-        assert _leavings_branches(repo)
+        assert _leavings_snapshots(repo)
+        assert _leavings_branches(repo) == []
 
     def test_a_file_the_machinery_cannot_prove_it_made_is_kept_and_named(
         self, repo, capsys
@@ -258,7 +271,8 @@ class TestNewAttemptPosture:
 
         assert code == 0
         assert not (repo / "docs" / "lld" / "active" / "LLD-002.md").exists()
-        assert _leavings_branches(repo)
+        assert _leavings_snapshots(repo)
+        assert _leavings_branches(repo) == []
         assert "hardening-run-99" in _git(
             repo, "branch", "--list", "hardening-run-99",
             "--format=%(refname:short)",
@@ -297,10 +311,11 @@ class TestNewAttemptPosture:
         )
 
         assert code == 1, "the operator-owned entry still blocks"
-        assert _leavings_branches(repo), (
+        assert _leavings_snapshots(repo), (
             "the machinery's share is preserved-and-cleared even when the "
             "launch then refuses on the operator's"
         )
+        assert _leavings_branches(repo) == []
         assert not (repo / "docs" / "lld" / "active" / "LLD-002.md").exists()
         out = capsys.readouterr().out
         assert "README.md" in out and "not machinery-owned" in out
@@ -314,6 +329,7 @@ class TestNewAttemptPosture:
 
         assert code == 1, "dry run reports; only --apply may clean"
         assert leaving.exists()
+        assert _leavings_snapshots(repo) == []
         assert _leavings_branches(repo) == []
         assert "pipeline-authored leaving" in capsys.readouterr().out
 
@@ -411,4 +427,5 @@ class TestCanonicalInputsSurviveTheRoll:
         assert code == 0
         assert not (repo / "docs" / "lld" / "active" / "LLD-002.md").exists()
         assert (repo / "docs" / "lld" / "active" / "LLD-007.md").exists()
-        assert _leavings_branches(repo), "the genuine leaving was preserved"
+        assert _leavings_snapshots(repo), "the genuine leaving was preserved"
+        assert _leavings_branches(repo) == []

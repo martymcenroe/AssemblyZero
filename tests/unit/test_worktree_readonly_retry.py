@@ -218,13 +218,17 @@ class TestTheNoForceInvariantSurvives:
         assert hasattr(canonical, "test_sweep_source_contains_no_force")
         canonical.test_sweep_source_contains_no_force()  # must still pass
 
-    def test_both_removal_paths_go_through_the_retry(self):
+    def test_all_removal_paths_go_through_the_retry(self):
         import inspect
 
-        for fn in (wt._preserve_dirty, wt.sweep_pipeline_worktrees):
-            source = inspect.getsource(fn)
-            assert '"worktree", "remove"' not in source, (
-                f"{fn.__name__} calls git remove directly, so a ReadOnly tree "
-                "still defeats it"
-            )
-            assert "_remove_worktree(" in source
+        sweep_source = inspect.getsource(wt.sweep_pipeline_worktrees)
+        assert '"worktree", "remove"' not in sweep_source, (
+            "sweep_pipeline_worktrees calls git remove directly, so a ReadOnly "
+            "tree still defeats it"
+        )
+        assert "_remove_worktree(" in sweep_source
+
+        # #4883: _preserve_dirty leaves dirty worktrees intact without removing them.
+        dirty_source = inspect.getsource(wt._preserve_dirty)
+        assert '"worktree", "remove"' not in dirty_source
+        assert "_remove_worktree(" not in dirty_source

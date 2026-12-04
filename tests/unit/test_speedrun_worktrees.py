@@ -29,7 +29,7 @@ from assemblyzero.workflows.requirements.git_operations import lld_worktree_path
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
     result = subprocess.run(
         ["git", "-C", str(repo), *args],
-        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
     )
     assert result.returncode == 0, f"git {' '.join(args)}: {result.stderr}"
     return result
@@ -137,12 +137,15 @@ def test_unrelated_sibling_directories_are_never_touched(repo):
     assert decoy.is_dir() and (decoy / "keep.txt").is_file()
 
 
-# --- "a dirty worktree is committed to graveyard/* before removal" --------
+# --- "a dirty worktree is left intact and reported without graveyard/*" ---
 
 
-def test_dirty_worktree_is_preserved_on_a_graveyard_branch(repo, tmp_path):
-    # #3585: a bare origin, so the graveyard push succeeds; a failed push
-    # keeps the worktree (test_dirty_worktree_content_survives_a_failed_push).
+def test_dirty_worktree_is_kept_intact_without_creating_graveyard_branch(
+    repo, tmp_path, operator_alerts
+):
+    # #4883: ADR-0217 Option G' withdrawn on 2026-11-15. Dirty registered
+    # worktrees are kept intact and alerted instead of committed/pushed onto
+    # graveyard/* branches.
     bare = tmp_path / "origin.git"
     _git(tmp_path, "init", "-q", "--bare", str(bare))
     _git(repo, "remote", "add", "origin", str(bare))
@@ -155,27 +158,26 @@ def test_dirty_worktree_is_preserved_on_a_graveyard_branch(repo, tmp_path):
 
     entry = result.entries[0]
     assert entry.state == "dirty"
-    assert entry.action == "preserved-and-removed"
-    assert entry.branch.startswith("graveyard/issue-5-")
-    assert not path.exists()
+    assert entry.action == "kept-dirty"
+    assert not entry.ok
+    assert entry.branch is None
+    assert path.exists()
+    assert (path / "wip.py").read_text(encoding="utf-8").strip() == "half_done = True"
+    assert (path / "README.md").read_text(encoding="utf-8").strip() == "edited"
 
-    branches = _git(repo, "branch", "--list", "--format=%(refname:short)").stdout.split()
-    assert entry.branch in branches
+    local_graveyard = _git(
+        repo, "for-each-ref", "--format=%(refname)", "refs/heads/graveyard/"
+    ).stdout.split()
+    remote_graveyard = _git(
+        bare, "for-each-ref", "--format=%(refname)", "refs/heads/graveyard/"
+    ).stdout.split()
+    assert local_graveyard == []
+    assert remote_graveyard == []
+    assert len(operator_alerts) == 1
+    assert "issue-5" in operator_alerts[0]["what"]
 
-    # The branch's tree must match what was in the worktree.
-    listing = _git(repo, "ls-tree", "-r", "--name-only", entry.branch).stdout.split()
-    assert "wip.py" in listing
-    blob = _git(repo, "show", f"{entry.branch}:wip.py").stdout
-    assert blob.strip() == "half_done = True"
-    edited = _git(repo, "show", f"{entry.branch}:README.md").stdout
-    assert edited.strip() == "edited"
 
-
-def test_dirty_worktree_content_survives_a_failed_push(repo, operator_alerts):
-    # No origin is configured, so the push inside the sweep fails. The content
-    # is on the local branch either way. ADR 0236 (#3585): a branch that exists
-    # only in this checkout is not preserved against the checkout going, so the
-    # worktree is kept, the entry is a problem, and the operator is alerted.
+def test_dirty_worktree_content_survives_and_alerts_without_origin(repo, operator_alerts):
     path = pipeline_worktree_path(repo, 6)
     _git(repo, "worktree", "add", "-q", str(path), "-b", "issue-6")
     (path / "wip.py").write_text("value = 42\n", encoding="utf-8")
@@ -183,9 +185,14 @@ def test_dirty_worktree_content_survives_a_failed_push(repo, operator_alerts):
     result = sweep_pipeline_worktrees(repo)
 
     entry = result.entries[0]
-    assert not entry.ok and entry.action == "reported"
+    assert not entry.ok and entry.action == "kept-dirty"
+    assert entry.branch is None
     assert path.exists()
-    assert _git(repo, "show", f"{entry.branch}:wip.py").stdout.strip() == "value = 42"
+    assert (path / "wip.py").read_text(encoding="utf-8").strip() == "value = 42"
+    local_graveyard = _git(
+        repo, "for-each-ref", "--format=%(refname)", "refs/heads/graveyard/"
+    ).stdout.split()
+    assert local_graveyard == []
     assert len(operator_alerts) == 1
 
 
@@ -225,7 +232,7 @@ def test_orphan_relocation_never_deletes_content(repo):
 
     sweep_pipeline_worktrees(repo)
 
-    moved = list(orphaned_root(repo).iterdir())[0]
+    moved = next(iter(orphaned_root(repo).iterdir()))
     assert (moved / "a.py").read_text() == "a\n"
     assert (moved / "nested" / "b.py").read_text() == "b\n"
 

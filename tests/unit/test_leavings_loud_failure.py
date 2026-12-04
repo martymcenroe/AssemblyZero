@@ -22,7 +22,6 @@ from pathlib import Path
 import pytest
 
 from assemblyzero.speedrun import leavings as lv
-from assemblyzero.speedrun.preserved import ledger_path
 
 LEAVING = "docs/lld/active/LLD-002.md"
 
@@ -121,16 +120,18 @@ def test_213_a_status_that_fails_is_not_passed_off_as_dirt(repo, operator_alerts
 
 
 def test_247_with_no_log_a_failure_still_reaches_stderr(repo, operator_alerts, capsys):
-    _git(repo, "remote", "remove", "origin")
+    (repo / "data").mkdir(exist_ok=True)
+    (repo / "data" / "speedrun").write_text("not a directory\n", encoding="utf-8")
     _drop(repo)
 
     lv.preserve_and_clear(repo, [LEAVING])
 
-    assert "push failed" in capsys.readouterr().err
+    assert "snapshot failed" in capsys.readouterr().err
 
 
 def test_263_a_preservation_step_that_fails_alerts_and_clears_nothing(repo, operator_alerts):
-    _git(repo, "remote", "remove", "origin")
+    (repo / "data").mkdir(exist_ok=True)
+    (repo / "data" / "speedrun").write_text("not a directory\n", encoding="utf-8")
     leaving = _drop(repo)
 
     result = lv.preserve_and_clear(repo, [LEAVING], log=lambda _m: None)
@@ -138,23 +139,20 @@ def test_263_a_preservation_step_that_fails_alerts_and_clears_nothing(repo, oper
     assert leaving.exists(), "a file is never removed unpreserved"
     assert len(result.problems) == 1
     assert len(operator_alerts) == 1
-    assert "push" in operator_alerts[0]["cause"]
+    assert "snapshot" in operator_alerts[0]["cause"]
     assert "nothing is cleared" in operator_alerts[0]["consequence"]
 
 
-def test_312_a_branch_the_ledger_cannot_record_alerts_and_the_files_still_clear(
-    repo, operator_alerts
-):
-    (repo / "data").mkdir()
-    (repo / "data" / "speedrun").write_text("not a directory\n", encoding="utf-8")
-    _drop(repo)
+def test_verify_mismatch_alerts_and_clears_nothing(repo, operator_alerts, monkeypatch):
+    leaving = _drop(repo)
+    monkeypatch.setattr(lv.filecmp, "cmp", lambda *_a, **_k: False)
 
     result = lv.preserve_and_clear(repo, [LEAVING], log=lambda _m: None)
 
-    assert result.branch and not (repo / LEAVING).exists(), "the pushed branch holds them"
+    assert leaving.exists(), "a copy that fails byte verification never licenses unlink"
+    assert len(result.problems) == 1
     assert len(operator_alerts) == 1
-    assert str(ledger_path(repo)) in operator_alerts[0]["cause"]
-    assert result.branch in operator_alerts[0]["what"]
+    assert "verify" in operator_alerts[0]["cause"]
 
 
 def test_321_a_file_that_cannot_be_removed_alerts(repo, operator_alerts, monkeypatch):
