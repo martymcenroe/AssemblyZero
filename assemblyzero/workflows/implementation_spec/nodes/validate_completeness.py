@@ -29,6 +29,7 @@ pattern references, no pyproject) stays quiet and says so in its details.
 import abc
 import argparse
 import ast
+import asyncio
 import builtins
 import cmd
 import collections
@@ -42,6 +43,7 @@ import decimal
 import enum
 import fractions
 import functools
+import hashlib
 import html
 import html.parser
 import http
@@ -53,6 +55,7 @@ import itertools
 import json
 import logging
 import numbers
+import os
 import pathlib
 import queue
 import re
@@ -68,6 +71,7 @@ import tomllib
 import types
 import typing
 import unittest
+import unittest.mock
 import uuid
 import xml.etree.ElementTree
 from pathlib import Path
@@ -4967,88 +4971,11 @@ def check_api_symbols_exist(
     )
 
 
-# Allowlist of method/function names that are NEVER flagged as hallucinated.
-# Covers: Python builtins, common stdlib idioms, dunder methods, and a small
-# set of near-universal third-party conventions.
-_API_SYMBOL_ALLOWLIST: frozenset[str] = frozenset({
-    # ---- dunder / special methods ----
-    "__init__", "__repr__", "__str__", "__eq__", "__lt__", "__le__",
-    "__gt__", "__ge__", "__ne__", "__hash__", "__bool__", "__len__",
-    "__iter__", "__next__", "__contains__", "__getitem__", "__setitem__",
-    "__delitem__", "__enter__", "__exit__", "__call__", "__class__",
-    "__dict__", "__doc__", "__module__", "__slots__", "__annotations__",
-    "__new__",
-    # ---- built-in type methods — dict ----
-    "get", "items", "keys", "values", "update", "pop", "setdefault",
-    "copy", "clear", "fromkeys",
-    # ---- built-in type methods — list ----
-    "append", "extend", "insert", "remove", "reverse", "sort", "count",
-    # ---- threading.Thread (#2876: `t.is_alive()` on run-issue4-190442) ----
-    "is_alive",
-    # ---- built-in type methods — str ----
-    "strip", "lstrip", "rstrip", "split", "rsplit", "splitlines",
-    "join", "replace", "startswith", "endswith", "upper", "lower",
-    "title", "capitalize", "format", "encode", "decode", "find",
-    "rfind", "rindex", "partition", "rpartition", "zfill",
-    "center", "ljust", "rjust",
-    # ---- built-in type methods — set ----
-    "add", "discard", "difference", "intersection", "union",
-    "issubset", "issuperset",
-    # ---- built-in type methods — bytes / bytearray ----
-    "hex", "fromhex",
-    # ---- pathlib ----
-    "read_text", "write_text", "read_bytes", "write_bytes", "mkdir",
-    "exists", "is_file", "is_dir", "glob", "rglob", "unlink", "rename",
-    "stat", "open", "parent", "name", "stem", "suffix", "relative_to",
-    "resolve",
-    # ---- json / stdlib ----
-    "loads", "dumps", "load", "dump",
-    # ---- logging ----
-    "info", "debug", "warning", "error", "exception", "critical",
-    "getLogger",
-    # ---- common built-ins ----
-    "close", "flush", "read", "write", "seek", "tell", "readline",
-    "readlines", "writelines",
-    # ---- subprocess / os ----
-    "run", "check_output", "check_call", "Popen", "communicate",
-    "getenv",
-    # ---- typing / dataclasses ----
-    "field", "fields", "asdict", "astuple",
-    # ---- collections ----
-    "deque", "OrderedDict", "defaultdict", "Counter",
-    # ---- itertools / functools ----
-    "chain", "product", "combinations", "permutations", "partial",
-    "reduce", "wraps",
-    # ---- datetime ----
-    "now", "utcnow", "strftime", "strptime", "isoformat",
-    # ---- re / regex ----
-    "match", "search", "findall", "finditer", "sub", "subn", "compile",
-    "fullmatch", "group", "groups", "groupdict", "start", "end", "span",
-    # ---- enum ----
-    "value",
-    # ---- contextlib ----
-    "contextmanager",
-    # ---- uuid ----
-    "uuid4", "UUID",
-    # ---- hashlib ----
-    "sha256", "md5", "hexdigest", "digest",
-    # ---- asyncio ----
-    "gather", "sleep", "create_task", "ensure_future", "get_event_loop",
-    "run_until_complete",
-    # ---- threading ----
-    "Thread", "Lock", "Event", "set", "wait",
-    # ---- common pytest/mock patterns ----
-    "assert_called", "assert_called_once", "assert_called_with",
-    "assert_any_call", "call_count", "called",
-})
-
-
 #: Every method of every Python builtin type, derived by introspection (#2526).
-#: The hand-curated list above held `upper` but not `isupper`, and the gap
+#: The hand-curated allowlist held `upper` but not `isupper`, and the gap
 #: killed run-issue331-083839 at the completeness cap on correct, idiomatic
 #: code (`node.id.isupper()` in an AST walk). A typed list lags the language
-#: forever; `dir()` cannot. The curated list stays for the stdlib idioms and
-#: third-party conventions that are not builtin-type methods.
+#: forever; `dir()` cannot.
 _BUILTIN_TYPE_METHODS: frozenset[str] = frozenset(
     name
     for builtin_type in (
@@ -5058,6 +4985,53 @@ _BUILTIN_TYPE_METHODS: frozenset[str] = frozenset(
     )
     for name in dir(builtin_type)
 )
+
+
+#: The stdlib classes, modules and instances whose methods a spec calls on
+#: receivers the checker cannot resolve (#2945): the headings of the
+#: hand-typed allowlist this replaces, which missed `Thread.is_alive` (#2876)
+#: after #2526 had already diagnosed the class. `dir(enum.Enum)` hides the
+#: member surface (`name`, `value`), so one real stdlib member stands for it.
+_STDLIB_API_SOURCES: tuple[object, ...] = (
+    pathlib.Path,
+    logging, logging.Logger,
+    subprocess, subprocess.Popen,
+    datetime, datetime.datetime, datetime.date, datetime.time, datetime.timedelta,
+    re, re.Pattern, re.Match,
+    hashlib, type(hashlib.sha256()),
+    asyncio, asyncio.AbstractEventLoop,
+    threading, threading.Thread, type(threading.Lock()), threading.Event,
+    json, os, collections, itertools, functools, contextlib, uuid, dataclasses,
+    enum, enum.Enum, uuid.SafeUUID.safe,
+    io, io.TextIOWrapper, io.IOBase,
+    unittest.mock.Mock,
+)
+
+
+def _public_surface(source: object) -> set[str]:
+    """The names a spec may call on ``source``: public names and dunders.
+
+    A single-underscore name is a private helper (``subprocess._cleanup``), and
+    a module attribute that is itself a module (``subprocess.os``) is an import,
+    not a method; neither is an API a spec should be excused for calling.
+    """
+    names: set[str] = set()
+    for name in dir(source):
+        if name.startswith("_") and not (name.startswith("__") and name.endswith("__")):
+            continue
+        if isinstance(getattr(source, name, None), types.ModuleType):
+            continue
+        names.add(name)
+    return names
+
+
+_STDLIB_API_METHODS: frozenset[str] = frozenset(
+    name for source in _STDLIB_API_SOURCES for name in _public_surface(source)
+)
+
+#: Method names that are NEVER flagged as hallucinated: every builtin-type
+#: method and every stdlib method above, all derived (#2945); none is typed.
+_API_SYMBOL_ALLOWLIST: frozenset[str] = _BUILTIN_TYPE_METHODS | _STDLIB_API_METHODS
 
 
 _SOURCE_ROOT_PREFIXES: tuple[str, ...] = (
