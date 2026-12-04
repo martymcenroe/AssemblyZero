@@ -463,6 +463,26 @@ def create_initial_state(
     return state
 
 
+def lineage_dir(state: dict) -> str:
+    """The run's lineage folder: ``lineage_path`` if given, else ``audit_dir`` (#2992).
+
+    ``load_input`` sets ``audit_dir`` on every real run and nothing sets
+    ``lineage_path``, so a reader of ``lineage_path`` alone never wrote its
+    audit record. "" means the state names no folder.
+    """
+    return state.get("lineage_path") or state.get("audit_dir") or ""
+
+
+def lineage_draft_number(state: dict) -> int:
+    """The draft an audit record belongs to (#2992).
+
+    ``draft_count`` is the counter ``generate_draft`` keeps; ``draft_number``
+    is set to 1 by ``create_initial_state`` and never moved, so it is only
+    the fallback.
+    """
+    return state.get("draft_count") or state.get("draft_number") or 1
+
+
 def validate_state(state: RequirementsWorkflowState) -> list[str]:
     """Validate workflow state and return list of errors.
 

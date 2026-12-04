@@ -24,6 +24,7 @@ from typing import Any
 from assemblyzero.workflows.requirements.nodes.ponder_rules import (
     apply_all_rules,
 )
+from assemblyzero.workflows.requirements.state import lineage_dir, lineage_draft_number
 
 logger = logging.getLogger(__name__)
 
@@ -75,9 +76,16 @@ def ponder_stibbons_node(state: dict[str, Any]) -> dict[str, Any]:
     for fix in fixes:
         print(f"      - [{fix.rule}] {fix.description}")
 
-    # Save audit trail to lineage
-    lineage_path = state.get("lineage_path")
-    if lineage_path:
+    # Save audit trail to lineage: `lineage_path`, or the run's `audit_dir`
+    # (#2992: nothing sets `lineage_path`, so the record was never written)
+    lineage_path = lineage_dir(state)
+    if not lineage_path:
+        logger.warning(
+            "[N_PONDER] issue #%s: the state has neither lineage_path nor "
+            "audit_dir, so the record of %d auto-fix(es) is not saved",
+            state.get("issue_number"), len(fixes),
+        )
+    else:
         try:
             _save_fixes_to_lineage(fixes, Path(lineage_path), state)
         except OSError as e:
@@ -121,7 +129,7 @@ def _save_fixes_to_lineage(
     lines = [
         "# Ponder Stibbons — Auto-Fixes Applied",
         "",
-        f"Draft number: {state.get('draft_number', '?')}",
+        f"Draft number: {lineage_draft_number(state)}",
         f"Fixes applied: {len(fixes)}",
         "",
         "| Rule | Section | Description |",

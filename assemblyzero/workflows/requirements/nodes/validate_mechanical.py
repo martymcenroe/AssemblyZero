@@ -51,6 +51,7 @@ from assemblyzero.core import alert
 from assemblyzero.core.seats import resolve
 from assemblyzero.utils.ast_sentinel import analyze_file as ast_analyze_file
 from assemblyzero.workflows.requirements.runtime_homes import unlanded_requirements
+from assemblyzero.workflows.requirements.state import lineage_dir, lineage_draft_number
 
 logger = logging.getLogger(__name__)
 
@@ -1697,18 +1698,27 @@ def run_ast_sentinel_on_modify_files(
 def _save_errors_to_lineage(state: dict[str, Any], error_messages: list[str]) -> None:
     """Write the blocked draft's errors to the run's lineage folder (#334).
 
-    No lineage folder in the state is an answer, not a failure: the caller
-    asked for no audit trail (the answer-key replay calls the node with none),
-    so nothing is written.
+    The folder is ``lineage_path`` or, as on every real run, ``audit_dir``
+    (#2992: nothing sets ``lineage_path``, so the record was never written);
+    the draft is ``draft_count``, which ``generate_draft`` keeps.
+
+    No folder in the state is not a failure: the answer-key replay calls the
+    node with none on purpose. Nothing is written, and one WARNING line says
+    so (#2992: the skip used to be silent).
 
     A write that fails raises after an ERROR line naming the issue, the repo,
     the draft and the folder (#3585). It used to be a WARNING, and the run
     went on without the audit record of why the draft was blocked.
     """
-    lineage_path = state.get("lineage_path")
+    lineage_path = lineage_dir(state)
     if not lineage_path:
+        logger.warning(
+            "[N1.5] issue #%s: the state has neither lineage_path nor audit_dir, "
+            "so the mechanical validation errors are not saved",
+            state.get("issue_number"),
+        )
         return
-    draft_number = state.get("draft_number", 1)
+    draft_number = lineage_draft_number(state)
     try:
         save_validation_errors_to_lineage(error_messages, Path(lineage_path), draft_number)
     except Exception as exc:
@@ -1998,7 +2008,7 @@ def validate_lld_mechanical(state: Dict[str, Any]) -> Dict[str, Any]:
                 stage="lld",
                 check="mechanical",
                 issue=int(state.get("issue_number") or 0) or None,
-                draft_number=state.get("draft_number"),
+                draft_number=lineage_draft_number(state),
                 drafter_model=resolve(state, "requirements.draft").spec,
                 run_id=run_id,
             )
