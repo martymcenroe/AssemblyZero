@@ -557,7 +557,7 @@ class TestSentinelMigrateLoudFailure:
             "put_branch_protection",
             mock.Mock(side_effect=requests.HTTPError("422 Unprocessable")),
         )
-        rc = sentinel_migrate.main([])
+        rc = sentinel_migrate.main(["--apply"])  # a bare run is a dry run (#3243)
         assert rc == 1
         assert "ERROR:" in capsys.readouterr().err
         assert operator_alerts
@@ -577,7 +577,7 @@ class TestSentinelMigrateLoudFailure:
             sentinel_migrate, "get_worker_check_status", mock.Mock(return_value="success")
         )
         monkeypatch.setattr(sentinel_migrate, "put_branch_protection", mock.Mock())
-        rc = sentinel_migrate.main([])
+        rc = sentinel_migrate.main(["--apply"])  # a bare run is a dry run (#3243)
         assert rc == 1
         assert "ERROR:" in capsys.readouterr().err
         assert operator_alerts

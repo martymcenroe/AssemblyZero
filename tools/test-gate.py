@@ -4,7 +4,10 @@
 Issue #225: Hard gate wrapper for skipped test enforcement.
 
 Usage:
-    python tools/test-gate.py [pytest-args...] [--audit-file PATH] [--strict] [--skip-gate-bypass "reason"]
+    python tools/test-gate.py [pytest-args...] [--audit-file PATH] [--skip-gate-bypass "reason"] [--timeout SECONDS]
+
+Every argument the gate does not name is passed to pytest unchanged, so
+pytest's own flags (``--strict``, ``--strict-markers``) reach pytest (#3263).
 
 Examples:
     python tools/test-gate.py tests/unit/ -v --tb=short
@@ -63,14 +66,15 @@ def _parse_timeout_value(raw: str) -> int:
 
 def _parse_gate_args(
     args: list[str],
-) -> tuple[list[str], Path | None, bool, str | None, int]:
+) -> tuple[list[str], Path | None, str | None, int]:
     """Separate gate-specific flags from pytest args.
 
-    Returns (pytest_args, audit_file, strict, bypass_reason, timeout).
+    Returns (pytest_args, audit_file, bypass_reason, timeout). The gate has no
+    ``--strict`` of its own: bare ``--strict`` is pytest's flag and is
+    forwarded with the other pytest args (#3263).
     """
     pytest_args: list[str] = []
     audit_file: Path | None = None
-    strict: bool = False
     bypass_reason: str | None = None
     timeout: int = DEFAULT_PYTEST_TIMEOUT
 
@@ -84,11 +88,6 @@ def _parse_gate_args(
                 i += 2
                 continue
             _bad_arg("--audit-file requires a path argument")
-
-        elif arg == "--strict":
-            strict = True
-            i += 1
-            continue
 
         elif arg == "--skip-gate-bypass":
             if i + 1 < len(args):
@@ -112,7 +111,7 @@ def _parse_gate_args(
         pytest_args.append(arg)
         i += 1
 
-    return (pytest_args, audit_file, strict, bypass_reason, timeout)
+    return (pytest_args, audit_file, bypass_reason, timeout)
 
 
 def main(args: list[str] | None = None) -> int:
@@ -120,7 +119,7 @@ def main(args: list[str] | None = None) -> int:
     if args is None:
         args = sys.argv[1:]
 
-    pytest_args, audit_file, _strict, bypass_reason, timeout = _parse_gate_args(list(args))
+    pytest_args, audit_file, bypass_reason, timeout = _parse_gate_args(list(args))
 
     # Validate bypass reason if provided
     if bypass_reason is not None and not bypass_reason.strip():
@@ -191,7 +190,15 @@ def main(args: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         print(
-            "\nCreate a .skip-audit.md file with the following format:",
+            "\nCreate a .skip-audit.md file with the following format.",
+            file=sys.stderr,
+        )
+        # #3264: every Status is printed UNVERIFIED, the value the gate refuses
+        # for a critical skip. A pasted block passes only once a person has
+        # reviewed each skip and written VERIFIED or EXPECTED.
+        print(
+            "Review each skip, then set its Status to VERIFIED or EXPECTED and "
+            "fill in Justification and Owner:",
             file=sys.stderr,
         )
         print(file=sys.stderr)
@@ -206,7 +213,7 @@ def main(args: list[str] | None = None) -> int:
         )
         for test in skipped:
             print(
-                f"  | {test['name']} | VERIFIED | TODO | TODO | |",
+                f"  | {test['name']} | UNVERIFIED | TODO | TODO | |",
                 file=sys.stderr,
             )
         print("  <!-- END SKIPPED TEST AUDIT -->", file=sys.stderr)
