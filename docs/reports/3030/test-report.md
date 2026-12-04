@@ -50,11 +50,21 @@ log themselves, so each test holds the path it reads back.
   `test_testing_graph_loud_failure.py`, `test_green_cap_grace.py`,
   `test_impl_verdict_integrity.py`, `test_impl_invoke_payload_is_declared.py`
   and `test_testing_workflow.py`.
-- 3030: AFTER_3030
+- 3030, `03-3030-after-fix.txt`: 411 passed. Both new files with the same
+  seven existing files.
+- `04-state-schema-readers.txt`: 162 passed. Ten further files that read
+  `TestingWorkflowState`'s keys or `e2e_output`, run after the new key was
+  declared.
 
 ## Audit tests and lint
 
-AUDIT_AND_RUFF
+- `05-audit-tests.txt`: 108 passed (`test_fail_open_audit.py`,
+  `test_gate_registry.py`, `test_audit_gate_hygiene_4248.py`). No baseline
+  and no gate-registry row changed.
+- `ruff check` on the two touched source files and the two new test files
+  (`06-ruff-branch.txt`): 1 finding, `I001` at `e2e_validation.py:15`. The
+  same files on origin/main (`07-ruff-origin-main.txt`): the same `I001` at
+  the same line. The change adds no finding.
 
 ## Full unit suite
 

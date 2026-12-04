@@ -62,7 +62,9 @@ and used to leave no trace.
 - A separate E2E iteration counter and cap (the 3031 alternative).
 - A trace on the `skip_e2e` return. It is also a no-run path and unlogged,
   but it is requested by a flag, and the issue puts it outside its
-  requirements. FOLLOW_UP
+  requirements, calling the flag case handled correctly. #3034 gives the
+  skip its own verdict value, `skipped`, in state. No follow-up issue was
+  filed.
 - A value for `e2e_verdict` on the pass, fail, halt, circuit-breaker and skip
   returns, and any change to `finalize.py`, the lessons template or `audit.py`
   (all #3034).
