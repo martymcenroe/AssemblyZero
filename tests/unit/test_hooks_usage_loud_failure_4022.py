@@ -204,8 +204,23 @@ class TestBatchCleanupSecurityHooksLoudFailure:
         assert operator_alerts
 
     def test_security_289_step_failure_stops_batch_stderr_and_alerts(
-        self, monkeypatch, capsys, operator_alerts
+        self, tmp_path, monkeypatch, capsys, operator_alerts
     ) -> None:
+        # Setup only (#3136): main verifies the global hooks first, so give it a
+        # fake Claude home under tmp_path that passes; the real home is never read.
+        claude_home = tmp_path / "claude-home"
+        (claude_home / "hooks").mkdir(parents=True)
+        hook_entries = [
+            {"type": "command", "command": f"bash ~/.claude/hooks/{name}"}
+            for name in security_cleanup.HOOK_FILES_TO_REMOVE
+        ]
+        (claude_home / "settings.json").write_text(
+            json.dumps({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": hook_entries}]}}),
+            encoding="utf-8",
+        )
+        for name in security_cleanup.HOOK_FILES_TO_REMOVE:
+            (claude_home / "hooks" / name).write_text("#!/bin/bash\n", encoding="utf-8")
+        monkeypatch.setattr(security_cleanup, "CLAUDE_HOME", claude_home)
         monkeypatch.setattr(security_cleanup, "list_repos", mock.Mock(return_value=["RepoA", "RepoB"]))
         cleanup_mock = mock.Mock(side_effect=RuntimeError("step boom"))
         monkeypatch.setattr(security_cleanup, "cleanup_repo", cleanup_mock)

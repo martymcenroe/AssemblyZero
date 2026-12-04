@@ -30,6 +30,9 @@ from assemblyzero.core.projects_root import locate_repo, projects_roots
 # Optional single-root test override; None reads assemblyzero.core.projects_root.projects_roots().
 PROJECTS_ROOT: Path | None = None
 
+# Optional Claude-home test override; None means Path.home() / ".claude" (#3136).
+CLAUDE_HOME: Path | None = None
+
 # Hook files being removed (now global)
 HOOK_FILES_TO_REMOVE = ["secret-guard.sh", "bash-gate.sh"]
 
@@ -154,6 +157,88 @@ def _validate_settings_json(repo_path: Path) -> None:
         raise ValueError(msg) from exc
 
 
+def _walk_pre_tool_use(settings: dict) -> list[tuple[dict, list[dict], list[dict]]]:
+    """Walk hooks.PreToolUse[*].hooks[*].command, matching by hook file name (#3136).
+
+    For each block: (block, the entries naming none of HOOK_FILES_TO_REMOVE,
+    the entries naming one). The one walk clean_settings_json and
+    verify_global_security_hooks share.
+    """
+    walked = []
+    for block in settings.get("hooks", {}).get("PreToolUse", []):
+        kept: list[dict] = []
+        matched: list[dict] = []
+        for entry in block.get("hooks", []):
+            if any(hf in entry.get("command", "") for hf in HOOK_FILES_TO_REMOVE):
+                matched.append(entry)
+            else:
+                kept.append(entry)
+        walked.append((block, kept, matched))
+    return walked
+
+
+def verify_global_security_hooks(claude_home: Path | None = None) -> None:
+    """Refuse unless the global replacement for every hook being removed is in place (#3136).
+
+    Checks the Claude home (the argument, else CLAUDE_HOME, else ~/.claude):
+    settings.json parses; its PreToolUse names each of HOOK_FILES_TO_REMOVE;
+    hooks/<name> is a file. Every failed check is collected and named in one
+    RuntimeError, after an ERROR: line on stderr and an operator alert.
+    """
+    if claude_home is not None:
+        home = claude_home
+    elif CLAUDE_HOME is not None:
+        home = CLAUDE_HOME
+    else:
+        home = Path.home() / ".claude"
+    settings_path = home / "settings.json"
+    failures: list[str] = []
+
+    settings = None
+    try:
+        settings = json.loads(settings_path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError) as exc:
+        failures.append(f"{settings_path} is missing or unparseable ({type(exc).__name__}: {exc})")
+
+    if settings is not None:
+        try:
+            registered = {
+                hf
+                for _block, _kept, matched in _walk_pre_tool_use(settings)
+                for entry in matched
+                for hf in HOOK_FILES_TO_REMOVE
+                if hf in entry.get("command", "")
+            }
+        except (AttributeError, TypeError) as exc:
+            failures.append(
+                f"{settings_path} hooks.PreToolUse is not a list of blocks with hook entries "
+                f"({type(exc).__name__}: {exc})"
+            )
+        else:
+            for hf in HOOK_FILES_TO_REMOVE:
+                if hf not in registered:
+                    failures.append(f"{settings_path}: no hooks.PreToolUse command names {hf}")
+
+    for hf in HOOK_FILES_TO_REMOVE:
+        script = home / "hooks" / hf
+        if not script.is_file():
+            failures.append(f"{script} is not a file")
+
+    if failures:
+        msg = (
+            "ERROR: the global security hooks are not in place; refusing to remove any "
+            "per-repo copy: " + "; ".join(failures)
+        )
+        print(msg, file=sys.stderr)
+        alert.alert_operator(
+            what="Global security hooks not verified in batch_cleanup_security_hooks",
+            where="tools/batch_cleanup_security_hooks.py:verify_global_security_hooks",
+            cause=msg,
+            consequence="refused to remove any per-repo hook; raised RuntimeError",
+        )
+        raise RuntimeError(msg)
+
+
 def clean_settings_json(repo_path: Path) -> bool:
     """Remove security hook entries from .claude/settings.json.
 
@@ -178,21 +263,14 @@ def clean_settings_json(repo_path: Path) -> bool:
         raise ValueError(msg) from exc
 
     hooks = settings.get("hooks", {})
-    pre_tool_use = hooks.get("PreToolUse", [])
     modified = False
 
-    # Filter out security hook entries from each matcher block
+    # Filter out security hook entries from each matcher block (the shared walk, #3136)
     cleaned_pre_tool_use = []
-    for block in pre_tool_use:
+    for block, cleaned_hooks, matched in _walk_pre_tool_use(settings):
         block_hooks = block.get("hooks", [])
 
-        # Remove entries referencing our hook files
-        cleaned_hooks = [
-            h for h in block_hooks
-            if not any(hf in h.get("command", "") for hf in HOOK_FILES_TO_REMOVE)
-        ]
-
-        if len(cleaned_hooks) != len(block_hooks):
+        if matched:
             modified = True
 
         # Keep the block only if it still has hooks
@@ -368,7 +446,7 @@ def cleanup_repo(
         f"- Global hooks in `~/.claude/hooks/` provide protection fleet-wide\n\n"
         f"Closes #{issue_number}\n\n"
         f"## Test plan\n\n"
-        f"- [ ] Verify global hooks fire on blocked patterns (e.g. `cat .env`)\n\n"
+        f"- [ ] Global registration was verified by the tool before removal (see the run's output)\n\n"
         f"Generated with [Claude Code](https://claude.com/claude-code)"
     )
     result = run([
@@ -399,6 +477,14 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Security Hook Cleanup -- {'DRY RUN' if args.dry_run else 'LIVE'}")
     print(f"Owner: {args.owner}")
     print()
+
+    # #3136: verify the global replacement once, before any repository is listed
+    # or touched, for a dry run as well as a live one. It has already written
+    # the ERROR: line and alerted the operator; main prints nothing further.
+    try:
+        verify_global_security_hooks()
+    except RuntimeError:
+        return 1
 
     if args.repo:
         repos = [args.repo]
