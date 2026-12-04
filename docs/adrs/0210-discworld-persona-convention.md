@@ -4,6 +4,8 @@
 **Date:** 2026-03-01
 **Issue:** #114
 
+> **Note (2026-07-06, ADR-0223):** The Librarian, Brutha and Hex rows below describe the RAG subsystem, which was retired; `assemblyzero/rag/` is deleted and LLD codebase-grounding is now Tiphys. Those rows are kept as the historical mapping.
+
 ## 1. Context
 
 AssemblyZero names its autonomous agents and workflows after Terry Pratchett's Discworld characters. This began organically — Vimes for regression testing (deep suspicion), the Librarian for documentation retrieval ("Oook") — and has grown into a consistent system. With 12 personas now in use, we need to formalize the convention so future agents follow the same principles.
@@ -18,7 +20,7 @@ Every workflow or agent subsystem in AssemblyZero **should** be mapped to a Disc
 
 ### Naming Rules
 
-- **Persona names are canonical identifiers.** "The Librarian" is the RAG retrieval node. "Lu-Tze" is the janitor. Use these names in documentation, commit messages, and issue titles.
+- **Persona names are canonical identifiers.** "The Librarian" was the RAG retrieval node (retired, ADR-0223). "Lu-Tze" is the janitor. Use these names in documentation, commit messages, and issue titles.
 - **Source material matters.** Each persona entry must cite the Discworld book(s) that define the character. This grounds the mapping in Pratchett's writing, not vague associations.
 - **One persona per domain.** No two personas should overlap in function. If a new workflow overlaps with an existing persona's domain, extend the existing persona rather than creating a new one.
 - **Quotes are required.** Every persona must have at least one representative quote from the books. This anchors the philosophy.
@@ -32,9 +34,9 @@ Every workflow or agent subsystem in AssemblyZero **should** be mapped to a Disc
 | Lord Vetinari | Work visibility | GitHub Projects (planned) | — |
 | Commander Vimes | Regression testing | (planned) | — |
 | Captain Angua | External intelligence | Scout workflow | #93 |
-| Brutha | Vector database / RAG | `assemblyzero/rag/` | #113 |
-| The Librarian | Document retrieval | LibrarianNode | #88 |
-| Hex | Codebase intelligence | Codebase retrieval | #92 |
+| Brutha | Vector database / RAG | `assemblyzero/rag/` (retired, deleted) | #113 |
+| The Librarian | Document retrieval | LibrarianNode (retired, deleted) | #88 |
+| Hex | Codebase intelligence | Codebase retrieval (retired, deleted) | #92 |
 | The Historian | Duplicate detection | Historian node | #91 |
 | Lu-Tze | Repository hygiene | Janitor workflow | #94 |
 | Lord Downey | Safe code deletion | (planned) | — |

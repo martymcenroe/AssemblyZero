@@ -2,6 +2,8 @@
 
 > *"A man is not dead while his name is still spoken."*
 
+> **⚠ Retired 2026-07-06 (ADR-0223).** The Librarian, Hex and Brutha (the vector-RAG store, `assemblyzero/rag/`) were removed. LLD codebase-grounding is now **Tiphys** (deterministic interface-map, no embeddings). Their nodes, rows and paragraphs below are historical and kept for depth.
+
 ## The Discworld Agent Architecture
 
 AssemblyZero's autonomous agents are organized into functional layers, each named after a Discworld character whose personality defines the agent's operational philosophy.
@@ -21,14 +23,14 @@ graph TB
     end
 
     subgraph Intelligence["INTELLIGENCE LAYER"]
-        Librarian["The Librarian<br/><i>Document Retrieval</i><br/>#88"]
-        Hex["Hex<br/><i>Codebase Intelligence</i><br/>#92"]
+        Librarian["The Librarian (retired)<br/><i>Document Retrieval</i><br/>#88"]
+        Hex["Hex (retired)<br/><i>Codebase Intelligence</i><br/>#92"]
         Historian["The Historian<br/><i>Duplicate Detection</i><br/>#91"]
         Angua["Captain Angua<br/><i>External Scout</i><br/>#93"]
     end
 
     subgraph Foundation["FOUNDATION LAYER"]
-        Brutha["Brutha<br/><i>RAG Vector Store</i><br/>#113"]
+        Brutha["Brutha (retired)<br/><i>RAG Vector Store</i><br/>#113"]
     end
 
     subgraph Maintenance["MAINTENANCE LAYER"]
@@ -69,9 +71,9 @@ graph TB
 |---------|-------|--------|-------|--------|
 | The Great God Om | Orchestration | Active | — | Human-in-the-loop |
 | Moist von Lipwig | Orchestration | Implemented | #305 | `tools/orchestrate.py` |
-| Brutha | Foundation | Implemented | #113 | `assemblyzero/rag/` |
-| The Librarian | Intelligence | Implemented | #88 | `assemblyzero/rag/librarian.py` |
-| Hex | Intelligence | Implemented | #92 | `assemblyzero/rag/codebase_retrieval.py` |
+| Brutha | Foundation | Retired (ADR-0223) | #113 | `assemblyzero/rag/` (deleted) |
+| The Librarian | Intelligence | Retired (ADR-0223) | #88 | `assemblyzero/rag/librarian.py` (deleted) |
+| Hex | Intelligence | Retired (ADR-0223) | #92 | `assemblyzero/rag/codebase_retrieval.py` (deleted) |
 | The Historian | Intelligence | Implemented | #91 | `assemblyzero/workflows/issue/nodes/historian.py` |
 | Captain Angua | Intelligence | Implemented | #93 | `assemblyzero/workflows/scout/` |
 | Lu-Tze | Maintenance | Implemented | #94 | `assemblyzero/workflows/janitor/` |
@@ -90,10 +92,10 @@ graph TB
 Four LangGraph state machines with SQLite checkpointing. Each workflow is retryable, resumable, and gated by Gemini verification.
 
 ### Intelligence Layer
-**Librarian, Hex, Historian, Angua** — These personas provide context to the core workflows. The Librarian retrieves governance docs, Hex understands the codebase, the Historian checks for duplicates, and Angua scouts external repositories.
+**Librarian, Hex, Historian, Angua** — These personas provide context to the core workflows. The Librarian (retired) retrieved governance docs, Hex (retired) understood the codebase, the Historian checks for duplicates, and Angua scouts external repositories.
 
 ### Foundation Layer
-**Brutha** — The shared RAG infrastructure (ChromaDB + local embeddings) that all intelligence personas build upon. Brutha remembers everything; he does not hallucinate.
+**Brutha** — *Retired (ADR-0223).* The shared RAG infrastructure (ChromaDB + local embeddings) that the intelligence personas once built upon; it was removed with `assemblyzero/rag/`.
 
 ### Maintenance Layer
 **Lu-Tze + DEATH** — Post-execution care. Lu-Tze continuously sweeps (broken links, stale worktrees, drift). DEATH arrives after implementation to reconcile documentation.
@@ -105,4 +107,5 @@ Four LangGraph state machines with SQLite checkpointing. Each workflow is retrya
 
 - [Dramatis Personae (wiki)](https://github.com/martymcenroe/AssemblyZero/wiki/Dramatis-Personae)
 - [ADR-0210: Discworld Persona Convention](../adrs/0210-discworld-persona-convention.md)
-- [ADR-0211: RAG Architecture](../adrs/0211-rag-architecture.md)
+- [ADR-0211: RAG Architecture](../adrs/0211-rag-architecture.md) (superseded)
+- [ADR-0223: Retire RAG, adopt Tiphys](../adrs/0223-retire-rag-adopt-tiphys.md)
