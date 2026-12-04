@@ -44,4 +44,4 @@ The sites #3059 names (the freeze test, the failed-patch guard, `real_test_files
 
 ## Full suite
 
-SUITE_PENDING
+17617 passed, 66 skipped, 7 deselected, 6 xfailed, 0 failed (682.00s)

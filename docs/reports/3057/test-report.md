@@ -42,4 +42,4 @@ Case (l) of the order is covered by existing tests, run unchanged: the 800,000-c
 
 ## Full suite
 
-SUITE_PENDING
+17617 passed, 66 skipped, 7 deselected, 6 xfailed, 0 failed (682.00s)
