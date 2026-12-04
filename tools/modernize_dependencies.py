@@ -31,7 +31,7 @@ import json
 import subprocess
 import sys
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import NoReturn
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -52,6 +52,15 @@ ROLLBACK_INSTALL_TIMEOUT_SECONDS = 300
 # Branch names --apply refuses whatever the remote says; the remote's own
 # default (origin/HEAD), when the clone records one, is refused as well (#3202).
 DEFAULT_BRANCH_NAMES = ("main", "master")
+
+# Where a run writes its report when --report-file is not given:
+# docs/reports/dep-modernization-<timestamp>.json. That path is inside the
+# tracked tree and not ignored, so the dirty-tree guard passes over untracked
+# files of exactly this shape; otherwise a dry run would refuse the --apply
+# that follows it in the same checkout (#4907).
+REPORT_DIR = ("docs", "reports")
+REPORT_PREFIX = "dep-modernization-"
+REPORT_SUFFIX = ".json"
 
 
 def _text(value: str | bytes | None) -> str:
@@ -335,12 +344,38 @@ def _default_branches(repo_root: Path) -> set[str]:
     return names
 
 
+def _is_own_default_report(status_line: str) -> bool:
+    """True for an untracked ``docs/reports/dep-modernization-*.json`` status line (#4907).
+
+    Only an untracked file (``??``) directly in ``REPORT_DIR`` whose name has
+    the default report's prefix and suffix qualifies. A modified or staged
+    report, a report elsewhere, and a ``--report-file`` written inside the
+    checkout under another name are ordinary dirty paths.
+    """
+    if not status_line.startswith("?? "):
+        return False
+    path = PurePosixPath(status_line[3:])
+    return (
+        path.parent == PurePosixPath(*REPORT_DIR)
+        and path.name.startswith(REPORT_PREFIX)
+        and path.name.endswith(REPORT_SUFFIX)
+    )
+
+
 def check_apply_preconditions(repo_root: Path, branch: str) -> None:
     """Refuse --apply unless the checkout is safe to commit on (#3202).
 
     The checked-out branch must be the one ``branch`` names, must not be a
     default branch, and the working tree must be clean. The tool creates no
     branch itself: a run belongs in a worktree cut for it.
+
+    "Clean" passes over this tool's own untracked default reports
+    (``docs/reports/dep-modernization-*.json``), so a dry run followed by
+    ``--apply`` in the same checkout is not refused for the dry run's report;
+    the default path stays where it was (#4907). Untracked files are listed
+    one by one (``--untracked-files=all``), so a report in a new, untracked
+    ``docs/reports`` is seen as itself rather than as ``docs/``. Every other
+    untracked or modified path still refuses, each line named.
 
     Raises:
         ModernizationError: a precondition failed (after alerting).
@@ -358,7 +393,8 @@ def check_apply_preconditions(repo_root: Path, branch: str) -> None:
             repo_root,
             f"{current!r} is a default branch; cut a worktree on a branch for this run",
         )
-    dirty = [line for line in _git_read(repo_root, "status", "--short").splitlines() if line]
+    status = _git_read(repo_root, "status", "--short", "--untracked-files=all")
+    dirty = [line for line in status.splitlines() if line and not _is_own_default_report(line)]
     if dirty:
         _refuse(repo_root, "working tree is not clean: " + "; ".join(dirty))
 
@@ -560,9 +596,9 @@ def _save_report(report: dict, repo_root: Path, report_file: Path | None) -> Non
     """Save the JSON report to disk."""
     if report_file is None:
         timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        reports_dir = repo_root / "docs" / "reports"
+        reports_dir = repo_root.joinpath(*REPORT_DIR)
         reports_dir.mkdir(parents=True, exist_ok=True)
-        report_file = reports_dir / f"dep-modernization-{timestamp}.json"
+        report_file = reports_dir / f"{REPORT_PREFIX}{timestamp}{REPORT_SUFFIX}"
 
     report_file.parent.mkdir(parents=True, exist_ok=True)
     report_file.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

@@ -229,7 +229,7 @@ class TestCli:
         assert "No such repository" in capsys.readouterr().err
 
     def test_default_save_path(self):
-        from datetime import datetime
+        from datetime import UTC, datetime
 
-        path = cli.default_save_path(Path("/c/x/boostgauge"), datetime(2026, 9, 3))
+        path = cli.default_save_path(Path("/c/x/boostgauge"), datetime(2026, 9, 3, tzinfo=UTC))
         assert path.name == "0907-answer-key-audit-boostgauge-2026-09-03.md"

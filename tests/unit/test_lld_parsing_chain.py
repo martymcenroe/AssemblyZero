@@ -5,26 +5,28 @@ a known-good LLD. This catches format mismatches between what LLD
 drafters produce and what downstream parsers expect.
 """
 
-import pytest
 from pathlib import Path
+
+import pytest
 
 from assemblyzero.core.validation.test_plan_validator import (
     extract_requirements,
     extract_test_scenarios,
     validate_test_plan,
 )
+from assemblyzero.workflows.testing.completeness.report_generator import (
+    extract_lld_requirements,
+)
+from assemblyzero.workflows.testing.nodes.load_lld import (
+    extract_requirements as load_lld_extract_requirements,
+)
 from assemblyzero.workflows.testing.nodes.load_lld import (
     extract_test_plan_section,
     parse_test_scenarios,
-    extract_requirements as load_lld_extract_requirements,
 )
 from assemblyzero.workflows.testing.nodes.scaffold_tests import (
     parse_lld_test_section,
 )
-from assemblyzero.workflows.testing.completeness.report_generator import (
-    extract_lld_requirements,
-)
-
 
 # ---------------------------------------------------------------------------
 # Fixture: canonical LLD content matching the standard template format
@@ -152,14 +154,11 @@ class TestParsingChainIntegration:
 ACTIVE_LLD_DIR = Path(__file__).resolve().parents[2] / "docs" / "lld" / "active"
 
 # Active LLDs without the template's Section 3 requirements and Section 10
-# scenario table, found when #3293 widened this class to the whole directory.
-# Each fails all three tests. Strict: a document brought into shape turns this
-# red until its entry is removed. Tracked in #4897.
-NONCONFORMING_LLDS = {
-    "LLD-190.md": "a mock draft ('# Mock Issue Title'), not a drafted LLD",
-    "LLD-825.md": "hand-written; no Section 3 and no Section 10",
-    "LLD-1688.md": "no Section 3; Section 10 holds prose lists, not a scenario table",
-}
+# scenario table, each marked a strict xfail by name: a document brought into
+# shape turns this red until its entry is removed. #3293 found three; #4897
+# brought LLD-825 and LLD-1688 into shape and removed the mock LLD-190 from
+# this directory, so none remain. A new non-conforming LLD fails plainly.
+NONCONFORMING_LLDS: dict[str, str] = {}
 
 
 def _active_llds() -> list[Path]:

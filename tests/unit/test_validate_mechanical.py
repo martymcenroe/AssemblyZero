@@ -310,7 +310,7 @@ class TestParseFilesChangedTable:
 
     def test_parse_malformed_table_returns_error(self, lld_with_malformed_table):
         """T020: Parse malformed table returns error, not empty list."""
-        files, errors = parse_files_changed_table(lld_with_malformed_table)
+        _files, errors = parse_files_changed_table(lld_with_malformed_table)
 
         assert len(errors) > 0
         assert any("malformed" in e.message.lower() or "parse" in e.message.lower() for e in errors)
@@ -628,7 +628,7 @@ class TestIsApproachMitigation:
             is_approach_mitigation,
         )
 
-        is_approach, patterns = is_approach_mitigation("Use UTF-8 encoding")
+        is_approach, _patterns = is_approach_mitigation("Use UTF-8 encoding")
 
         assert is_approach is True
 
@@ -638,7 +638,7 @@ class TestIsApproachMitigation:
             is_approach_mitigation,
         )
 
-        is_approach, patterns = is_approach_mitigation("Call validate_input to check")
+        is_approach, _patterns = is_approach_mitigation("Call validate_input to check")
 
         assert is_approach is False
 
@@ -896,10 +896,10 @@ class TestDrafterTitleFormat:
     #: The two title lines observed on that run, verbatim. They differ only in
     #: the doubled conventional-commit prefix, which is the cosmetic half of
     #: the issue and must not affect extraction either way.
-    OBSERVED = [
+    OBSERVED = (
         "# Issue #7 - Feature: configuration file and CLI arguments",
         "# Issue #7 - Feature: feat: configuration file and CLI arguments",
-    ]
+    )
 
     @pytest.mark.parametrize("title", OBSERVED)
     def test_extracts_from_the_observed_titles(self, title):

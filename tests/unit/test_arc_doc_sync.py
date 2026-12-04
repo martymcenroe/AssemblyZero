@@ -15,14 +15,14 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 
-import speedrun_roll  # noqa: E402
+import speedrun_roll
 
 ARC = "hardening-run-9"
 
@@ -77,7 +77,7 @@ def repo(tmp_path, origin) -> Path:
 
 
 @pytest.fixture
-def log(tmp_path) -> "speedrun_roll.EventLog":
+def log(tmp_path) -> speedrun_roll.EventLog:
     return speedrun_roll.EventLog(tmp_path / "session-events.log")
 
 
@@ -301,7 +301,7 @@ def _commit_dated(repo: Path, rel: str, text: str, msg: str, when: str) -> None:
 
 
 def _drafted_now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 #: #2615: staleness is decided by CONTENT, so these fixtures edit the arc's
@@ -393,15 +393,6 @@ def test_the_staleness_message_names_the_document_that_moved(
     written = log.path.read_text(encoding="utf-8")
     assert "binding:CLAUDE.md" in written
     assert "docs/adrs/CLAUDE.md" not in written
-
-
-def _issue_updated_at(stamp: str, real):
-    """Stub only the gh issue-view probe; every git call runs for real."""
-    def _run(cmd, cwd=None, env=None):
-        if cmd[:2] == ["gh", "issue"]:
-            return subprocess.CompletedProcess(cmd, 0, stdout=stamp, stderr="")
-        return real(cmd, cwd=cwd) if env is None else real(cmd, cwd=cwd)
-    return _run
 
 
 # ---------------------------------------------------------------------------

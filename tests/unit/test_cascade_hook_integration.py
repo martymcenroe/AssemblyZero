@@ -12,7 +12,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-
+import pytest
 
 # ── Validation utility ──
 
@@ -103,6 +103,21 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 _CLAUDE_MD = str(_REPO_ROOT / "CLAUDE.md")
 _CASCADE_HOOK = str(_REPO_ROOT / ".claude" / "hooks" / "post_output_cascade_check.py")
 
+#: What the hook writes to stderr when it blocks (cascade_action.format_block_message).
+_BLOCK_BANNER = "CASCADE DETECTED"
+
+
+def _assert_hook_blocked(result: subprocess.CompletedProcess) -> None:
+    """Exit 2 alone is not a block: CPython exits 2 when it cannot open the script (#3288).
+
+    A real block also writes the hook's banner to stderr; a missing script
+    writes ``can't open file``. Both are checked, so the two events that share
+    the exit code cannot be confused.
+    """
+    assert result.returncode == 2, result.stderr
+    assert "can't open file" not in result.stderr, result.stderr
+    assert _BLOCK_BANNER in result.stderr, result.stderr
+
 
 class TestClaudeMdCascadeRule:
     """T260/T270/T280: CLAUDE.md cascade prevention rule (REQ-7)."""
@@ -159,6 +174,7 @@ class TestHookExitCodes:
             capture_output=True,
             text=True,
             timeout=10,
+            check=False,
         )
         assert result.returncode == 0
 
@@ -169,14 +185,31 @@ class TestHookExitCodes:
             "tool_input": {"command": "fix issue"},
             "tool_output": "I've fixed issue #42. Should I continue with issue #43?\n1. Yes, proceed\n2. No, stop here",
         })
+        assert Path(_CASCADE_HOOK).is_file(), f"hook not found at {_CASCADE_HOOK}"
         result = subprocess.run(
             [sys.executable, _CASCADE_HOOK],
             input=hook_input,
             capture_output=True,
             text=True,
             timeout=10,
+            check=False,
         )
-        assert result.returncode == 2
+        _assert_hook_blocked(result)
+
+    def test_missing_script_is_not_read_as_a_block(self, tmp_path: Path) -> None:
+        """#3288: CPython's exit 2 for an unopenable script must fail the block check."""
+        missing = tmp_path / "post_output_cascade_check.py"
+        result = subprocess.run(
+            [sys.executable, str(missing)],
+            input="{}",
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        assert result.returncode == 2, "precondition: CPython exits 2 for a missing script"
+        with pytest.raises(AssertionError):
+            _assert_hook_blocked(result)
 
     def test_hook_allows_empty_output(self) -> None:
         """Empty model output → exit(0)."""
@@ -191,6 +224,7 @@ class TestHookExitCodes:
             capture_output=True,
             text=True,
             timeout=10,
+            check=False,
         )
         assert result.returncode == 0
 
@@ -207,6 +241,7 @@ class TestHookExitCodes:
             capture_output=True,
             text=True,
             timeout=10,
+            check=False,
         )
         assert result.returncode == 0
 
@@ -221,7 +256,11 @@ class TestFullPipeline:
         """Full pipeline: cascade input → detection → block → log event."""
         from assemblyzero.hooks.cascade_detector import detect_cascade_risk
         from assemblyzero.hooks.types import CascadeRiskLevel
-        from assemblyzero.telemetry.cascade_events import get_cascade_stats, log_cascade_event, create_cascade_event
+        from assemblyzero.telemetry.cascade_events import (
+            create_cascade_event,
+            get_cascade_stats,
+            log_cascade_event,
+        )
 
         log_file = tmp_path / "cascade-events.jsonl"
         model_output = "I've fixed issue #42. Should I continue with issue #43?\n1. Yes, proceed\n2. No, stop here"
@@ -254,8 +293,8 @@ class TestFullPipeline:
 
     def test_end_to_end_allow(self, tmp_path: Path) -> None:
         """Full pipeline: clean input → detection → allow."""
-        from assemblyzero.hooks.cascade_detector import detect_cascade_risk
         from assemblyzero.hooks.cascade_action import handle_cascade_detection
+        from assemblyzero.hooks.cascade_detector import detect_cascade_risk
 
         model_output = "I've updated the file. Here are the changes:\n- Added error handling\n- Updated tests"
 
