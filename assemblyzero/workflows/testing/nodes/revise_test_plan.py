@@ -45,6 +45,10 @@ MAX_REVISION_CYCLES = 3
 # so revisions produce IDs the validator will recognize.
 _SCENARIO_ID_PATTERN = re.compile(r"^(?:T?\d+)$", re.IGNORECASE)
 
+#: The five test types the revision prompt names (#3077). A revised row whose
+#: type is not one of them is dropped, loudly, rather than passed through.
+_SCENARIO_TYPES = ("unit", "integration", "e2e", "benchmark", "smoke")
+
 
 def _loud(message: str) -> None:
     """N1.5's ERROR line on stderr, at the point of failure (ADR 0236)."""
@@ -84,10 +88,18 @@ def _build_revision_prompt(
 def _parse_scenarios_from_table(table_md: str) -> list[dict[str, Any]]:
     """Parse a revised scenarios table into [scenario] dicts.
 
-    Mirrors the parsing logic in
-    test_plan_validator.extract_test_scenarios so the gate logic at
-    N1 sees the same shape regardless of whether the scenarios came
-    from the LLD or from a revision.
+    Parses the four-column table N1.5's own prompt asks for
+    (``ID | Scenario | Type | Requirements``, see
+    ``_build_revision_prompt``) into the scenario shape the gate logic at
+    N1 reads, whether the scenarios came from the LLD or from a revision.
+
+    #3077: a row is read only when it starts and ends with a pipe. One
+    outer pipe on each side is stripped and empty cells are KEPT, so a
+    blank cell does not shift the columns after it. The requirement comes
+    from the Requirements column alone, and the type must be one of
+    ``_SCENARIO_TYPES``. A scenario row with fewer than four cells, without
+    its closing pipe, or with a type outside the five is dropped and named
+    on stderr; cells past the fourth are ignored.
 
     Each row produces:
 
@@ -105,11 +117,19 @@ def _parse_scenarios_from_table(table_md: str) -> list[dict[str, Any]]:
         line = raw_line.strip()
         if not line.startswith("|"):
             continue
-        cells = [c.strip() for c in line.split("|")]
-        cells = [c for c in cells if c]
-        if len(cells) < 3:
+        if not line.endswith("|"):
+            # A scenario row without its closing pipe is a cut-off answer:
+            # said, not parsed and not swallowed. Prose stays silent.
+            first_cell = line[1:].split("|", 1)[0].strip()
+            if _SCENARIO_ID_PATTERN.match(first_cell):
+                _loud(
+                    f"Revised scenario row {first_cell} does not end with "
+                    f"'|'; row skipped: {line[:120]!r}"
+                )
             continue
-        # Skip separator rows
+        # Strip one outer pipe on each side and keep empty cells (#3077).
+        cells = [c.strip() for c in line[1:-1].split("|")]
+        # Skip separator rows (an empty cell passes this test too)
         if all(set(c) <= set("-: ") for c in cells):
             continue
         # Skip header rows
@@ -117,19 +137,31 @@ def _parse_scenarios_from_table(table_md: str) -> list[dict[str, Any]]:
             continue
         if not _SCENARIO_ID_PATTERN.match(cells[0]):
             continue
+        if len(cells) < 4:
+            _loud(
+                f"Revised scenario row {cells[0]} has {len(cells)} cell(s); "
+                f"the table needs 4 (ID | Scenario | Type | Requirements), "
+                f"row skipped: {line[:120]!r}"
+            )
+            continue
 
-        scenario_id = cells[0].upper()
+        raw_id, description, test_type, requirements_cell = cells[:4]
+        test_type = test_type.lower()
+        if test_type not in _SCENARIO_TYPES:
+            _loud(
+                f"Revised scenario {raw_id} has test type {test_type!r}, not "
+                f"one of {' | '.join(_SCENARIO_TYPES)}; row dropped"
+            )
+            continue
+
+        scenario_id = raw_id.upper()
         if not scenario_id.startswith("T"):
             scenario_id = f"T{scenario_id.zfill(3)}"
 
-        description = cells[1] if len(cells) > 1 else ""
-        test_type = (cells[2] if len(cells) > 2 else "unit").lower()
-
-        # Find first requirement reference in the row text
-        full_row = " ".join(cells)
+        # The requirement comes from the Requirements column only (#3077)
         req_match = re.search(
             r"\b(?:req(?:uirement)?)\s*[-.]?\s*(\d+)\b",
-            full_row,
+            requirements_cell,
             re.IGNORECASE,
         )
         requirement_ref = f"REQ-{req_match.group(1)}" if req_match else ""

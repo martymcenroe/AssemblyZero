@@ -79,7 +79,21 @@ and the two accepted-type tests of (k).
 Log `02-3076-after-fix.txt` (issue 3076 step: its five tests with the
 three files that pin the short branch and the parser): 37 passed.
 
-TARGETED_PENDING
+Log `03-targeted-after-both.txt` (both steps): 403 passed. Files: the new
+file; `test_revise_test_plan.py`; `test_test_plan_revision_budget.py`;
+`test_revise_test_plan_loud_failure.py` (its
+`test_a_short_plan_under_the_cap_asks_again_without_a_reason` still sees no
+`ERROR` on stderr for a valid one-row table); `test_impl_step_budget.py`;
+`test_testing_graph_loud_failure.py`;
+`test_testing_graph_halts_through_halt.py`; `test_testing_atlas.py`; and
+the six test files that name `test_plan_validator`
+(`test_lld_parsing_chain.py`, `test_manifest_traceability_domains.py`,
+`test_section3_boundary.py`, `test_spec_stage_pair.py`,
+`test_test_plan_validator.py`, `test_test_plan_validator_loud_failure.py`).
+
+Log `05-new-and-parser-file-final.txt` (after the last edit, a lint-only
+change to the new file): 32 passed (17 new, 15 in
+`test_revise_test_plan.py`).
 
 ## Existing test changed
 
@@ -90,4 +104,18 @@ assertions are unchanged.
 
 ## Audit tests and ruff
 
-AUDIT_PENDING
+Log `04-audit-tests.txt`: `test_fail_open_audit.py`,
+`test_gate_registry.py`, `test_audit_gate_hygiene_4248.py`: 108 passed.
+No registry row changed: no `return` or `except` was added to or removed
+from `revise_test_plan`.
+
+`ruff check` on the touched files, against origin/main's copies of the
+same files:
+
+| File | Branch | origin/main |
+|---|---|---|
+| `assemblyzero/workflows/testing/nodes/revise_test_plan.py` | 0 | 0 |
+| `tests/unit/test_revise_test_plan.py` | 1 (I001, import block) | 1 (the same I001) |
+| `tests/unit/test_n15_revision_scenarios_and_parse_3076_3077.py` | 0 | new file |
+
+The change adds no finding.

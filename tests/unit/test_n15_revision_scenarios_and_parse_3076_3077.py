@@ -35,6 +35,7 @@ from assemblyzero.workflows.testing.nodes.review_test_plan import (
 )
 from assemblyzero.workflows.testing.nodes.revise_test_plan import (
     MAX_REVISION_CYCLES,
+    _parse_scenarios_from_table,
     revise_test_plan,
 )
 
@@ -142,8 +143,10 @@ class TestShortRevisionHandsBackItsScenarios:
         errors = _run_mechanical_gates(merged)
         gate3 = [e for e in errors if e.startswith("Only ")]
         assert gate3 == [
-            "Only 1 scenario(s) for 2 requirement(s) — coverage ratio 50% "
-            "is below 100%"
+            (
+                "Only 1 scenario(s) for 2 requirement(s) — coverage ratio 50% "
+                "is below 100%"
+            )
         ], errors
         assert merged["test_plan_status"] == "PENDING"
 
@@ -170,3 +173,167 @@ class TestShortRevisionHandsBackItsScenarios:
         """The tests above call at revision_count 0, under the cap; this pins
         that they are, so a cap of 1 cannot turn them into at-cap tests."""
         assert MAX_REVISION_CYCLES > 1
+
+
+# ---------------------------------------------------------------------------
+# #3077: the parser reads the four real columns
+# ---------------------------------------------------------------------------
+
+
+class TestTheParserKeepsEmptyCells:
+    def test_a_blank_scenario_cell_shifts_nothing(self):
+        """(f) `| T001 |  | unit | REQ-1 |`."""
+        parsed = _parse_scenarios_from_table(HEADER + "| T001 |  | unit | REQ-1 |\n")
+        assert len(parsed) == 1
+        assert parsed[0]["description"] == ""
+        assert parsed[0]["test_type"] == "unit"
+        assert parsed[0]["requirement_ref"] == "REQ-1"
+
+    def test_a_blank_requirements_cell_gives_no_reference(self):
+        """(g) `| T001 | adds | unit |  |`."""
+        parsed = _parse_scenarios_from_table(HEADER + "| T001 | adds | unit |  |\n")
+        assert len(parsed) == 1
+        assert parsed[0]["requirement_ref"] == ""
+        assert parsed[0]["test_type"] == "unit"
+        assert parsed[0]["description"] == "adds"
+
+    def test_blank_scenario_and_blank_requirements_in_one_row(self):
+        """(i) `| T001 |  | unit |  |`."""
+        parsed = _parse_scenarios_from_table(HEADER + "| T001 |  | unit |  |\n")
+        assert len(parsed) == 1
+        assert parsed[0]["test_type"] == "unit"
+        assert parsed[0]["requirement_ref"] == ""
+        assert parsed[0]["description"] == ""
+
+    def test_indented_rows_still_parse(self):
+        """(l) Tables inside an indented triple-quoted string."""
+        md = """
+        | ID | Scenario | Type | Requirements |
+        |---|---|---|---|
+        | T001 | adds | unit | REQ-1 |
+        """
+        parsed = _parse_scenarios_from_table(md)
+        assert [s["requirement_ref"] for s in parsed] == ["REQ-1"]
+
+
+class TestTheRequirementComesFromItsColumn:
+    def test_a_requirement_named_in_the_description_does_not_win(self):
+        """(h) The description names requirement 2 and REQ-7; the column says REQ-1."""
+        row = (
+            "| T001 | verify requirement 2 is not violated when REQ-7 fires "
+            "| unit | REQ-1 |\n"
+        )
+        parsed = _parse_scenarios_from_table(HEADER + row)
+        assert len(parsed) == 1
+        assert parsed[0]["requirement_ref"] == "REQ-1"
+
+
+class TestMalformedRowsAreSkippedAloud:
+    def test_a_three_cell_scenario_row_is_skipped_and_named(self, capsys):
+        """(j) Too few columns: skipped by rule, and said, so a table the
+        model cut short is not swallowed. Header and separator are silent."""
+        md = (
+            "| ID | Scenario | Type |\n"
+            "|---|---|---|\n"
+            "| ID | Scenario | Type | Requirements |\n"
+            "|---|---|---|---|\n"
+            "| T001 | adds | unit |\n"
+        )
+        parsed = _parse_scenarios_from_table(md)
+        lines = _err_lines(capsys)
+
+        assert parsed == []
+        assert len(lines) == 1, lines
+        assert lines[0].startswith("ERROR [N1.5]")
+        assert "T001" in lines[0]
+        assert "3 cell" in lines[0]
+
+    def test_a_row_with_five_cells_keeps_the_first_four(self, capsys):
+        """(n) Extra cells past the fourth are ignored, not an error."""
+        md = HEADER + "| T001 | adds | unit | REQ-1 |  | note REQ-9 |\n"
+        parsed = _parse_scenarios_from_table(md)
+
+        assert len(parsed) == 1
+        assert parsed[0]["description"] == "adds"
+        assert parsed[0]["test_type"] == "unit"
+        assert parsed[0]["requirement_ref"] == "REQ-1"
+        assert _err_lines(capsys) == []
+
+    def test_a_scenario_row_without_a_closing_pipe_is_skipped_and_named(
+        self, capsys
+    ):
+        """(n) A row must start and end with a pipe. A scenario row that does
+        not end with one (a cut-off answer) is skipped and named; prose is not."""
+        md = (
+            "Here is the table.\n"
+            + HEADER
+            + "| T001 | adds | unit | REQ-1 |\n"
+            + "| T002 | refuses None | unit | REQ-2\n"
+        )
+        parsed = _parse_scenarios_from_table(md)
+        lines = _err_lines(capsys)
+
+        assert [s["requirement_ref"] for s in parsed] == ["REQ-1"]
+        assert len(lines) == 1, lines
+        assert lines[0].startswith("ERROR [N1.5]")
+        assert "T002" in lines[0]
+
+
+class TestTheTypeIsOneOfTheFive:
+    def test_a_type_outside_the_five_is_dropped_and_named(self, capsys):
+        """(k) `fuzz` and an empty type are not passed through."""
+        md = (
+            HEADER
+            + "| T001 | adds | fuzz | REQ-1 |\n"
+            + "| T002 | adds |  | REQ-2 |\n"
+            + "| T003 | adds | unit | REQ-3 |\n"
+        )
+        parsed = _parse_scenarios_from_table(md)
+        lines = _err_lines(capsys)
+
+        assert [s["name"][:4] for s in parsed] == ["t003"]
+        assert len(lines) == 2, lines
+        t001 = [ln for ln in lines if "T001" in ln]
+        t002 = [ln for ln in lines if "T002" in ln]
+        assert len(t001) == 1 and "'fuzz'" in t001[0]
+        assert len(t002) == 1 and "''" in t002[0]
+        assert all(ln.startswith("ERROR [N1.5]") for ln in lines)
+
+    def test_case_and_spacing_of_a_valid_type_are_normalised(self, capsys):
+        """(k) `Unit` and ` UNIT ` are the unit type."""
+        md = HEADER + "| T001 | a | Unit | REQ-1 |\n| T002 | b |  UNIT  | REQ-2 |\n"
+        parsed = _parse_scenarios_from_table(md)
+
+        assert [s["test_type"] for s in parsed] == ["unit", "unit"]
+        assert _err_lines(capsys) == []
+
+    def test_all_five_types_the_prompt_names_are_accepted(self, capsys):
+        """(k) unit | integration | e2e | benchmark | smoke."""
+        five = ["unit", "integration", "e2e", "benchmark", "smoke"]
+        rows = "".join(
+            f"| T{i:03d} | s{i} | {t} | REQ-{i} |\n" for i, t in enumerate(five, 1)
+        )
+        parsed = _parse_scenarios_from_table(HEADER + rows)
+
+        assert [s["test_type"] for s in parsed] == five
+        assert _err_lines(capsys) == []
+
+
+class TestEndToEndThroughTheNode:
+    def test_a_blank_description_row_comes_back_with_the_right_fields(
+        self, monkeypatch
+    ):
+        """(m) A revision with one blank-description row and one clean row."""
+        table = (
+            HEADER
+            + "| T001 |  | unit | REQ-1 |\n"
+            + "| T002 | combine refuses None | integration | REQ-2 |\n"
+        )
+        _install_revisor(monkeypatch, [table])
+        result = revise_test_plan(_state(0))
+
+        scenarios = result["test_scenarios"]
+        assert [s["requirement_ref"] for s in scenarios] == ["REQ-1", "REQ-2"]
+        assert [s["test_type"] for s in scenarios] == ["unit", "integration"]
+        assert [s["description"] for s in scenarios] == ["", "combine refuses None"]
+        assert result["test_plan_status"] == "PENDING"
