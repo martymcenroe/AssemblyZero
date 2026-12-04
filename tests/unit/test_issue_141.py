@@ -52,7 +52,7 @@ def sample_metadata() -> TestReportMetadata:
         "test_count": 15,
         "passed_count": 15,
         "failed_count": 0,
-        "e2e_passed": True,
+        "e2e_verdict": "passed",
     }
 
 

@@ -235,9 +235,13 @@ class TestingWorkflowState(TypedDict, total=False):
     previous_coverage: float  # Previous iteration coverage for stagnation detection
     previous_passed: int  # Previous iteration pass count for stagnation detection
     e2e_output: str
-    #: #3030: "not_run" when N6 collected no E2E test and none was named;
-    #: #3034 gives the other outcomes their values.
-    e2e_verdict: str
+    #: N6's E2E outcome, from pytest's return code; N7's summary and test
+    #: report and N8's lessons file render it (#3034). N6 writes "passed"
+    #: (exit 0, and the mock run), "failed" (exit 1: the loop back to N4, the
+    #: iteration cap, the circuit breaker), "not_run" (nothing collected and
+    #: no E2E file named, #3030) and "skipped" (skip_e2e). "" when no N6
+    #: branch that goes on wrote one; N7 renders that as "Unknown".
+    e2e_verdict: Literal["passed", "failed", "not_run", "skipped", ""]
     previous_e2e_passed: int  # Previous E2E pass count for stagnation detection
     previous_e2e_failures: list[str]  # Issue #504: Previous E2E failed test names for identity comparison
     previous_green_failures: list[str]  # Issue #501: Previous green phase failed test names for identity comparison

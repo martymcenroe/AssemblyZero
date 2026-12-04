@@ -16,6 +16,7 @@ from typing import Any
 from assemblyzero.workflows.requirements.audit import move_lineage_to_done
 from assemblyzero.workflows.testing.audit import (
     TestReportMetadata,
+    _e2e_status_label,
     gate_log,
     generate_test_report,
     get_repo_root,
@@ -229,11 +230,12 @@ def finalize(state: TestingWorkflowState) -> dict[str, Any]:
     passed_count = parsed.get("passed", 0)
     failed_count = parsed.get("failed", 0) + parsed.get("errors", 0)
 
-    # E2E status
-    e2e_output = state.get("e2e_output", "")
-    e2e_passed = "passed" in e2e_output.lower() and "failed" not in e2e_output.lower()
-    if state.get("skip_e2e"):
-        e2e_passed = None  # Skipped
+    # E2E status. #3034: N6 sets the verdict from pytest's return code, and it
+    # is rendered, never re-derived from the output's prose. N5 routes a
+    # skip_e2e run straight here, past N6, so the flag is read here as well.
+    e2e_verdict = (
+        "skipped" if state.get("skip_e2e") else (state.get("e2e_verdict") or "")
+    )
 
     print(f"    Issue: #{issue_number}")
     print(f"    Tests: {passed_count}/{test_count} passed")
@@ -260,7 +262,7 @@ def finalize(state: TestingWorkflowState) -> dict[str, Any]:
         "test_count": test_count,
         "passed_count": passed_count,
         "failed_count": failed_count,
-        "e2e_passed": e2e_passed,
+        "e2e_verdict": e2e_verdict,
     }
 
     skipped_projects = list(state.get("full_suite_skipped_projects") or [])
@@ -378,9 +380,7 @@ def _generate_summary(metadata: TestReportMetadata) -> str:
     Returns:
         Summary markdown string.
     """
-    e2e_status = "Passed" if metadata["e2e_passed"] else (
-        "Skipped" if metadata["e2e_passed"] is None else "Failed"
-    )
+    e2e_status = _e2e_status_label(metadata["e2e_verdict"])
 
     return f"""# Testing Workflow Summary
 

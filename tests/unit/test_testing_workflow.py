@@ -2794,7 +2794,7 @@ class TestFinalizeModule:
             "test_count": 5,
             "passed_count": 5,
             "failed_count": 0,
-            "e2e_passed": True,
+            "e2e_verdict": "passed",
         }
 
         result = _generate_summary(metadata)
@@ -2820,7 +2820,7 @@ class TestFinalizeModule:
             "test_count": 1,
             "passed_count": 1,
             "failed_count": 0,
-            "e2e_passed": None,
+            "e2e_verdict": "skipped",
         }
 
         result = _generate_summary(metadata)

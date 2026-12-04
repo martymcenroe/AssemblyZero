@@ -9,6 +9,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from assemblyzero.workflows.testing.audit import _e2e_status_label
+
 
 def generate_lessons_learned(
     issue_number: int,
@@ -44,8 +46,12 @@ def generate_lessons_learned(
     red_phase_output = state.get("red_phase_output", "")
     green_phase_output = state.get("green_phase_output", "")
     test_plan_status = state.get("test_plan_status", "UNKNOWN")
-    e2e_output = state.get("e2e_output", "")
+    # #3034: N6's verdict, through the same labels as N7's test report, so
+    # the two documents cannot disagree; N5 routes skip_e2e past N6.
     skip_e2e = state.get("skip_e2e", False)
+    e2e_status = _e2e_status_label(
+        "skipped" if skip_e2e else state.get("e2e_verdict")
+    )
 
     # Analyze red phase for mocking patterns
     mock_patterns = _detect_mock_patterns(red_phase_output, green_phase_output)
@@ -77,7 +83,7 @@ def generate_lessons_learned(
         f"| Test Files | {len(test_files)} |",
         f"| Implementation Files | {len(implementation_files)} |",
         f"| Test Plan Review | {test_plan_status} |",
-        f"| E2E Validation | {'Skipped' if skip_e2e else ('Passed' if 'passed' in e2e_output.lower() else 'Failed/Not Run')} |",
+        f"| E2E Validation | {e2e_status} |",
         "",
         "---",
         "",

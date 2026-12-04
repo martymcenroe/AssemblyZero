@@ -339,6 +339,7 @@ def e2e_validation(state: TestingWorkflowState) -> dict[str, Any]:
         print("    E2E skipped (--skip-e2e flag)")
         return {
             "e2e_output": "E2E validation skipped",
+            "e2e_verdict": "skipped",  # #3034
             "next_node": "N7_finalize",
             "error_message": "",
         }
@@ -542,6 +543,7 @@ def e2e_validation(state: TestingWorkflowState) -> dict[str, Any]:
                 "previous_e2e_passed": e2e_passed,
                 "previous_e2e_failures": current_failures,
                 "e2e_failure_summary": e2e_failure_summary,
+                "e2e_verdict": "failed",  # #3034
                 "error_message": trip_reason,
             }
 
@@ -555,6 +557,7 @@ def e2e_validation(state: TestingWorkflowState) -> dict[str, Any]:
                 "previous_e2e_failures": current_failures,
                 "e2e_failure_summary": e2e_failure_summary,
                 "iteration_count": iteration_count + 1,
+                "e2e_verdict": "failed",  # #3034
                 "next_node": "N4_implement_code",
                 "error_message": "",
             }
@@ -565,6 +568,7 @@ def e2e_validation(state: TestingWorkflowState) -> dict[str, Any]:
                 "previous_e2e_passed": e2e_passed,
                 "previous_e2e_failures": current_failures,
                 "e2e_failure_summary": e2e_failure_summary,
+                "e2e_verdict": "failed",  # #3034
                 "error_message": f"E2E failed after {max_iterations} iterations",
             }
 
@@ -582,6 +586,7 @@ def e2e_validation(state: TestingWorkflowState) -> dict[str, Any]:
     return {
         "e2e_output": output,
         "file_counter": file_num,
+        "e2e_verdict": "passed",  # #3034
         "next_node": "N7_finalize",
         "error_message": "",
     }
@@ -610,6 +615,7 @@ tests/test_e2e.py::test_full_workflow PASSED
     return {
         "e2e_output": mock_output,
         "file_counter": file_num,
+        "e2e_verdict": "passed",  # #3034: the mock prints "1 passed"
         "next_node": "N7_finalize",
         "error_message": "",
     }
