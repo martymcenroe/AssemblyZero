@@ -336,10 +336,11 @@ No recorded pid at /home/mcwiz/Projects/boostgauge/data/speedrun/runs/detached-r
 **What it does not do:** it does not revert the target repo, delete a worktree,
 close a PR, or roll back a branch. Whatever the roll had already written is still
 there. That is deliberate — a stop should not also destroy the evidence of why
-you stopped it. Clean-up happens on the next launcher start, which sweeps every
-pipeline worktree: clean ones are removed, dirty ones have their content
-committed to a `graveyard/*` branch first, and directories git no longer tracks
-are relocated rather than deleted.
+you stopped it. Clean-up happens on the next launcher start, which sweeps
+pipeline worktrees: clean ones are removed plainly, dirty worktrees and
+unmerged branches are left intact or archived without creating parked
+branches (ADR-0217 Option G' was withdrawn on 2026-11-15, #4797), and
+directories git no longer tracks are relocated rather than deleted.
 
 ---
 
@@ -424,7 +425,7 @@ prints the verdict under `ROLL SUCCEEDED`:
 
 ```
   Archive: /home/mcwiz/Projects/<repo>/data/speedrun/archives/<run>
-    rolls 6 | branches 1 integration + 64 graveyard | files 542
+    rolls 6 | branches 1 integration | files 542
     complete yes
     manifest OK
 ```

@@ -26,7 +26,7 @@ TOOLS = Path(__file__).resolve().parents[2] / "tools"
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
-import speedrun_roll as sr  # noqa: E402
+import speedrun_roll as sr
 
 
 class _Log:
@@ -83,12 +83,15 @@ class TestAMidArcBaseIsKept:
 
     def test_it_says_how_to_clear_an_undeletable_branch(self, log):
         """A branch with commits reachable from nowhere else refuses a safe
-        delete, and -D is banned. Renaming under graveyard/ is the way out, and
-        an operator should not have to rediscover that."""
+        delete, and -D is banned. ADR-0217 Option G' was withdrawn on 2026-11-15
+        (#4797), so the guidance points to archiving/inspecting without parking
+        under graveyard/."""
         with patch.object(sr, "commits_carried", lambda r, b: 4):
             sr.replace_or_refuse(Path("."), "hardening-run-14", 2, ["x"], log)
 
-        assert "graveyard/" in log.text()
+        text = log.text()
+        assert "speedrun_archive.py" in text
+        assert "graveyard/" not in text
 
 
 class TestReplacementStillHappensWhenNothingIsLost:

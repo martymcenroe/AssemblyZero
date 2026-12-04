@@ -54,11 +54,6 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
-# Branch namespace for preserved work. Matches speedrun_new_attempt and the
-# `speedrun_clean_check` exemption, so a parked branch is not later reported
-# as debris.
-GRAVEYARD_PREFIX = "graveyard/"
-
 # The AssemblyZero checkout this tool sits in. The orchestrator runs with it as
 # its working directory (`speedrun_roll.py` Popen cwd), so it holds the locks (#4217).
 AZ_ROOT = Path(__file__).resolve().parents[1]
@@ -477,10 +472,11 @@ def dispose_pipeline_branches(
     - Zero commits beyond `base`: safe-delete, and the name is freed. This
       is the measured case from #2310 -- the stranded branch was
       pointer-identical to `origin/hardening-run-17`'s tip.
-    - Anything else, INCLUDING a count that cannot be established: the
-      branch is RENAMED under `graveyard/`, which keeps every commit and
-      still frees the name. Never `-D`, never a force delete, per the
-      banned-commands rule and ADR-0217.
+    - Anything else, INCLUDING a count that cannot be established: REFUSE
+      loudly, leaving the branch untouched and naming its commit count and tip
+      SHA. ADR-0217 Option G' (parking branches under `graveyard/*`) was
+      withdrawn on 2026-11-15 by operator ruling (#4797), and `-D` / force
+      delete remain permanently banned.
 
     #2325: the decision must NOT be delegated to `git branch -d`. That
     command accepts any branch merged into its UPSTREAM, and every pipeline
@@ -493,9 +489,8 @@ def dispose_pipeline_branches(
     rejects. Measure against `base` first; `-d` then merely executes a
     decision already made.
 
-    Defaulting to preservation when the count is unknown costs a less tidy
-    graveyard and nothing else, which is the right side to err on: a rename
-    is non-destructive and still frees the name.
+    Defaulting to refusal when the count is unknown guarantees no work is
+    silently lost and no parked branch is created.
 
     `base` should be the branch the pipeline cut from. It falls back to
     `origin/HEAD`, which is right for a repo rolling on its default branch
@@ -528,7 +523,7 @@ def dispose_pipeline_branches(
     candidates = [
         line.strip()
         for line in result.stdout.splitlines()
-        if line.strip() and not line.strip().startswith(GRAVEYARD_PREFIX)
+        if line.strip()
     ]
     if not candidates:
         return []
@@ -561,28 +556,31 @@ def dispose_pipeline_branches(
             )
             continue
 
-        # Unique work, or a count that could not be established. Preserve it
-        # under a name no relaunch will collide with. `-m` (not `-M`) so an
-        # existing graveyard name is never clobbered; the collision is
-        # reported instead.
-        parked = f"{GRAVEYARD_PREFIX}{branch}-{_disposal_stamp()}"
-        renamed = _run(["git", "branch", "-m", branch, parked], cwd=repo_root)
-        if renamed.returncode == 0:
-            detail = (
-                f"{unique} commit(s)" if unique is not None
-                else f"commits (count against '{base_ref}' unavailable)"
-            )
-            print(f"  Preserved branch {branch} -> {parked} ({detail} kept)")
-        else:
-            failures.append(
-                f"branch '{branch}' holds work and could not be renamed to "
-                f"'{parked}': {(renamed.stderr or '').strip()[:200]}"
-            )
+        # Unique work, or a count that could not be established. Leave the
+        # branch untouched and refuse loudly: ADR-0217 Option G' was withdrawn
+        # on 2026-11-15 (#4797), so no parked branch is created and `-D` is
+        # never used.
+        tip_res = _run(["git", "rev-parse", "--short", branch], cwd=repo_root)
+        tip_str = (
+            tip_res.stdout.strip()
+            if tip_res.returncode == 0 and tip_res.stdout.strip()
+            else "unknown"
+        )
+        detail = (
+            f"{unique} commit(s)" if unique is not None
+            else f"commits (count against '{base_ref}' unavailable)"
+        )
+        failures.append(
+            f"refused to delete local branch '{branch}' (tip {tip_str}): "
+            f"holds {detail} beyond '{base_ref}'. Left in place without "
+            f"parking (ADR-0217 Option G' withdrawn); archive or inspect "
+            f"'{branch}' before retrying reset"
+        )
     return failures
 
 
 def _disposal_stamp() -> str:
-    """UTC stamp for a graveyard branch name. Sorts, and never collides."""
+    """UTC stamp for reset artifact directories and backup names. Sorts, and never collides."""
     return datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
 
 
@@ -650,21 +648,21 @@ def _refuse(repo_root: Path, issue: int, where: str, what: str, cause: str,
 
 def _secure_remote_tip(
     repo_root: Path, issue: int, branch: str, tip: str, base_ref: str,
-) -> str | None:
-    """Make `tip` recoverable before origin's `branch` is deleted (#4215).
+) -> None:
+    """Prove `tip` is already on `base_ref` before origin's `branch` is deleted (#4215, #4797).
 
-    Returns the graveyard ref now holding it on origin, or None when the tip
-    is proven to be on `base_ref` (the same proof `dispose_pipeline_branches`
-    uses: no commits beyond the base, and a count that cannot be established
-    is not a proof). Raises `ResetPreservationError` when it can do neither.
-    The graveyard ref is verified on origin before this returns, so the caller
-    deletes the branch only once the tip has another home.
+    Returns None when the tip is proven to have zero commits beyond `base_ref`
+    (the same proof `dispose_pipeline_branches` uses). Otherwise raises
+    `ResetPreservationError` after alerting the operator, leaving origin's
+    `branch` untouched: ADR-0217 Option G' was withdrawn on 2026-11-15 so no
+    parked branch ref is pushed to origin.
     """
     where = "delete_remote_branches"
     have = _run(["git", "cat-file", "-e", f"{tip}^{{commit}}"], cwd=repo_root)
     if have.returncode != 0:
         # Pushed from another clone, or this one's remote-tracking ref is
-        # stale: the object is not here yet. A graveyard push needs it here.
+        # stale: the object is not here yet. Fetch it so commit reachability
+        # against base_ref can be measured locally.
         _run(["git", "fetch", "origin", branch], cwd=repo_root)
         have = _run(["git", "cat-file", "-e", f"{tip}^{{commit}}"], cwd=repo_root)
         if have.returncode != 0:
@@ -680,43 +678,22 @@ def _secure_remote_tip(
     if unique == 0:
         print(
             f"  Remote branch {branch} is on {base_ref}; "
-            f"no graveyard ref needed"
+            f"safe to delete"
         )
-        return None
+        return
 
-    graveyard = f"{GRAVEYARD_PREFIX}{branch}-{_disposal_stamp()}"
-    pushed = _run(
-        ["git", "push", "origin", f"{tip}:refs/heads/{graveyard}"], cwd=repo_root,
-    )
-    if pushed.returncode != 0:
-        _refuse(
-            repo_root, issue, where,
-            f"pushing a graveyard ref for origin's '{branch}' (#{issue})",
-            f"git push exited {pushed.returncode}: "
-            f"{(pushed.stderr or '').strip()[:200]}",
-            f"origin's '{branch}' was not deleted and the reset stopped",
-        )
-    # Read it back from origin: a push that reported success is not the
-    # evidence, the ref being there with this tip is.
-    verify = _run(
-        ["git", "ls-remote", "--heads", "origin", graveyard], cwd=repo_root,
-    )
-    on_origin = verify.stdout.split()[:1] if verify.returncode == 0 else []
-    if on_origin != [tip]:
-        _refuse(
-            repo_root, issue, where,
-            f"verifying the graveyard ref for origin's '{branch}' (#{issue})",
-            f"origin does not hold {graveyard} at {tip[:12]} after the push "
-            f"(ls-remote exited {verify.returncode}, said "
-            f"{verify.stdout.strip()[:120]!r})",
-            f"origin's '{branch}' was not deleted and the reset stopped",
-        )
     detail = (
         f"{unique} commit(s)" if unique is not None
         else f"commits (count against '{base_ref}' unavailable)"
     )
-    print(f"  Preserved remote branch {branch} -> {graveyard} ({detail} kept)")
-    return graveyard
+    _refuse(
+        repo_root, issue, where,
+        f"deleting origin's '{branch}' for #{issue}",
+        f"origin/{branch} (tip {tip[:12]}) holds {detail} beyond '{base_ref}'; "
+        f"ADR-0217 Option G' was withdrawn on 2026-11-15 so remote branches with "
+        f"unmerged commits are not pushed to a parked ref",
+        f"origin's '{branch}' was not deleted and the reset stopped",
+    )
 
 
 def delete_remote_branches(
@@ -728,14 +705,11 @@ def delete_remote_branches(
     roll of the 2026-07-28 campaign, so the wipe was one forgotten command away
     from leaving debris that collides with the next roll's push (#1885).
 
-    #4215: a branch is deleted on origin only after its tip is recoverable.
-    The merge driver pushes every pipeline branch with `-u`, and a branch that
-    was pushed and never landed holds commits that no other branch, rescue ref
-    or (when its PR was never opened) PR holds. Deleting it dropped them to
-    unreferenced objects, which breaks standard 0027. Each tip is pushed to
-    `graveyard/<branch>-<stamp>` and read back from origin first, unless it is
-    proven to be on `base` (see `_secure_remote_tip`). If it cannot be, the
-    branch stays, the operator is alerted, and the reset stops.
+    #4215, #4797: a branch is deleted on origin only when its tip is proven to
+    have zero commits beyond `base` (see `_secure_remote_tip`). If it holds
+    unique commits or the count cannot be established, the branch stays on
+    origin, the operator is alerted, and the reset stops with
+    `ResetPreservationError` -- no parked ref is pushed and no work is lost.
 
     Which branches: whatever origin has that is `issue-{N}` or `{N}-*`, the
     shape the PR filter and the clean-check use, asked of origin itself rather
@@ -767,7 +741,7 @@ def delete_remote_branches(
     candidates = {
         branch: tip
         for branch, tip in remote_tips.items()
-        if not branch.startswith(GRAVEYARD_PREFIX) and is_pipeline_branch(branch, issue)
+        if is_pipeline_branch(branch, issue)
     }
     if not candidates:
         return 0
@@ -1188,13 +1162,13 @@ def reset_one_issue(
     #2510: the live-orchestrator refusal comes before the pin, because the pin
     is already a write and everything after it is destructive.
 
-    #4215: branches go by the proof `dispose_pipeline_branches` uses, never by
-    `git branch -d` alone. Locally a branch with work of its own is renamed
-    under `graveyard/`; on origin its tip is pushed to a `graveyard/` ref and
-    read back first. Either way a branch is removed only when its tip is
-    recoverable or proven to be on ``base``, the branch the pipeline cut from
-    (`origin/HEAD` when not given). A branch that cannot be secured stops the
-    reset with `ResetPreservationError`, after alerting the operator.
+    #4215, #4797: branches go by the proof `dispose_pipeline_branches` uses,
+    never by `git branch -d` alone. Locally and on origin, a branch proven to
+    have zero commits beyond ``base`` (`origin/HEAD` when not given) is
+    deleted; a branch holding unique commits (or an unavailable count) is left
+    untouched and stops the reset with `ResetPreservationError`, after alerting
+    the operator. No parked branch is created or pushed (ADR-0217 Option G'
+    was withdrawn on 2026-11-15).
     """
     refuse_if_orchestrator_is_live(repo_root, issue)
     print(f"\nResetting issue #{issue}:")
@@ -1301,12 +1275,15 @@ def reset_plan(
                     f"data/speedrun/reset-artifacts/issue-{issue}/ first)"
                 )
 
-    def disposition(tip: str, where: str, name: str) -> str:
+    def disposition(tip: str, where: str) -> str:
         unique = _unique_commit_count(repo_root, tip, base_ref)
         if unique == 0:
-            return f"on {base_ref}, no graveyard ref needed"
+            return f"on {base_ref}, safe to delete"
         count = f"{unique} commit(s)" if unique is not None else "commits (count unavailable)"
-        return f"{count} beyond {base_ref}, kept under {GRAVEYARD_PREFIX}{name}-<stamp>{where}"
+        return (
+            f"{count} beyond {base_ref}, refused and left in place{where} "
+            f"(ADR-0217 Option G' withdrawn)"
+        )
 
     local = _run(
         ["git", "branch", "--list", "--format=%(refname:short) %(objectname)",
@@ -1317,10 +1294,10 @@ def reset_plan(
         lines.append(f"  local branches: could not be listed ({(local.stderr or '').strip()[:120]})")
     for entry in local.stdout.splitlines() if local.returncode == 0 else []:
         name, _, tip = entry.partition(" ")
-        if not name or name.startswith(GRAVEYARD_PREFIX) or name == active:
+        if not name or name == active:
             continue
-        verdict = disposition(tip, " (renamed)", name)
-        action = "delete" if verdict.startswith("on ") else "rename"
+        verdict = disposition(tip, "")
+        action = "delete" if verdict.startswith("on ") else "refuse"
         lines.append(f"  {action} local branch {name}: {verdict}")
 
     remote = _run(["git", "ls-remote", "--heads", "origin"], cwd=repo_root)
@@ -1331,16 +1308,18 @@ def reset_plan(
             continue
         tip, ref = line.split(None, 1)
         name = ref.strip().split("refs/heads/", 1)[1]
-        if name.startswith(GRAVEYARD_PREFIX) or name == active or not is_pipeline_branch(name, issue):
+        if name == active or not is_pipeline_branch(name, issue):
             continue
         have = _run(["git", "cat-file", "-e", f"{tip}^{{commit}}"], cwd=repo_root)
         if have.returncode != 0:
             lines.append(
-                f"  delete origin's {name}: tip {tip[:12]} is fetched and pushed to "
-                f"{GRAVEYARD_PREFIX}{name}-<stamp> first"
+                f"  inspect origin's {name}: tip {tip[:12]} is fetched on execute "
+                f"and refused if ahead of {base_ref} (ADR-0217 Option G' withdrawn)"
             )
         else:
-            lines.append(f"  delete origin's {name}: {disposition(tip, ' on origin', name)}")
+            verdict = disposition(tip, " on origin")
+            action = "delete" if verdict.startswith("on ") else "refuse"
+            lines.append(f"  {action} origin's {name}: {verdict}")
 
     lineage = repo_root / "docs" / "lineage" / "active"
     for d in sorted(lineage.glob(f"{issue}-*")) if lineage.exists() else []:

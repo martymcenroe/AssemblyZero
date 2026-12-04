@@ -87,18 +87,20 @@ def _kill(repo, log_dir, issue=1):
 
 
 class TestTheAttemptBranchIsDisposed:
-    def test_issue_branch_is_gone_and_its_checkpoint_is_under_graveyard(self, repo, log_dir, capsys):
+    def test_issue_branch_with_unique_checkpoint_is_refused_without_graveyard(self, repo, log_dir, capsys):
+        """#4797: ADR-0217 Option G' was withdrawn — unique work is never parked under graveyard/."""
         tip = _git(repo, "rev-parse", "issue-1")
 
         code = _kill(repo, log_dir)
 
-        assert code == 0
+        assert code == 1
         branches = _git(repo, "branch", "--list", "--format=%(refname:short)").splitlines()
-        assert "issue-1" not in branches, branches
-        graves = [b for b in branches if b.startswith("graveyard/issue-1-")]
-        assert len(graves) == 1, branches
-        assert _git(repo, "rev-parse", graves[0]) == tip, "the checkpoint must survive at the same SHA"
-        assert "the next launch recovers it" in capsys.readouterr().out
+        assert "issue-1" in branches, f"branch holding unique commits must remain intact: {branches}"
+        assert not [b for b in branches if b.startswith("graveyard/")], branches
+        assert _git(repo, "rev-parse", "issue-1") == tip, "the checkpoint must survive at the same SHA"
+        out = capsys.readouterr().out
+        assert "branch not disposed:" in out
+        assert "graveyard/" not in out
 
     def test_the_worktree_is_removed(self, repo, log_dir):
         _kill(repo, log_dir)
@@ -107,20 +109,17 @@ class TestTheAttemptBranchIsDisposed:
         assert "data/worktrees/1" not in listed.replace("\\", "/"), listed
 
     def test_a_branch_with_nothing_unique_is_freed_not_preserved(self, repo, log_dir):
-        """#2310's other disposition: pointer-identical to the base means the
-        name is simply freed, and no grave is made for nothing."""
-        # Rewind issue-1 to main by recreating it empty.
+        """#2310 / #4797: pointer-identical to the base means the name is safely deleted."""
         _git(repo, "worktree", "remove", str(repo / "data" / "worktrees" / "1"))
-        _git(repo, "branch", "-m", "issue-1", "graveyard/issue-1-earlier")
+        _git(repo, "branch", "-m", "issue-1", "other-saved")
         _git(repo, "branch", "issue-1", "main")
 
-        _kill(repo, log_dir)
+        code = _kill(repo, log_dir)
 
+        assert code == 0
         branches = _git(repo, "branch", "--list", "--format=%(refname:short)").splitlines()
         assert "issue-1" not in branches
-        assert [b for b in branches if b.startswith("graveyard/issue-1-")] == [
-            "graveyard/issue-1-earlier"
-        ]
+        assert not [b for b in branches if b.startswith("graveyard/")]
 
 
 class TestNothingIsDisposedUnlessATreeWasKilled:

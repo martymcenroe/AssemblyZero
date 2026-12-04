@@ -28,8 +28,9 @@ Wired as:
 
 Read-only by design: this tool never deletes anything. It asks origin
 directly (`git ls-remote`) rather than trusting possibly-stale local
-remote-tracking refs. `graveyard/*` branches are intentionally exempt —
-they are the operator's lab notebook, not debris.
+remote-tracking refs. Legacy pre-existing `graveyard/*` branches remain
+temporarily exempt until fleet-wide removal lands (ADR-0217 Option G' was
+withdrawn on 2026-11-15, #4797; no tool creates them).
 """
 
 from __future__ import annotations
@@ -100,7 +101,7 @@ def find_worktree_debris(repo_root: Path, issue: int) -> list[str]:
 
 
 def find_local_branch_debris(repo_root: Path, issue: int) -> list[str]:
-    """Local branches issue-{N} and {N}-* (graveyard/* exempt by pattern)."""
+    """Local branches issue-{N} and {N}-* (pre-existing legacy namespaces excluded by pattern)."""
     # `--format` emits the bare refname. Plain `git branch --list` decorates the
     # current branch with `* ` and a worktree-checked-out branch with `+ `, and
     # the previous `lstrip('* ')` left that `+` in place (#1937) — mangling the

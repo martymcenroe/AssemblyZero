@@ -108,16 +108,13 @@ DRAFT_TEXT = Artifact(
             "assemblyzero/workflows/implementation_spec/revision_pinning.py",
         ),
         "completeness-checks": (
-            "assemblyzero/workflows/implementation_spec/nodes/"
-            "validate_completeness.py",
+            "assemblyzero/workflows/implementation_spec/nodes/validate_completeness.py",
         ),
         "message-addressability": (
-            "assemblyzero/workflows/implementation_spec/"
-            "message_addressability.py",
+            "assemblyzero/workflows/implementation_spec/message_addressability.py",
         ),
         "spec-generation": (
-            "assemblyzero/workflows/implementation_spec/nodes/"
-            "generate_spec.py",
+            "assemblyzero/workflows/implementation_spec/nodes/generate_spec.py",
         ),
     },
     cells={
@@ -216,7 +213,7 @@ WORKING_TREE = Artifact(
                 "Preserve-then-clear is structural: whatever the sweep "
                 "clears is recoverable from the refs the restorer searches."
             ),
-            fixture="tests/unit/test_restore_from_graveyard.py",
+            fixture="tests/unit/test_restore_preserved_leavings.py",
         ),
         key("loaders", "restore-machinery"): Cell(
             invariant=(
@@ -247,7 +244,7 @@ WORKING_TREE = Artifact(
                 "clear is structural, and the ref is pushed before the "
                 "file is removed."
             ),
-            fixture="tests/unit/test_restore_from_graveyard.py",
+            fixture="tests/unit/test_restore_preserved_leavings.py",
         ),
         key("settlement", "launch-sweep"): Cell(
             invariant=(
