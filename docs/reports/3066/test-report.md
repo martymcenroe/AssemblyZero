@@ -48,4 +48,4 @@ Log `new-tests-before-fix.txt`: 23 failed, 5 passed.
 
 ## Full unit suite
 
-SUITE_PENDING
+Run once by the lander, after rebasing the branch onto origin/main `2ac0e9d5`, in the background without the quiet flag (log `full-suite.txt`, rootdir `/home/mcwiz/Projects/AssemblyZero-3066`): 17669 passed, 66 skipped, 7 deselected, 6 xfailed, none failed, 39 warnings, in 788.01s (0:13:08). Exit code 0.
