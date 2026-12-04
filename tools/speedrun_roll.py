@@ -753,13 +753,15 @@ def ensure_base(
             f"BASE '{base}' already contains #{issue}'s work "
             f"({len(committed)} artifact(s)) -- establishing a fresh attempt"
         )
-        fresh = establish_new_attempt(repo_root, log)
+        # #3249: never rebind `fresh` -- it is the --fresh authorization the
+        # two `not fresh` refusals below read, and a branch name is truthy.
+        replacement = establish_new_attempt(repo_root, log)
         record_heal(
             repo_root, "base-replace", base,
-            "healed" if fresh else "failed",
+            "healed" if replacement else "failed",
             detail=f"#{issue}'s work already on the base",
         )
-        return fresh
+        return replacement
 
     # #2409: recoverable debris is NOT authority to reset. On 2026-08-15 this
     # branch read an in-flight issue's own products -- the open LLD PR the

@@ -1423,6 +1423,11 @@ def main() -> int:
         ),
     )
     args = parser.parse_args()
+    # #3247: GitHub issue numbers start at 1. `--issue 0` is a typo, and it is
+    # falsy, so a truthiness test would read it as --all-issues and widen a
+    # single-issue reset into the whole run-log sweep. Refuse it outright.
+    if args.issue is not None and args.issue < 1:
+        parser.error(f"--issue must be a positive issue number, got {args.issue}")
 
     repo_root = args.repo.resolve()
     if not repo_root.exists():
@@ -1455,7 +1460,8 @@ def main() -> int:
     branch_name = current_branch(repo_root)
     base = None if branch_name in ("", "HEAD") else branch_name
 
-    if args.issue:
+    single_issue = args.issue is not None
+    if single_issue:
         issues = [args.issue]
     else:
         issues = all_logged_issues(repo_root)
@@ -1481,7 +1487,7 @@ def main() -> int:
     try:
         for issue in issues:
             refuse_if_orchestrator_is_live(repo_root, issue)
-        if not args.issue:
+        if not single_issue:
             print(f"Resetting {len(issues)} issue(s) from run-log: {issues}")
         for issue in issues:
             reset_one_issue(repo_root, repo, issue, base=base)

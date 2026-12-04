@@ -47,11 +47,51 @@ if str(_PROJECT_ROOT) not in sys.path:
 
 from assemblyzero.core import alert
 
+#: Bound on a local git call (#3244). Local reads finish in well under a second.
+LOCAL_TIMEOUT_SECONDS = 60
+#: Bound on a call that reaches origin or GitHub (#3244): a slow fetch of a
+#: large repo is legitimate, an unresponsive proxy or DNS stall is not.
+NETWORK_TIMEOUT_SECONDS = 300
+#: Exit code of the result `_run` returns for a call it had to stop, after
+#: coreutils `timeout(1)`.
+TIMEOUT_RETURNCODE = 124
 
-def _run(cmd: list[str], cwd: Path | None = None) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        cmd, cwd=str(cwd) if cwd else None, capture_output=True, text=True, check=False
-    )
+
+def _timeout_for(cmd: list[str]) -> float:
+    """The bound for ``cmd``: the network one for `gh`, `git fetch` and `git ls-remote`."""
+    if cmd[:1] == ["gh"] or cmd[:2] in (["git", "fetch"], ["git", "ls-remote"]):
+        return NETWORK_TIMEOUT_SECONDS
+    return LOCAL_TIMEOUT_SECONDS
+
+
+def _run(
+    cmd: list[str], cwd: Path | None = None, timeout: float | None = None
+) -> subprocess.CompletedProcess:
+    """Run ``cmd`` with a bound and no terminal input (#3244).
+
+    Both wiring positions are blocking gates, so a call that never returns
+    stalls a roll launch or a reset with nothing printed. A call that runs past
+    its bound comes back as a non-zero result whose stderr names the command,
+    so every probe turns it into an ``ERROR:`` finding and the tool exits 2:
+    it could not verify, so nothing was verified. ``stdin`` is closed so a
+    `gh` that decides to prompt cannot read the wrapper's terminal.
+    """
+    bound = _timeout_for(cmd) if timeout is None else timeout
+    try:
+        return subprocess.run(
+            cmd,
+            cwd=str(cwd) if cwd else None,
+            capture_output=True,
+            text=True,
+            check=False,
+            stdin=subprocess.DEVNULL,
+            timeout=bound,
+        )
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(
+            cmd, TIMEOUT_RETURNCODE, "",
+            f"timed out after {bound}s: {' '.join(cmd)}",
+        )
 
 
 def _has_origin_remote(repo_root: Path) -> bool:

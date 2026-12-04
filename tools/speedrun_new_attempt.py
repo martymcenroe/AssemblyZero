@@ -453,7 +453,10 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
 
-    print(f"\nVERIFIED: {repo_root.name} is on '{new_name}'.")
+    # #3245: the checkout is NOT on the attempt -- verify_postconditions just
+    # proved it is on the default branch (#2012). The headline states what was
+    # established; the lines beneath it say where the checkout stands.
+    print(f"\nVERIFIED: '{new_name}' is established for {repo_root.name}.")
     print(f"  exists on origin, tracks origin/{new_name}, level with origin/{base}.")
     print(f"  checkout on '{current_branch(repo_root)}' -- an attempt is a ref, not a place to stand.")
     print(
