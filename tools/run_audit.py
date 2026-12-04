@@ -7,7 +7,7 @@ Runs 6 fully mechanical audit checks without Claude tokens:
 - 0836: Gitignore consistency (mandatory security patterns)
 - 0837: README compliance (required sections check)
 - 0838: Broken references (markdown link validation)
-- 0844: File inventory drift (glob vs docs/0003 table)
+- 0844: File inventory drift (glob vs docs/00003 or docs/0003 table)
 
 Issue #343: Standalone CLI Audit Runner
 
@@ -86,6 +86,12 @@ README_REQUIRED_SECTIONS = [
     "development",
     "license",
 ]
+
+# File inventory names, in the order 0844 looks for them (#3228). Standard
+# 0009 gives child repositories the 5-digit docs/00003-file-inventory.md that
+# tools/new_repo.py writes; AssemblyZero itself keeps its own 4-digit
+# docs/0003-file-inventory.md.
+INVENTORY_FILE_NAMES = ("00003-file-inventory.md", "0003-file-inventory.md")
 
 # File inventory categories and their glob patterns (0844)
 INVENTORY_CATEGORIES = {
@@ -651,30 +657,45 @@ def check_0838_broken_references(repo_root: Path) -> AuditResult:
 
 
 def check_0844_file_inventory_drift(repo_root: Path) -> AuditResult:
-    """0844: File inventory drift — glob vs docs/0003 table.
+    """0844: File inventory drift — glob vs the inventory's summary table.
 
-    Parses docs/0003-file-inventory.md summary table and compares
-    counts against actual files via glob.
+    Looks for docs/00003-file-inventory.md (the child-repository name that
+    standard 0009 sets and tools/new_repo.py writes), then for
+    docs/0003-file-inventory.md (AssemblyZero's own), says which one it
+    read, parses its summary table and compares counts against actual
+    files via glob (#3228).
     """
     result = AuditResult(audit_id="0844", name="File Inventory Drift", status="PASS")
 
-    inventory_path = repo_root / "docs" / "0003-file-inventory.md"
-    if not inventory_path.exists():
+    inventory_rel = None
+    for name in INVENTORY_FILE_NAMES:
+        if (repo_root / "docs" / name).exists():
+            inventory_rel = f"docs/{name}"
+            break
+    if inventory_rel is None:
+        looked_for = " nor ".join(f"docs/{name}" for name in INVENTORY_FILE_NAMES)
         result.status = "SKIP"
         result.findings.append(AuditFinding(
             severity="INFO",
             audit_id="0844",
-            message="No docs/0003-file-inventory.md found",
+            message=f"This repository has no file inventory: neither {looked_for} exists",
         ))
         return result
+
+    inventory_path = repo_root / inventory_rel
+    result.findings.append(AuditFinding(
+        severity="INFO",
+        audit_id="0844",
+        message=f"Inventory file: {inventory_rel}",
+    ))
 
     try:
         content = inventory_path.read_text(encoding="utf-8")
     except OSError as e:
-        msg = f"Cannot read inventory file: {e}"
+        msg = f"Cannot read inventory file {inventory_rel}: {e}"
         print(f"ERROR: [0844] {msg}", file=sys.stderr)
         alert.alert_operator(
-            what=f"read docs/0003-file-inventory.md in {repo_root.name}",
+            what=f"read {inventory_rel} in {repo_root.name}",
             where="tools/run_audit.py check_0844_file_inventory_drift",
             cause=msg,
             consequence="audit 0844 marked ERROR; run will fail",
@@ -693,7 +714,7 @@ def check_0844_file_inventory_drift(repo_root: Path) -> AuditResult:
     inventory_counts = _parse_inventory_counts(content)
 
     if not inventory_counts:
-        msg = "Could not parse summary statistics from inventory"
+        msg = f"Could not parse summary statistics from {inventory_rel}"
         print(f"ERROR: [0844] {msg}", file=sys.stderr)
         alert.alert_operator(
             what=f"parse summary statistics table in {inventory_path}",
@@ -769,7 +790,7 @@ def _parse_worktree_porcelain(output: str) -> list[dict]:
 
 
 def _parse_inventory_counts(content: str) -> dict[str, int]:
-    """Parse summary statistics table from 0003-file-inventory.md.
+    """Parse summary statistics table from a file inventory (00003 or 0003).
 
     Expected format:
     | Category | Count | Status |

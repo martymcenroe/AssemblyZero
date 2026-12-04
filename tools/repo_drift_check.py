@@ -24,10 +24,11 @@ Output formats:
     was checked and how many candidate names were seen (#3226), unless a repo
     could not be checked: that run's failure goes to stderr (#1566)
 
-Exit codes:
-  0 -- ran successfully (regardless of whether drift was found)
-  1 -- argument or file error
-  2 -- one or more repos errored during fetch/check (drift state partial)
+Exit codes (#1566, #4927; main returns these four):
+  0 -- checked, clean or drift (the report is the answer)
+  1 -- usage error (bad handoff path)
+  2 -- fetch failed for at least one repo (network/auth -- state UNKNOWN)
+  3 -- other check failures only (missing dir, not a git repo, rev-list)
 
 Usage:
   poetry run python tools/repo_drift_check.py --handoff /path/to/handoff-log.md

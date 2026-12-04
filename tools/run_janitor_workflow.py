@@ -6,11 +6,20 @@ Usage:
 
 Options:
     --scope {all|links|worktrees|harvest|todo}  Probes to run (default: all)
-    --auto-fix {true|false}                     Apply auto-fixes (default: true)
-    --dry-run                                   Preview mode, no modifications
+    --apply                                     Write the fixes and commit them
+                                                (default: a dry run that writes
+                                                and commits nothing)
+    --auto-fix {true|false}                     Plan auto-fixes at all (default:
+                                                true; any other value is refused)
     --silent                                    Suppress stdout on success
-    --create-pr                                 Create PR instead of direct commit
+    --create-pr                                 With --apply: open a PR instead
+                                                of committing directly
     --reporter {github|local}                   Report backend (default: github)
+
+A mutating tool defaults to a dry run (#3235): without --apply no file is
+changed, no worktree is pruned and nothing is committed. --dry-run is retired
+and refused. The report of unfixable findings is still filed in a dry run;
+see #4930.
 
 Exit codes (#3234: each failure class has its own, so a caller can branch on it):
     0  every finding fixed, or none found
@@ -44,6 +53,24 @@ EXIT_UNFIXABLE = 1
 EXIT_FATAL = 2
 EXIT_NOT_A_GIT_REPO = 3
 
+# #3235: --auto-fix took any string and read every unknown one as false, so
+# "--auto-fix ture" silently turned fixing off. Only these spellings count.
+_TRUE_WORDS = ("true", "1", "yes")
+_FALSE_WORDS = ("false", "0", "no")
+
+
+def _parse_bool(value: str) -> bool:
+    """Read a true/false flag value; refuse anything else (#3235)."""
+    word = value.strip().lower()
+    if word in _TRUE_WORDS:
+        return True
+    if word in _FALSE_WORDS:
+        return False
+    raise argparse.ArgumentTypeError(
+        f"invalid value {value!r}: use one of "
+        f"{', '.join(_TRUE_WORDS + _FALSE_WORDS)}"
+    )
+
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """Parse CLI arguments."""
@@ -57,16 +84,25 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Which probes to run (default: all)",
     )
     parser.add_argument(
-        "--auto-fix",
-        type=lambda v: v.lower() in ("true", "1", "yes"),
-        default=True,
-        help="Apply auto-fixes (default: true)",
-    )
-    parser.add_argument(
-        "--dry-run",
+        "--apply",
         action="store_true",
         default=False,
-        help="Preview mode — no file modifications or issue creation",
+        help=(
+            "Write the auto-fixes and commit them (or open a PR with "
+            "--create-pr). Without it the run is a dry run: no file is "
+            "changed, no worktree pruned, nothing committed (#3235). The "
+            "report of unfixable findings is still filed (#4930)."
+        ),
+    )
+    parser.add_argument(
+        "--auto-fix",
+        type=_parse_bool,
+        default=True,
+        metavar="{true,false}",
+        help=(
+            "Plan auto-fixes for fixable findings (default: true); "
+            "accepts true/false, 1/0, yes/no and refuses anything else"
+        ),
     )
     parser.add_argument(
         "--silent",
@@ -78,7 +114,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--create-pr",
         action="store_true",
         default=False,
-        help="Create PR instead of direct commit",
+        help="With --apply: open a PR instead of committing directly",
     )
     parser.add_argument(
         "--reporter",
@@ -122,7 +158,8 @@ def build_initial_state(args: argparse.Namespace) -> JanitorState:
         repo_root=repo_root,
         scope=scope,
         auto_fix=args.auto_fix,
-        dry_run=args.dry_run,
+        # #3235: writing and committing are opt-in; the dry run is the default.
+        dry_run=not args.apply,
         silent=args.silent,
         create_pr=args.create_pr,
         reporter_type=args.reporter,
@@ -142,10 +179,13 @@ def _print_summary(state: JanitorState) -> None:
     fix_count = len(state.get("fix_actions", []))
     unfixable_count = len(state.get("unfixable_findings", []))
     report_url = state.get("report_url")
+    dry_run = state.get("dry_run", False)
 
     print("\n Janitor Summary:")
+    if dry_run:
+        print("   Mode:      dry run (nothing written or committed; pass --apply)")
     print(f"   Findings:  {findings_count}")
-    print(f"   Fixed:     {fix_count}")
+    print(f"   {'Would fix:' if dry_run else 'Fixed:    '} {fix_count}")
     print(f"   Unfixable: {unfixable_count}")
 
     if report_url:
@@ -155,6 +195,8 @@ def _print_summary(state: JanitorState) -> None:
     halt_reason = state.get("halt_reason")
     if halt_reason or exit_code == 2:
         print(f"   Status:    [HALT] {halt_reason or 'Fatal error'}")
+    elif dry_run and fix_count:
+        print(f"   Status:    [DRY RUN] {fix_count} fix(es) not applied; pass --apply")
     elif exit_code == 0:
         print("   Status:    [PASS] All clean")
     else:
