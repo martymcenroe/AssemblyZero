@@ -296,6 +296,36 @@ class TestEnableDependabotLoudFailure:
 # ---------------------------------------------------------------------------
 
 
+_MODERNIZE_BRANCH = "deps-run"
+
+
+def _modernize_apply(tmp_path: Path) -> dict:
+    """``modernize(apply=True)`` in a real, clean repository on a feature branch.
+
+    ``--apply`` refuses a default branch, a dirty tree or a branch other than
+    the one named (#3202), so the loop is reached only from such a checkout.
+    """
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for args in (
+        ("init", "-q", "-b", "main"),
+        ("config", "user.name", "Modernize Test"),
+        ("config", "user.email", "modernize-test@example.invalid"),
+        ("config", "commit.gpgsign", "false"),
+        ("config", "core.hooksPath", ".git/hooks"),
+        ("commit", "-q", "--allow-empty", "-m", "initial"),
+        ("switch", "-q", "-c", _MODERNIZE_BRANCH),
+    ):
+        subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+    return modernize_dependencies.modernize(
+        repo,
+        apply=True,
+        issue=1,
+        branch=_MODERNIZE_BRANCH,
+        report_file=tmp_path / "report.json",
+    )
+
+
 class TestModernizeDependenciesLoudFailure:
     def test_modernize_dependencies_45_poetry_show_failure_raises_and_alerts(
         self, monkeypatch, tmp_path, capsys, operator_alerts
@@ -332,7 +362,7 @@ class TestModernizeDependenciesLoudFailure:
             mock.Mock(return_value=subprocess.CompletedProcess([], 128, "", "index.lock exists")),
         )
         with pytest.raises(RuntimeError, match="git add failed"):
-            modernize_dependencies.commit_update(tmp_path, "ruff", "0.9.0", "0.11.0")
+            modernize_dependencies.commit_update(tmp_path, "ruff", "0.9.0", "0.11.0", issue=1)
         assert "ERROR:" in capsys.readouterr().err
         assert operator_alerts
 
@@ -354,9 +384,7 @@ class TestModernizeDependenciesLoudFailure:
         )
         monkeypatch.setattr(modernize_dependencies, "restore_lockfiles", mock.Mock())
 
-        report = modernize_dependencies.modernize(
-            tmp_path, report_file=tmp_path / "report.json"
-        )
+        report = _modernize_apply(tmp_path)
         assert report["summary"]["failed"] == 1
         assert "ERROR:" in capsys.readouterr().err
         assert operator_alerts
@@ -380,14 +408,12 @@ class TestModernizeDependenciesLoudFailure:
         )
         monkeypatch.setattr(modernize_dependencies, "restore_lockfiles", mock.Mock())
 
-        report = modernize_dependencies.modernize(
-            tmp_path, report_file=tmp_path / "report.json"
-        )
+        report = _modernize_apply(tmp_path)
         assert report["summary"]["failed"] == 1
         assert "ERROR:" in capsys.readouterr().err
         assert operator_alerts
 
-    def test_modernize_dependencies_259_git_commit_failure_records_failed_stops_and_alerts(
+    def test_modernize_dependencies_259_git_commit_failure_records_uncommitted_stops_and_alerts(
         self, monkeypatch, tmp_path, capsys, operator_alerts
     ) -> None:
         monkeypatch.setattr(
@@ -409,15 +435,17 @@ class TestModernizeDependenciesLoudFailure:
             modernize_dependencies, "run_tests", mock.Mock(return_value=(True, "passed"))
         )
         monkeypatch.setattr(
-            modernize_dependencies, "commit_update", mock.Mock(return_value=False)
+            modernize_dependencies,
+            "commit_update",
+            mock.Mock(return_value=(False, "rc=1: hook refused")),
         )
 
-        report = modernize_dependencies.modernize(
-            tmp_path, report_file=tmp_path / "report.json"
-        )
+        report = _modernize_apply(tmp_path)
         assert report["summary"]["updated"] == 0
-        assert report["summary"]["failed"] == 1
+        assert report["summary"]["uncommitted"] == 1
+        assert report["summary"]["failed"] == 0
         assert report["packages"][0]["status"] == "commit_failed"
+        assert report["packages"][0]["error"] == "rc=1: hook refused"
         assert update_mock.call_count == 1
         assert "ERROR:" in capsys.readouterr().err
         assert operator_alerts

@@ -7,8 +7,18 @@ updating them one-by-one, running tests, and committing or rolling back.
 Usage:
     poetry run python tools/modernize_dependencies.py [OPTIONS]
 
+A bare run is a dry run: it lists what would be updated and writes the report,
+and changes nothing (#3200). Only ``--apply`` runs ``poetry add``, reinstalls,
+tests and commits, and it refuses before touching anything unless the
+checked-out branch is the one ``--branch`` names, that branch is not a default
+branch, and the working tree is clean (#3202). Cut a worktree for the run, for
+example ``git worktree add --relative-paths -b <N>-deps ../<repo>-<N> origin/main``.
+
 Options:
-    --dry-run       Show what would be updated without making changes
+    --apply         Update, test and commit each package (default: dry run)
+    --issue N       Required with --apply; each commit message ends (Closes #N)
+    --branch NAME   Required with --apply; must be the checked-out branch
+    --dry-run       The default; accepted for explicitness, refused with --apply
     --package NAME  Update only a specific package
     --report-only   Only generate the outdated report, don't update
     --report-file   Path for JSON report (default: docs/reports/dep-modernization-{timestamp}.json)
@@ -22,6 +32,7 @@ import subprocess
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import NoReturn
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
@@ -32,6 +43,24 @@ from assemblyzero.core import alert
 
 class ModernizationError(RuntimeError):
     """Raised when a modernization command fails loudly and has alerted."""
+
+
+# The rollback reinstall's limit; a cold install that must resolve and download
+# can approach it, so its expiry is handled, not left to propagate (#3203).
+ROLLBACK_INSTALL_TIMEOUT_SECONDS = 300
+
+# Branch names --apply refuses whatever the remote says; the remote's own
+# default (origin/HEAD), when the clone records one, is refused as well (#3202).
+DEFAULT_BRANCH_NAMES = ("main", "master")
+
+
+def _text(value: str | bytes | None) -> str:
+    """Captured output as text: TimeoutExpired carries bytes on POSIX."""
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return value
 
 
 def discover_outdated(repo_root: Path) -> list[dict]:
@@ -117,14 +146,30 @@ def restore_lockfiles(repo_root: Path, pyproject_content: str, lock_content: str
         lock_path.write_text(lock_content, encoding="utf-8")
 
     # Reinstall to sync the venv with restored lockfile
-    result = subprocess.run(
-        ["poetry", "install", "--no-interaction"],
-        check=False,
-        capture_output=True,
-        text=True,
-        cwd=str(repo_root),
-        timeout=300,
-    )
+    try:
+        result = subprocess.run(
+            ["poetry", "install", "--no-interaction"],
+            check=False,
+            capture_output=True,
+            text=True,
+            cwd=str(repo_root),
+            timeout=ROLLBACK_INSTALL_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired as exc:
+        detail = (_text(exc.stderr) or _text(exc.stdout) or "no output captured").strip()
+        msg = (
+            f"ERROR: rollback poetry install timed out after {ROLLBACK_INSTALL_TIMEOUT_SECONDS}s: "
+            f"{detail}"
+        )
+        print(msg, file=sys.stderr)
+        alert.alert_operator(
+            what="Rollback poetry install timed out after lockfile restore",
+            where="tools/modernize_dependencies.py:restore_lockfiles",
+            cause=f"timeout={ROLLBACK_INSTALL_TIMEOUT_SECONDS}s: {detail}",
+            consequence="venv may not match restored lockfile; stopped dependency modernization",
+            repo=str(repo_root),
+        )
+        raise ModernizationError(msg) from exc
     if result.returncode != 0:
         detail = (result.stderr or result.stdout or f"exit code {result.returncode}").strip()
         msg = f"ERROR: rollback poetry install failed (rc={result.returncode}): {detail}"
@@ -175,11 +220,22 @@ def run_tests(repo_root: Path) -> tuple[bool, str]:
     return result.returncode == 0, output.strip()
 
 
-def commit_update(repo_root: Path, package_name: str, old_version: str, new_version: str) -> bool:
-    """Commit the updated pyproject.toml and poetry.lock.
+def commit_update(
+    repo_root: Path,
+    package_name: str,
+    old_version: str,
+    new_version: str,
+    *,
+    issue: int,
+) -> tuple[bool, str]:
+    """Commit the updated pyproject.toml and poetry.lock, closing ``issue`` (#3201).
+
+    Raises:
+        ModernizationError: ``git add`` failed (after alerting); its stderr is
+            in the message, which the caller writes into the report (#3204).
 
     Returns:
-        True if commit succeeded.
+        Tuple of (committed, git's output when the commit failed).
     """
     # Stage files
     add_result = subprocess.run(
@@ -203,7 +259,7 @@ def commit_update(repo_root: Path, package_name: str, old_version: str, new_vers
         raise ModernizationError(msg)
 
     # Commit
-    msg = f"deps: update {package_name} {old_version} -> {new_version}"
+    msg = f"deps: update {package_name} {old_version} -> {new_version} (Closes #{issue})"
     result = subprocess.run(
         ["git", "commit", "-m", msg],
         check=False,
@@ -217,13 +273,114 @@ def commit_update(repo_root: Path, package_name: str, old_version: str, new_vers
             f"ERROR: git commit failed for {package_name} (rc={result.returncode}): {detail}",
             file=sys.stderr,
         )
-    return result.returncode == 0
+        return False, f"rc={result.returncode}: {detail}"
+    return True, ""
+
+
+def _git_read(repo_root: Path, *args: str) -> str:
+    """Run a read-only git command; a failure alerts and stops the run."""
+    result = subprocess.run(
+        ["git", *args],
+        check=False,
+        capture_output=True,
+        text=True,
+        cwd=str(repo_root),
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or f"exit code {result.returncode}").strip()
+        msg = f"ERROR: git {' '.join(args)} failed (rc={result.returncode}): {detail}"
+        print(msg, file=sys.stderr)
+        alert.alert_operator(
+            what=f"git {' '.join(args)} failed before --apply",
+            where="tools/modernize_dependencies.py:_git_read",
+            cause=f"rc={result.returncode}: {detail}",
+            consequence="refused --apply before any change; will exit 1",
+            repo=str(repo_root),
+        )
+        raise ModernizationError(msg)
+    return result.stdout
+
+
+def _refuse(repo_root: Path, reason: str) -> NoReturn:
+    """Refuse an --apply run before any change: print, alert, raise."""
+    msg = f"ERROR: refusing --apply: {reason}"
+    print(msg, file=sys.stderr)
+    alert.alert_operator(
+        what="modernize_dependencies refused --apply",
+        where="tools/modernize_dependencies.py:check_apply_preconditions",
+        cause=reason,
+        consequence="nothing was changed; will exit 1",
+        repo=str(repo_root),
+    )
+    raise ModernizationError(msg)
+
+
+def _default_branches(repo_root: Path) -> set[str]:
+    """``DEFAULT_BRANCH_NAMES`` plus the remote's recorded default, if any.
+
+    ``git symbolic-ref`` exits 1 when the clone records no ``origin/HEAD``;
+    the fixed names are still refused, so nothing is relaxed by its absence.
+    """
+    names = set(DEFAULT_BRANCH_NAMES)
+    result = subprocess.run(
+        ["git", "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"],
+        check=False,
+        capture_output=True,
+        text=True,
+        cwd=str(repo_root),
+    )
+    remote_head = result.stdout.strip()
+    if result.returncode == 0 and remote_head.startswith("origin/"):
+        names.add(remote_head.removeprefix("origin/"))
+    return names
+
+
+def check_apply_preconditions(repo_root: Path, branch: str) -> None:
+    """Refuse --apply unless the checkout is safe to commit on (#3202).
+
+    The checked-out branch must be the one ``branch`` names, must not be a
+    default branch, and the working tree must be clean. The tool creates no
+    branch itself: a run belongs in a worktree cut for it.
+
+    Raises:
+        ModernizationError: a precondition failed (after alerting).
+    """
+    current = _git_read(repo_root, "branch", "--show-current").strip()
+    if not current:
+        _refuse(repo_root, "HEAD is detached; check out the run's branch in a worktree")
+    if current != branch:
+        _refuse(
+            repo_root,
+            f"checked-out branch is {current!r}, but --branch names {branch!r}",
+        )
+    if current in _default_branches(repo_root):
+        _refuse(
+            repo_root,
+            f"{current!r} is a default branch; cut a worktree on a branch for this run",
+        )
+    dirty = [line for line in _git_read(repo_root, "status", "--short").splitlines() if line]
+    if dirty:
+        _refuse(repo_root, "working tree is not clean: " + "; ".join(dirty))
+
+
+def _empty_summary(total: int) -> dict:
+    return {"total": total, "updated": 0, "uncommitted": 0, "failed": 0, "skipped": 0}
+
+
+def _print_summary(report: dict) -> None:
+    s = report["summary"]
+    print(
+        f"\nSummary: {s['updated']} updated, {s['uncommitted']} uncommitted, "
+        f"{s['failed']} failed, {s['skipped']} skipped out of {s['total']}"
+    )
 
 
 def modernize(
     repo_root: Path,
     *,
-    dry_run: bool = False,
+    apply: bool = False,
+    issue: int | None = None,
+    branch: str | None = None,
     package_filter: str | None = None,
     report_only: bool = False,
     report_file: Path | None = None,
@@ -232,14 +389,29 @@ def modernize(
 
     Args:
         repo_root: Repository root path.
-        dry_run: If True, only show what would be done.
+        apply: If True, update, test and commit; otherwise a dry run (#3200).
+        issue: Issue each commit closes; required with ``apply`` (#3201).
+        branch: The checked-out branch to commit on; required with ``apply``
+            and checked by ``check_apply_preconditions`` (#3202).
         package_filter: If set, only update this package.
         report_only: If True, only generate the report.
         report_file: Path for the JSON report.
 
+    Raises:
+        ValueError: ``apply`` without ``issue`` or ``branch``, or with ``report_only``.
+        ModernizationError: a precondition refused the run, or the run stopped
+            mid-loop; in the latter case the report is written first (#3203, #3204).
+
     Returns:
         Report dict with results.
     """
+    if apply:
+        if issue is None or branch is None:
+            raise ValueError("apply=True requires both issue and branch")
+        if report_only:
+            raise ValueError("apply=True cannot be combined with report_only")
+        check_apply_preconditions(repo_root, branch)
+
     print("Discovering outdated dependencies...")
     outdated = discover_outdated(repo_root)
 
@@ -248,7 +420,7 @@ def modernize(
 
     if not outdated:
         print("All dependencies are up to date!")
-        return {"packages": [], "summary": {"total": 0, "updated": 0, "failed": 0, "skipped": 0}}
+        return {"packages": [], "summary": _empty_summary(0)}
 
     print(f"Found {len(outdated)} outdated package(s):")
     for pkg in outdated:
@@ -258,28 +430,51 @@ def modernize(
         "timestamp": datetime.now(UTC).isoformat(),
         "repo": str(repo_root),
         "packages": [],
-        "summary": {"total": len(outdated), "updated": 0, "failed": 0, "skipped": 0},
+        "summary": _empty_summary(len(outdated)),
     }
 
-    if dry_run or report_only:
+    if not apply:
         for pkg in outdated:
             report["packages"].append({
                 "name": pkg["name"],
                 "current": pkg["current"],
                 "latest": pkg["latest"],
-                "status": "dry_run" if dry_run else "report_only",
+                "status": "report_only" if report_only else "dry_run",
             })
         report["summary"]["skipped"] = len(outdated)
         _save_report(report, repo_root, report_file)
+        if not report_only:
+            print("\nDry run: nothing was changed. Pass --apply --issue N --branch NAME to update.")
         return report
 
-    # Sequential update loop
+    try:
+        _update_loop(repo_root, outdated, report, issue=issue)
+    except ModernizationError:
+        # The entry naming the package and stage is already in the report;
+        # write it before the run stops so the operator learns where (#3203).
+        _save_report(report, repo_root, report_file)
+        _print_summary(report)
+        raise
+
+    _save_report(report, repo_root, report_file)
+    _print_summary(report)
+    return report
+
+
+def _update_loop(repo_root: Path, outdated: list[dict], report: dict, *, issue: int) -> None:
+    """Update, test and commit each package in turn, recording each outcome.
+
+    A ``ModernizationError`` from a rollback or from ``git add`` is recorded as
+    the package's entry (``rollback_failed`` or ``stage_failed``, with the
+    error) before it propagates (#3203, #3204).
+    """
     for pkg in outdated:
         name = pkg["name"]
+        entry = {"name": name, "current": pkg["current"], "latest": pkg["latest"]}
         print(f"\nUpdating {name} ({pkg['current']} -> {pkg['latest']})...")
 
         # Save state for rollback
-        pyproject_saved, lock_saved = save_lockfiles(repo_root)
+        saved = save_lockfiles(repo_root)
 
         # Try to update
         success, add_output = update_package(repo_root, name)
@@ -292,14 +487,8 @@ def modernize(
                 consequence=f"rolled back {name} and recorded add_failed; run will exit 1",
                 repo=str(repo_root),
             )
-            restore_lockfiles(repo_root, pyproject_saved, lock_saved)
-            report["packages"].append({
-                "name": name,
-                "current": pkg["current"],
-                "latest": pkg["latest"],
-                "status": "add_failed",
-                "error": add_output[:500],
-            })
+            _rollback(repo_root, saved, entry, report)
+            report["packages"].append({**entry, "status": "add_failed", "error": add_output[:500]})
             report["summary"]["failed"] += 1
             continue
 
@@ -314,58 +503,57 @@ def modernize(
                 consequence=f"rolled back {name} and recorded tests_failed; run will exit 1",
                 repo=str(repo_root),
             )
-            restore_lockfiles(repo_root, pyproject_saved, lock_saved)
-            report["packages"].append({
-                "name": name,
-                "current": pkg["current"],
-                "latest": pkg["latest"],
-                "status": "tests_failed",
-                "error": test_output[-500:],
-            })
+            _rollback(repo_root, saved, entry, report)
+            report["packages"].append({**entry, "status": "tests_failed", "error": test_output[-500:]})
             report["summary"]["failed"] += 1
             continue
 
         # Commit
-        committed = commit_update(repo_root, name, pkg["current"], pkg["latest"])
+        try:
+            committed, commit_detail = commit_update(
+                repo_root, name, pkg["current"], pkg["latest"], issue=issue
+            )
+        except ModernizationError as exc:
+            report["packages"].append({**entry, "status": "stage_failed", "error": str(exc)})
+            report["summary"]["failed"] += 1
+            raise
         if not committed:
             msg = (
                 f"ERROR: git commit failed after updating {name} "
-                f"({pkg['current']} -> {pkg['latest']})"
+                f"({pkg['current']} -> {pkg['latest']}): {commit_detail}"
             )
             print(msg, file=sys.stderr)
+            print(
+                f"  NOT COMMITTED: {name} {pkg['latest']} passed tests; pyproject.toml "
+                "and poetry.lock are left changed in the working tree"
+            )
             alert.alert_operator(
                 what=f"git commit failed after updating {name}",
                 where="tools/modernize_dependencies.py:modernize",
-                cause=msg,
-                consequence="recorded commit_failed; stopped remaining updates and will exit 1",
+                cause=commit_detail,
+                consequence=(
+                    "recorded commit_failed under 'uncommitted'; tested changes left in the "
+                    "working tree; stopped remaining updates and will exit 1"
+                ),
                 repo=str(repo_root),
             )
-            report["packages"].append({
-                "name": name,
-                "current": pkg["current"],
-                "latest": pkg["latest"],
-                "status": "commit_failed",
-            })
-            report["summary"]["failed"] += 1
+            report["packages"].append({**entry, "status": "commit_failed", "error": commit_detail})
+            report["summary"]["uncommitted"] += 1
             break
 
         print(f"  OK: {name} updated to {pkg['latest']}")
-
-        report["packages"].append({
-            "name": name,
-            "current": pkg["current"],
-            "latest": pkg["latest"],
-            "status": "updated",
-        })
+        report["packages"].append({**entry, "status": "updated"})
         report["summary"]["updated"] += 1
 
-    _save_report(report, repo_root, report_file)
 
-    # Print summary
-    s = report["summary"]
-    print(f"\nSummary: {s['updated']} updated, {s['failed']} failed, {s['skipped']} skipped out of {s['total']}")
-
-    return report
+def _rollback(repo_root: Path, saved: tuple[str, str], entry: dict, report: dict) -> None:
+    """Restore the saved lockfiles; a failed restore is recorded, then propagates (#3203)."""
+    try:
+        restore_lockfiles(repo_root, *saved)
+    except ModernizationError as exc:
+        report["packages"].append({**entry, "status": "rollback_failed", "error": str(exc)})
+        report["summary"]["failed"] += 1
+        raise
 
 
 def _save_report(report: dict, repo_root: Path, report_file: Path | None) -> None:
@@ -381,14 +569,47 @@ def _save_report(report: dict, repo_root: Path, report_file: Path | None) -> Non
     print(f"Report saved to: {report_file}")
 
 
+def _issue_number(value: str) -> int:
+    """argparse type for --issue: a positive issue number."""
+    try:
+        number = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"--issue must be an issue number, got {value!r}") from None
+    if number <= 0:
+        raise argparse.ArgumentTypeError(f"--issue must be positive, got {number}")
+    return number
+
+
 def main(argv: list[str] | None = None) -> None:
     """CLI entry point."""
-    parser = argparse.ArgumentParser(description="Dependency Modernization Tool")
-    parser.add_argument("--dry-run", action="store_true", help="Show what would be updated")
+    parser = argparse.ArgumentParser(
+        description="Dependency Modernization Tool (a dry run unless --apply is passed)"
+    )
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--apply",
+        action="store_true",
+        help="Update, test and commit each package; needs --issue and --branch",
+    )
+    mode.add_argument(
+        "--dry-run", action="store_true", help="Show what would be updated (the default)"
+    )
+    mode.add_argument("--report-only", action="store_true", help="Only generate outdated report")
+    parser.add_argument(
+        "--issue", type=_issue_number, help="Issue each commit closes; required with --apply"
+    )
+    parser.add_argument(
+        "--branch", type=str, help="The checked-out branch to commit on; required with --apply"
+    )
     parser.add_argument("--package", type=str, help="Update only this package")
-    parser.add_argument("--report-only", action="store_true", help="Only generate outdated report")
     parser.add_argument("--report-file", type=Path, help="Path for JSON report")
     args = parser.parse_args(argv)
+    if args.apply and args.issue is None:
+        parser.error("--apply requires --issue N: every commit must close an issue (#3201)")
+    if args.apply and not args.branch:
+        parser.error(
+            "--apply requires --branch NAME naming the checked-out, non-default branch (#3202)"
+        )
 
     # Find repo root (assume we're running from it or a subdirectory)
     repo_root = Path.cwd()
@@ -407,7 +628,9 @@ def main(argv: list[str] | None = None) -> None:
     try:
         report = modernize(
             repo_root,
-            dry_run=args.dry_run,
+            apply=args.apply,
+            issue=args.issue,
+            branch=args.branch,
             package_filter=args.package,
             report_only=args.report_only,
             report_file=args.report_file,
@@ -426,8 +649,8 @@ def main(argv: list[str] | None = None) -> None:
         )
         sys.exit(1)
 
-    # Exit with non-zero if any updates failed
-    if report["summary"]["failed"] > 0:
+    # Exit non-zero if any update failed or was left uncommitted (#3204)
+    if report["summary"]["failed"] > 0 or report["summary"]["uncommitted"] > 0:
         sys.exit(1)
 
 

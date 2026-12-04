@@ -35,6 +35,25 @@ pydantic  2.10.6  (!)  2.11.0  Data validation
 ruff      0.9.9        0.11.0  An extremely fast linter
 """
 
+RUN_BRANCH = "deps-run"
+
+
+def _feature_branch_repo(tmp_path: Path) -> Path:
+    """A real, clean repository on a non-default branch, so --apply's guard passes (#3202)."""
+    root = tmp_path / "repo"
+    root.mkdir()
+    for args in (
+        ("init", "-q", "-b", "main"),
+        ("config", "user.name", "Modernize Test"),
+        ("config", "user.email", "modernize-test@example.invalid"),
+        ("config", "commit.gpgsign", "false"),
+        ("config", "core.hooksPath", ".git/hooks"),
+        ("commit", "-q", "--allow-empty", "-m", "initial"),
+        ("switch", "-q", "-c", RUN_BRANCH),
+    ):
+        subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
+    return root
+
 
 class TestDiscoverOutdated:
     """Tests for discover_outdated()."""
@@ -145,10 +164,13 @@ class TestModernize:
         mock_save.return_value = ("pyproject", "lock")
         mock_update.return_value = (True, "ok")
         mock_tests.return_value = (True, "all passed")
-        mock_commit.return_value = True
+        mock_commit.return_value = (True, "")
 
         report_file = tmp_path / "report.json"
-        report = modernize(tmp_path, report_file=report_file)
+        repo = _feature_branch_repo(tmp_path)
+        report = modernize(
+            repo, apply=True, issue=1, branch=RUN_BRANCH, report_file=report_file
+        )
 
         assert report["summary"]["updated"] == 1
         assert report["summary"]["failed"] == 0
@@ -170,7 +192,10 @@ class TestModernize:
         mock_tests.return_value = (False, "FAILED test_foo.py")
 
         report_file = tmp_path / "report.json"
-        report = modernize(tmp_path, report_file=report_file)
+        repo = _feature_branch_repo(tmp_path)
+        report = modernize(
+            repo, apply=True, issue=1, branch=RUN_BRANCH, report_file=report_file
+        )
 
         assert report["summary"]["failed"] == 1
         assert report["packages"][0]["status"] == "tests_failed"
@@ -188,7 +213,10 @@ class TestModernize:
         mock_update.return_value = (False, "Conflict resolution failed")
 
         report_file = tmp_path / "report.json"
-        report = modernize(tmp_path, report_file=report_file)
+        repo = _feature_branch_repo(tmp_path)
+        report = modernize(
+            repo, apply=True, issue=1, branch=RUN_BRANCH, report_file=report_file
+        )
 
         assert report["summary"]["failed"] == 1
         assert report["packages"][0]["status"] == "add_failed"
@@ -202,7 +230,7 @@ class TestModernize:
         ]
 
         report_file = tmp_path / "report.json"
-        report = modernize(tmp_path, dry_run=True, report_file=report_file)
+        report = modernize(tmp_path, report_file=report_file)
 
         assert report["summary"]["skipped"] == 1
         assert report["summary"]["updated"] == 0
@@ -232,7 +260,7 @@ class TestModernize:
         ]
 
         report_file = tmp_path / "report.json"
-        report = modernize(tmp_path, dry_run=True, package_filter="ruff", report_file=report_file)
+        report = modernize(tmp_path, package_filter="ruff", report_file=report_file)
 
         assert report["summary"]["total"] == 1
         assert report["packages"][0]["name"] == "ruff"
