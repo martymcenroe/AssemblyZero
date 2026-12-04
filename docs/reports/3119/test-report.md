@@ -37,4 +37,4 @@ The new and changed files, `tests/unit/test_janitor/`, `test_janitor_loud_failur
 
 ## Full unit suite
 
-Pending.
+`PYTHONUNBUFFERED=1 poetry run pytest tests/unit/ -q` in the worktree, run after the last code edit (log `full-suite.txt` in the batch scratch folder): 17066 passed, 0 failed, 66 skipped, 7 deselected, 6 xfailed, in 590.97s. Exit code 0.

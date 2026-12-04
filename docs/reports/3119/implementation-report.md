@@ -37,4 +37,4 @@ ruff reported DTZ005 at the branch name in `n1_fixer` on origin/main, and no iss
 
 ## Found and filed separately
 
-See the test report.
+- #4943: `--repos` drops a name that is not in the listing without saying so, and a run that audits no repository closes with "All audited repos ready" and exits 0. Found by reading the code while working on #3119, and outside its requirements.
