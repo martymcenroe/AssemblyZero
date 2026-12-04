@@ -72,4 +72,4 @@ file with the original containment line put back for that one run: the same
 
 ## Full unit suite
 
-SUITE_PENDING
+17470 passed, 66 skipped, 7 deselected, 6 xfailed, 37 warnings in 647.43s (exit code 0), run in the worktree (rootdir /home/mcwiz/Projects/AssemblyZero-3052) after the rebase onto origin/main eb091942.
