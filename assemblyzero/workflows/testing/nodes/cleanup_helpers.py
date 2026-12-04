@@ -322,6 +322,35 @@ def archive_lineage(
     return done_dir
 
 
+def _numeric_prefix(name: str) -> int | None:
+    """The number before a lineage file's first ``-``, or None (#3019)."""
+    head, dash, _ = name.partition("-")
+    if dash and head.isascii() and head.isdigit():
+        return int(head)
+    return None
+
+
+def _lineage_order(path: Path) -> tuple[int, int, str]:
+    """Sort key for lineage files: by the numeric value of the ``NNN-`` prefix,
+    so ``10-`` follows ``2-``; files with no numeric prefix after every
+    prefixed one; then by name (#3019). A plain name sort put ``10-`` first."""
+    number = _numeric_prefix(path.name)
+    if number is None:
+        return (1, 0, path.name)
+    return (0, number, path.name)
+
+
+def _is_llm_exchange(name: str) -> bool:
+    """True for a per-file prompt or response artifact (``NNN-prompt-...``,
+    ``NNN-response-...``). Its name carries the source file's name, so one
+    about ``check_coverage.py`` matched the coverage test and counted as a
+    TDD iteration (#3019)."""
+    if _numeric_prefix(name) is None:
+        return False
+    rest = name.partition("-")[2].lower()
+    return rest.startswith(("prompt-", "response-"))
+
+
 def extract_iteration_data(lineage_dir: Path) -> list[IterationSnapshot]:
     """Parse lineage artifacts to extract per-iteration coverage data.
 
@@ -351,8 +380,8 @@ def extract_iteration_data(lineage_dir: Path) -> list[IterationSnapshot]:
     snapshots: list[IterationSnapshot] = []
     iteration = 0
 
-    # Sort files by name for chronological ordering (numeric prefix)
-    files = sorted(lineage_dir.iterdir())
+    # Chronological: by the numeric value of the NNN- prefix (#3019)
+    files = sorted(lineage_dir.iterdir(), key=_lineage_order)
 
     for file_path in files:
         if not file_path.is_file():
@@ -360,6 +389,9 @@ def extract_iteration_data(lineage_dir: Path) -> list[IterationSnapshot]:
 
         name_lower = file_path.name.lower()
         if "green-phase" not in name_lower and "coverage" not in name_lower:
+            continue
+        # An LLM exchange about a file named for coverage is not a round (#3019)
+        if _is_llm_exchange(file_path.name):
             continue
 
         try:
@@ -464,7 +496,7 @@ def build_learning_summary(
     # Collect key artifacts
     key_artifacts: list[tuple[str, str]] = []
     if lineage_dir.exists():
-        for f in sorted(lineage_dir.iterdir()):
+        for f in sorted(lineage_dir.iterdir(), key=_lineage_order):
             if f.is_file() and f.name != "learning-summary.md":
                 # Infer description from filename
                 name_lower = f.name.lower()

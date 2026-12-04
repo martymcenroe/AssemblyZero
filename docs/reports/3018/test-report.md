@@ -51,6 +51,16 @@ Unchanged and still green: the callers' tests (`test_cleanup_stage.py`,
 its real-git delete), and `test_extract_iteration_data_parses_green_phase`,
 which pins `iteration == 1` for `052-green-phase.txt`.
 
-## Audit tests, lint and full suite
+## After the fixes
 
-Filled in after the runs.
+- Batch and caller tests (the three cleanup-helper files plus
+  `test_cleanup_stage.py`, `test_cleanup.py`,
+  `test_cleanup_orchestrator_batch2_4296_4308.py`): 85 passed.
+- Audit tests (`test_fail_open_audit.py`, `test_gate_registry.py`,
+  `test_audit_gate_hygiene_4248.py`): 108 passed. No baseline file changed.
+  The new `rev-parse` check raises outside any handler, and the one remaining
+  handler reports and re-raises.
+- `ruff check` on the four touched files: one finding, `I001` (import order)
+  at `cleanup_helpers.py:10`, which origin/main carries unchanged. The change
+  adds none.
+- Full unit suite (`pytest tests/unit/ -q`): SUITE_RESULT.
