@@ -1936,29 +1936,29 @@ A file is marked read only after every line of it has been read. Each finding is
 | `tools/deploy_auto_reviewer_poll_fix.py:304` | payload has CRLF | SystemExit on stderr | alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
 | `tools/deploy_auto_reviewer_poll_fix.py:323` | main ref GET returned 404 | KeyError traceback with no context | logged, alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
 | `tools/deploy_auto_reviewer_poll_fix.py:363` | URLError and other exceptions | traceback, no alert | alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
-| `tools/deploy_auto_reviewer_workflow.py:116` | repo GET network error | returns None; cause discarded; caller prints generic stdout ERROR | loud, logged, alerts | return/raise with cause and log ERROR to stderr |
-| `tools/deploy_auto_reviewer_workflow.py:118` | repo GET non-2xx | returns None; status discarded | loud, logged, alerts | raise with status and body |
-| `tools/deploy_auto_reviewer_workflow.py:132` | workflow file GET network error | (None, None); cause discarded | loud, logged, alerts | raise with cause |
-| `tools/deploy_auto_reviewer_workflow.py:136` | workflow file GET unexpected status | (None, None); status discarded | loud, logged, alerts | raise with status and body |
-| `tools/deploy_auto_reviewer_workflow.py:165` | PUT network error | (False, msg); caller prints FAILED to stdout, exit 2 | loud, alerts | ERROR to stderr and alert_operator |
-| `tools/deploy_auto_reviewer_workflow.py:189` | GET protection network error | (None, msg); repo aborted, stdout | loud, alerts | ERROR to stderr and alert_operator |
-| `tools/deploy_auto_reviewer_workflow.py:224` | DELETE enforce_admins network error | (False, msg); stdout | loud, alerts | ERROR to stderr and alert_operator |
-| `tools/deploy_auto_reviewer_workflow.py:239` | POST enforce_admins (restore) network error | (False, msg) | loud, alerts | ERROR and alert_operator (protection weakened) |
-| `tools/deploy_auto_reviewer_workflow.py:290` | GET rulesets network error | ([], msg) | loud, alerts | ERROR to stderr and alert_operator |
-| `tools/deploy_auto_reviewer_workflow.py:299` | rulesets response not a list | returns ([], None): treated as no rulesets, direct PUT attempted | loud, logged, stops, alerts | raise on unexpected shape |
-| `tools/deploy_auto_reviewer_workflow.py:311` | ruleset summary has no id | skipped silently | loud, logged, stops | raise |
-| `tools/deploy_auto_reviewer_workflow.py:318` | GET ruleset detail network error | ([], msg) | loud, alerts | ERROR to stderr and alert_operator |
-| `tools/deploy_auto_reviewer_workflow.py:350` | add-bypass GET network error | (False, None, msg) | loud, alerts | ERROR and alert_operator |
-| `tools/deploy_auto_reviewer_workflow.py:379` | add-bypass PUT network error | (False, original, msg) | loud, alerts | ERROR and alert_operator |
-| `tools/deploy_auto_reviewer_workflow.py:399` | restore-bypass GET network error | (False, msg) | loud, alerts | ERROR and alert_operator (ruleset weakened) |
-| `tools/deploy_auto_reviewer_workflow.py:412` | restore-bypass PUT network error | (False, msg) | loud, alerts | ERROR and alert_operator (ruleset weakened) |
-| `tools/deploy_auto_reviewer_workflow.py:484` | emergency unwind fails, protection left weakened | failure folded into a returned string printed on stdout | loud, alerts | ERROR to stderr with recovery and alert_operator |
-| `tools/deploy_auto_reviewer_workflow.py:507` | restoring ruleset bypass_actors fails | CRITICAL line on stderr, continues | alerts | call alert_operator |
-| `tools/deploy_auto_reviewer_workflow.py:523` | restoring enforce_admins fails | CRITICAL line on stderr, continues | alerts | call alert_operator |
-| `tools/deploy_auto_reviewer_workflow.py:597` | default branch unresolved | stdout, repo counted failed | loud, logged, alerts | stderr ERROR with cause and alert_operator |
-| `tools/deploy_auto_reviewer_workflow.py:603` | workflow state unknown | stdout, repo counted failed | loud, logged, alerts | stderr ERROR with cause and alert_operator |
-| `tools/deploy_auto_reviewer_workflow.py:625` | deploy failed | stdout | loud, alerts | ERROR to stderr and alert_operator |
-| `tools/deploy_auto_reviewer_workflow.py:638` | failures occurred | exit 2, no alert | alerts | call alert_operator |
+| `tools/deploy_auto_reviewer_workflow.py:116` | repo GET network error | returns None; cause discarded; caller prints generic stdout ERROR | loud, logged, alerts | WON'T DO (PR #4722): the file is removed |
+| `tools/deploy_auto_reviewer_workflow.py:118` | repo GET non-2xx | returns None; status discarded | loud, logged, alerts | WON'T DO (PR #4722): the file is removed |
+| `tools/deploy_auto_reviewer_workflow.py:132` | workflow file GET network error | (None, None); cause discarded | loud, logged, alerts | WON'T DO (PR #4722): the file is removed |
+| `tools/deploy_auto_reviewer_workflow.py:136` | workflow file GET unexpected status | (None, None); status discarded | loud, logged, alerts | WON'T DO (PR #4722): the file is removed |
+| `tools/deploy_auto_reviewer_workflow.py:165` | PUT network error | (False, msg); caller prints FAILED to stdout, exit 2 | loud, alerts | WON'T DO (PR #4722): the file is removed |
+| `tools/deploy_auto_reviewer_workflow.py:189` | GET protection network error | (None, msg); repo aborted, stdout | loud, alerts | WON'T DO (PR #4722): the file is removed |
+| `tools/deploy_auto_reviewer_workflow.py:224` | DELETE enforce_admins network error | (False, msg); stdout | loud, alerts | WON'T DO (PR #4722): the file is removed |
+| `tools/deploy_auto_reviewer_workflow.py:239` | POST enforce_admins (restore) network error | (False, msg) | loud, alerts | WON'T DO (PR #4722): the file is removed |
+| `tools/deploy_auto_reviewer_workflow.py:290` | GET rulesets network error | ([], msg) | loud, alerts | WON'T DO (PR #4722): the file is removed |
+| `tools/deploy_auto_reviewer_workflow.py:299` | rulesets response not a list | returns ([], None): treated as no rulesets, direct PUT attempted | loud, logged, stops, alerts | WON'T DO (PR #4722): the file is removed |
+| `tools/deploy_auto_reviewer_workflow.py:311` | ruleset summary has no id | skipped silently | loud, logged, stops | WON'T DO (PR #4722): the file is removed |
+| `tools/deploy_auto_reviewer_workflow.py:318` | GET ruleset detail network error | ([], msg) | loud, alerts | WON'T DO (PR #4722): the file is removed |
+| `tools/deploy_auto_reviewer_workflow.py:350` | add-bypass GET network error | (False, None, msg) | loud, alerts | WON'T DO (PR #4722): the file is removed |
+| `tools/deploy_auto_reviewer_workflow.py:379` | add-bypass PUT network error | (False, original, msg) | loud, alerts | WON'T DO (PR #4722): the file is removed |
+| `tools/deploy_auto_reviewer_workflow.py:399` | restore-bypass GET network error | (False, msg) | loud, alerts | WON'T DO (PR #4722): the file is removed |
+| `tools/deploy_auto_reviewer_workflow.py:412` | restore-bypass PUT network error | (False, msg) | loud, alerts | WON'T DO (PR #4722): the file is removed |
+| `tools/deploy_auto_reviewer_workflow.py:484` | emergency unwind fails, protection left weakened | failure folded into a returned string printed on stdout | loud, alerts | WON'T DO (PR #4722): the file is removed |
+| `tools/deploy_auto_reviewer_workflow.py:507` | restoring ruleset bypass_actors fails | CRITICAL line on stderr, continues | alerts | WON'T DO (PR #4722): the file is removed |
+| `tools/deploy_auto_reviewer_workflow.py:523` | restoring enforce_admins fails | CRITICAL line on stderr, continues | alerts | WON'T DO (PR #4722): the file is removed |
+| `tools/deploy_auto_reviewer_workflow.py:597` | default branch unresolved | stdout, repo counted failed | loud, logged, alerts | WON'T DO (PR #4722): the file is removed |
+| `tools/deploy_auto_reviewer_workflow.py:603` | workflow state unknown | stdout, repo counted failed | loud, logged, alerts | WON'T DO (PR #4722): the file is removed |
+| `tools/deploy_auto_reviewer_workflow.py:625` | deploy failed | stdout | loud, alerts | WON'T DO (PR #4722): the file is removed |
+| `tools/deploy_auto_reviewer_workflow.py:638` | failures occurred | exit 2, no alert | alerts | WON'T DO (PR #4722): the file is removed |
 | `tools/deploy_boostgauge_landing_workflow.py:168` | file-on-main GET fails | HTTPError traceback, exit 1 | alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
 | `tools/deploy_boostgauge_landing_workflow.py:180` | branch GET fails | HTTPError traceback | alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
 | `tools/deploy_boostgauge_landing_workflow.py:193` | file-on-branch GET fails | HTTPError traceback | alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
@@ -2578,14 +2578,14 @@ A file is marked read only after every line of it has been read. Each finding is
 | `tools/dependabot_review.py:2051` | path resolution fails | FIXED (#4038): emits stderr ERROR, alerts operator, raises RuntimeError; test_sites_2034_2041_2051_is_linked_worktree_errors_raise_and_alert in tests/unit/test_dependabot_review_loud_failure_4038.py | compliant | done (#4038) |
 | `tools/dependabot_review.py:2302` | a repo worker raises (including SystemExit) | FIXED (#4038): emits stderr ERROR with traceback and alerts operator; test_sites_2302_2402_worker_exception_alerts_and_main_exits_nonzero in tests/unit/test_dependabot_review_loud_failure_4038.py | compliant | done (#4038) |
 | `tools/dependabot_review.py:2402` | any PR or repo errored | FIXED (#4038): alerts operator and exits 1 when results["errored"] is non-empty; test_sites_2302_2402_worker_exception_alerts_and_main_exits_nonzero in tests/unit/test_dependabot_review_loud_failure_4038.py | compliant | done (#4038) |
-| `tools/deploy_cerberus_secrets.py:75` | gh repo list fails | CalledProcessError traceback | loud, logged, alerts | catch, ERROR with stderr, alert, exit 1 |
-| `tools/deploy_cerberus_secrets.py:102` | public-key fetch raises | None; the exception is discarded | loud, logged, alerts | log ERROR with repo/scope/exception |
-| `tools/deploy_cerberus_secrets.py:105` | public-key fetch returns non-2xx | None; the status is discarded | loud, logged, alerts | log ERROR with status and body |
-| `tools/deploy_cerberus_secrets.py:153` | secret PUT raises | False; the cause is discarded | loud, logged, alerts | log ERROR with repo/scope/name/exception |
-| `tools/deploy_cerberus_secrets.py:208` | listing secrets raises | read as "secrets missing"; the repo is targeted; cause discarded | loud, logged, alerts | log ERROR and raise |
-| `tools/deploy_cerberus_secrets.py:212` | listing secrets returns non-2xx | read as missing; cause discarded | loud, logged, alerts | log ERROR with status and raise |
-| `tools/deploy_cerberus_secrets.py:340` | gpg decrypt fails | ERROR on stderr, exit 1 | alerts | call alert_operator |
-| `tools/deploy_cerberus_secrets.py:405` | the deploy to a repo fails | stdout; continues; exit 1 at the end | loud, alerts | ERROR to stderr and alert |
+| `tools/deploy_cerberus_secrets.py:75` | gh repo list fails | CalledProcessError traceback | loud, logged, alerts | WON'T DO (PR #4731): the file is removed |
+| `tools/deploy_cerberus_secrets.py:102` | public-key fetch raises | None; the exception is discarded | loud, logged, alerts | WON'T DO (PR #4731): the file is removed |
+| `tools/deploy_cerberus_secrets.py:105` | public-key fetch returns non-2xx | None; the status is discarded | loud, logged, alerts | WON'T DO (PR #4731): the file is removed |
+| `tools/deploy_cerberus_secrets.py:153` | secret PUT raises | False; the cause is discarded | loud, logged, alerts | WON'T DO (PR #4731): the file is removed |
+| `tools/deploy_cerberus_secrets.py:208` | listing secrets raises | read as "secrets missing"; the repo is targeted; cause discarded | loud, logged, alerts | WON'T DO (PR #4731): the file is removed |
+| `tools/deploy_cerberus_secrets.py:212` | listing secrets returns non-2xx | read as missing; cause discarded | loud, logged, alerts | WON'T DO (PR #4731): the file is removed |
+| `tools/deploy_cerberus_secrets.py:340` | gpg decrypt fails | ERROR on stderr, exit 1 | alerts | WON'T DO (PR #4731): the file is removed |
+| `tools/deploy_cerberus_secrets.py:405` | the deploy to a repo fails | stdout; continues; exit 1 at the end | loud, alerts | WON'T DO (PR #4731): the file is removed |
 | `tools/fleet_delete_pr_sentinel.py:147` | code-search discovery fails | fixed (#4053): catches, writes stderr ERROR, alerts operator, exits 1 | compliant | done (#4053) |
 | `tools/fleet_delete_pr_sentinel.py:362` | the PR never becomes mergeable | fixed (#4053): counts as errored, writes stderr ERROR, alerts, exits non-zero | compliant | done (#4053) |
 | `tools/fleet_delete_pr_sentinel.py:369` | the merge fails | fixed (#4053): counts as errored, writes stderr ERROR, alerts, exits non-zero | compliant | done (#4053) |
@@ -2692,11 +2692,11 @@ A file is marked read only after every line of it has been read. Each finding is
 | `tools/update_clio_repo_metadata.py:150` | GitHub rejects the request | ERROR on stderr, exit 1 | alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
 | `tools/update_clio_repo_metadata.py:155` | the PAT file is missing | ERROR on stderr, exit 1 | alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
 | `tools/update_clio_repo_metadata.py:160` | gpg attempts are exhausted | ERROR on stderr, exit 1 | alerts | WON'T DO (#3154): the script's job is finished and the script is deleted |
-| `tools/upgrade_auto_reviewer_caller.py:153` | the secrets list fails | shown as a "missing" entry; --apply proceeds; exit 0 | loud, stops, alerts | raise; ERROR plus alert |
-| `tools/upgrade_auto_reviewer_caller.py:168` | the contents PUT fails | stdout, then raise_for_status traceback after the finally restore | loud, alerts | stderr ERROR plus alert |
-| `tools/upgrade_auto_reviewer_caller.py:176` | the file is absent | stdout, exit 1 | loud, alerts | stderr ERROR plus alert |
-| `tools/upgrade_auto_reviewer_caller.py:209` | restoring a ruleset's bypass_actors fails | WARNING on stdout; returns 0 with branch protection left weakened | loud, logged, stops, alerts | keep restoring, then ERROR, alert, exit non-zero |
-| `tools/upgrade_auto_reviewer_caller.py:214` | re-enabling enforce_admins fails | WARNING on stdout; returns 0 with protection weakened | loud, logged, stops, alerts | ERROR, alert, exit non-zero |
+| `tools/upgrade_auto_reviewer_caller.py:153` | the secrets list fails | shown as a "missing" entry; --apply proceeds; exit 0 | loud, stops, alerts | WON'T DO (PR #4722): the file is removed |
+| `tools/upgrade_auto_reviewer_caller.py:168` | the contents PUT fails | stdout, then raise_for_status traceback after the finally restore | loud, alerts | WON'T DO (PR #4722): the file is removed |
+| `tools/upgrade_auto_reviewer_caller.py:176` | the file is absent | stdout, exit 1 | loud, alerts | WON'T DO (PR #4722): the file is removed |
+| `tools/upgrade_auto_reviewer_caller.py:209` | restoring a ruleset's bypass_actors fails | WARNING on stdout; returns 0 with branch protection left weakened | loud, logged, stops, alerts | WON'T DO (PR #4722): the file is removed |
+| `tools/upgrade_auto_reviewer_caller.py:214` | re-enabling enforce_admins fails | WARNING on stdout; returns 0 with protection weakened | loud, logged, stops, alerts | WON'T DO (PR #4722): the file is removed |
 | `tools/verdict_analyzer/scanner.py:60` | a registered repository is missing | WARNING; skipped | loud, stops, alerts | FIXED (#4126, `test_helpers_loud_failure_4113.py`) |
 | `tools/verdict_analyzer/scanner.py:82` | the path is outside the base | False | compliant | none |
 | `tools/verdict_analyzer/scanner.py:113` | scanning a verdict dir fails | WARNING; continues | loud, stops, alerts | FIXED (#4126, `test_helpers_loud_failure_4113.py`) |
