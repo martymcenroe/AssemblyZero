@@ -323,7 +323,7 @@ Enable-ScheduledTask -TaskName 'Claude-DependabotFleet'
 **View the log:**
 
 ```bash
-tail -50 /c/Users/mcwiz/Projects/dependabot-fleet.log
+tail -50 /home/mcwiz/Projects/dependabot-fleet.log
 ```
 
 The PowerShell wrapper (in the private orchestration repo since #2156) is the durable definition of what the task runs — the registration just points at it via the launcher. Modifying the wrapper changes future runs without touching the task registration. Per-run logs are archived by the wrapper into the private fleet-ledger repo's `data/dependabot-runs/`; the flat status log above stays at `Projects/dependabot-fleet.log` (read by `tools/dependabot_morning_status.py`).

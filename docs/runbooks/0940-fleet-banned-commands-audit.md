@@ -18,7 +18,7 @@ The trigger is usually the same: a script, skill, or workflow is found to codify
 
 ### Step 1: Update the literal banned table
 
-File: `C:\Users\mcwiz\Projects\CLAUDE.md` § "Banned commands (ALWAYS, no exceptions, no per-invocation approval)".
+File: `/home/mcwiz/Projects/CLAUDE.md` § "Banned commands (ALWAYS, no exceptions, no per-invocation approval)".
 
 - Add a row to the markdown table. Format: `| <command/pattern> | <alternative the agent uses> |`.
 - The alternative MUST be concrete. Vague alternatives ("be careful") have been demonstrably ignored.

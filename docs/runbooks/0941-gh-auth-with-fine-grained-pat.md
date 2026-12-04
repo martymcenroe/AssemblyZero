@@ -243,7 +243,7 @@ The safe-Sublime sequence is five extra steps (`hot_exit: false`, `remember_open
 - [0930 — GPG and classic-PAT rotation](./0930-gpg-and-classic-pat-rotation.md) — rotating the classic PAT; orthogonal to this runbook's PAT.
 - [0925 — Agent token setup](./0925-agent-token-setup.md) — Cerberus / GitHub App tokens, distinct from operator workstation PATs.
 - [0936 — gh CLI aliases](./0936-gh-cli-aliases.md) and [0937 — gh CLI scripts](./0937-gh-cli-scripts.md) — what `gh` is used for day-to-day, i.e. what the loaded credential drives.
-- Universal `C:/Users/mcwiz/Projects/CLAUDE.md` → "Secret-Handling Hygiene (Operator Recipes)" — the surface checklist this procedure was built against.
+- Universal `/home/mcwiz/Projects/CLAUDE.md` → "Secret-Handling Hygiene (Operator Recipes)" — the surface checklist this procedure was built against.
 - `gh-link-auditor/data/issue-body-least-priv-pat.md` — worked example of why a tool that genuinely needs to fork external repos cannot use a fine-grained PAT and must stay on classic PAT.
 
 ## 9. Change log
