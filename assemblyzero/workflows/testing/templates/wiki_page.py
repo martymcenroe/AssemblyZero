@@ -6,6 +6,7 @@ Generates wiki pages from LLD content following AssemblyZero wiki standards.
 """
 
 import logging
+import os
 import re
 import sys
 from pathlib import Path
@@ -82,11 +83,37 @@ def extract_features_from_lld(lld_content: str) -> list[str]:
     return features
 
 
+def lld_link_target(lld_path: str, repo_root: Path, from_dir: Path) -> str:
+    """The run's LLD as a link target from a file in ``from_dir`` (#3068).
+
+    ``lld_path`` is absolute or relative to ``repo_root``; N8 passes
+    ``state["original_lld_path"]``, the canonical LLD. The target is the
+    path from ``from_dir`` to that file, in posix form, so the wiki page
+    (``wiki/``) and the runbook (``docs/runbooks/``) each get their own
+    prefix from one rule.
+
+    Returns:
+        The link target, or "" when ``lld_path`` is empty or is an absolute
+        path outside ``repo_root``; the caller then writes no LLD line. The
+        link used to be rebuilt from the issue number as
+        ``active/LLD-NNN.md``, whatever the run's LLD was called.
+    """
+    if not lld_path:
+        return ""
+    lld = Path(lld_path)
+    if lld.is_absolute():
+        if not lld.is_relative_to(repo_root):
+            return ""
+        lld = lld.relative_to(repo_root)
+    return os.path.relpath(repo_root / lld, start=from_dir).replace("\\", "/")
+
+
 def generate_wiki_page(
     feature_name: str,
     lld_content: str,
     issue_number: int,
     repo_root: Path,
+    lld_path: str = "",
 ) -> Path:
     """Generate a wiki page from LLD content.
 
@@ -95,6 +122,9 @@ def generate_wiki_page(
         lld_content: Full LLD markdown content.
         issue_number: GitHub issue number.
         repo_root: Repository root path.
+        lld_path: The run's LLD, absolute or relative to ``repo_root``
+            (#3068). Linked from the page's Related section; empty, or
+            outside ``repo_root``, writes no LLD line.
 
     Returns:
         Path to generated wiki page.
@@ -172,9 +202,11 @@ def generate_wiki_page(
         "## Related",
         "",
         f"- [Issue #{issue_number}](../issues/{issue_number})",
-        f"- [LLD](../docs/lld/active/LLD-{issue_number:03d}.md)",
-        "",
     ])
+    lld_target = lld_link_target(lld_path, repo_root, wiki_dir)
+    if lld_target:
+        content_parts.append(f"- [LLD]({lld_target})")
+    content_parts.append("")
 
     wiki_path.write_text("\n".join(content_parts), encoding="utf-8")
     return wiki_path
