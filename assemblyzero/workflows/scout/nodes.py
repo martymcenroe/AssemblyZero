@@ -18,7 +18,9 @@ from assemblyzero.core.alert import alert_operator
 from assemblyzero.utils.shell import run_command
 from assemblyzero.workflows.scout.budget import check_and_update_budget
 from assemblyzero.workflows.scout.graph import ExternalRepo, ScoutState
+from assemblyzero.workflows.scout.prompts import build_gap_analysis_prompt
 from assemblyzero.workflows.scout.security import sanitize_external_content
+from assemblyzero.workflows.scout.templates import generate_innovation_brief
 
 logger = logging.getLogger(__name__)
 
@@ -386,38 +388,9 @@ def gap_analyst_node(state: ScoutState) -> dict[str, Any]:
         analysis += f"Analyzed {len(found_repos)} repositories.\n"
         return {"gap_analysis": analysis}
 
-    # Build context from repos
-    external_context = ""
-    for repo in found_repos:
-        external_context += f"\n### {repo['name']} ({repo['stars']} stars)\n"
-        external_context += f"License: {repo['license_type']}\n"
-        external_context += f"Description: {repo['description']}\n"
-        if repo.get("readme_summary"):
-            # Truncate to avoid context overflow
-            readme = repo["readme_summary"][:3000]
-            external_context += f"\nREADME:\n{readme}\n"
-
-    # Build prompt
-    prompt = f"""Analyze the following repositories related to "{topic}" and provide:
-
-1. **Key Patterns**: What common patterns do these top repositories use?
-2. **Best Practices**: What best practices can be learned?
-3. **Innovations**: What innovative approaches are being used?
-4. **Recommendations**: What should we consider adopting?
-
-## External Repositories:
-{external_context}
-"""
-
-    if internal_code:
-        prompt += f"""
-## Our Internal Implementation:
-```
-{internal_code[:2000]}
-```
-
-Please also identify GAPS between our implementation and the external best practices.
-"""
+    # #2997: the fenced builder, which sanitizes every externally sourced
+    # field and ends with the ignore-embedded-instructions line.
+    prompt = build_gap_analysis_prompt(internal_code, found_repos, topic)
 
     # #3563: the run profile's `scout.analyze` seat, through get_provider. A
     # bare GeminiClient() took REVIEWER_MODEL as its model, which was a Claude
@@ -481,18 +454,9 @@ def scribe_node(state: ScoutState) -> dict[str, Any]:
             what=f"generate Innovation Brief for topic {topic!r}",
         )
 
-    brief = f"# Innovation Brief: {topic}\n\n"
-    brief += "## Executive Summary\n\n"
-    brief += f"Analyzed {len(found_repos)} top repositories.\n\n"
-
-    brief += "## Repositories Analyzed\n\n"
-    for repo in found_repos:
-        brief += f"- [{repo['name']}]({repo['url']}) "
-        brief += f"(* {repo['stars']}, License: {repo['license_type']})\n"
-
-    brief += "\n## Gap Analysis\n\n"
-    brief += gap_analysis
-
+    # #2997: the template's brief. The empty-analysis halt above means its
+    # ValueError cannot fire here; if it ever does, that is a bug and stays loud.
+    brief = generate_innovation_brief(topic, found_repos, gap_analysis)
     return {"final_brief": brief}
 
 
