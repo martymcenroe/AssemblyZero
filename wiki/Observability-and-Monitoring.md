@@ -121,7 +121,7 @@ Every workflow execution writes to two audit systems:
 
 ### 1. Central Audit Log
 
-`docs/lineage/workflow-audit.jsonl` — a single append-only JSONL file recording every workflow event:
+`~/.claude/assemblyzero/workflow-audit.jsonl` — a single append-only JSONL file, kept outside the repository tree, recording every workflow event:
 
 ```json
 {
