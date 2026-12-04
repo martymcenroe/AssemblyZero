@@ -49,6 +49,7 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _branch_protection import REQUIRED_STATUS_CHECKS_STRICT
 from _pat_session import classic_pat_session
 
 from assemblyzero.core import alert
@@ -65,7 +66,8 @@ CANONICAL = {
     "enforce_admins": True,
     "allow_force_pushes": False,
     "allow_deletions": False,
-    "strict": False,
+    # The value the branch-protection writers send (#3222, #4939).
+    "strict": REQUIRED_STATUS_CHECKS_STRICT,
     # Context: either "pr-sentinel / issue-reference" (fleet) or
     # "issue-reference" with app_id filter (AZ/Sextant). Both valid.
     "context_must_contain": "issue-reference",

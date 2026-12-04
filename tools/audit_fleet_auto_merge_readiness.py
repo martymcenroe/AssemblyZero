@@ -37,6 +37,11 @@ but no longer factors into the READY/NOT_READY verdict.
 Output:
   - audit_fleet_auto_merge_readiness_results.tsv (one row per repo)
   - Summary printed listing every NOT_READY repo with the failing dims
+    and every UNKNOWN repo with its error
+  - A closing line giving the READY, NOT_READY and UNKNOWN counts (#3119)
+
+Exit codes: 0 every audited repo READY; 2 any repo NOT_READY or UNKNOWN;
+1 the audit itself failed.
 
 Issue: #1128 | Related: #1131 (architectural correction), #1124 (protection)
 """
@@ -311,6 +316,12 @@ def main(argv: list[str] | None = None) -> int:
 
         not_ready = by_verdict.get("NOT_READY", [])
         unknown = by_verdict.get("UNKNOWN", [])
+        # The closing line counts every repo audited, ready or not or
+        # undetermined (#3119).
+        tally = (
+            f"READY={len(by_verdict.get('READY', []))}, "
+            f"NOT_READY={len(not_ready)}, UNKNOWN={len(unknown)}"
+        )
         if not_ready or unknown:
             if not_ready:
                 print("\nREPOS NOT READY FOR AUTO-MERGE:", file=sys.stderr)
@@ -323,12 +334,16 @@ def main(argv: list[str] | None = None) -> int:
             alert.alert_operator(
                 what="auto-merge readiness audit found NOT_READY or UNKNOWN repos",
                 where="tools/audit_fleet_auto_merge_readiness.py:main",
-                cause=f"NOT_READY={len(not_ready)}, UNKNOWN={len(unknown)}",
+                cause=tally,
                 consequence="audit exited 2",
+            )
+            print(
+                f"\nNOT READY FOR AUTO-MERGE: {tally} (UNKNOWN: could not be determined).",
+                file=sys.stderr,
             )
             return 2
 
-        print("\nAll audited repos ready for auto-merge.")
+        print(f"\nAll audited repos ready for auto-merge: {tally}.")
         return 0
     except Exception as exc:  # noqa: BLE001
         cause = f"{type(exc).__name__}: {exc}"
