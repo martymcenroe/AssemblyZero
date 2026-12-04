@@ -12,7 +12,7 @@ Logs are in the primary checkout, `data/scratch-2026-12-04-d31/`.
 | 3043 after the fix | all eight files | 194 passed | `3043-after.txt` |
 | Audits | `test_fail_open_audit.py`, `test_gate_registry.py`, `test_audit_gate_hygiene_4248.py` | 108 passed | `audits.txt` |
 | Ruff | the 6 touched files and the 3 new ones | 17 findings on the branch and 17 at the base, all already in `orchestrator.py` and `verify_phases.py`; 0 in the new files | `ruff-branch.txt`, `ruff-main.txt` |
-| Full unit suite | `tests/unit/` | SUITE_PENDING | |
+| Full unit suite | `tests/unit/` | 17396 passed, 66 skipped, 7 deselected, 6 xfailed, 0 failed | |
 
 ## Existing tests rewritten to the identity form
 
