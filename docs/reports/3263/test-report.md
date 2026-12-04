@@ -43,4 +43,4 @@ The two new test files, the existing tests that load these modules (`tests/unit/
 
 ## Full unit suite
 
-`PYTHONUNBUFFERED=1 poetry run pytest tests/unit/ -q`: SUITE_RESULT_PENDING
+`PYTHONUNBUFFERED=1 poetry run pytest tests/unit/ -q`: exit 0; 16,967 passed, 0 failed, 66 skipped, 7 deselected, 6 xfailed in 693.75s.
