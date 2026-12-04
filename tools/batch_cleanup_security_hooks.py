@@ -11,10 +11,19 @@ For each repo:
 3. Cleans up empty directories and settings files
 4. Creates issue, branch, commit, push, PR
 
+Before any repository is listed or touched, the run verifies the global
+replacement in ~/.claude (settings.json, its PreToolUse entries and the hook
+scripts) and refuses if any check fails, for a dry run too (#3136).
+
+A run is a dry run unless --execute is given (see #3135). The source holds
+`git checkout`, a banned command, so the opt-in is --execute with the typed
+phrase from tools/_gate.py, `approve forbidden clean-security-hooks for <owner>`,
+asked once before any repository is touched.
+
 Usage:
-    poetry run python tools/batch_cleanup_security_hooks.py --dry-run
     poetry run python tools/batch_cleanup_security_hooks.py
     poetry run python tools/batch_cleanup_security_hooks.py --repo unleashed
+    poetry run python tools/batch_cleanup_security_hooks.py --execute
 """
 
 import argparse
@@ -29,6 +38,12 @@ from assemblyzero.core.projects_root import locate_repo, projects_roots
 
 # Optional single-root test override; None reads assemblyzero.core.projects_root.projects_roots().
 PROJECTS_ROOT: Path | None = None
+
+# Optional Claude-home test override; None means Path.home() / ".claude" (#3136).
+CLAUDE_HOME: Path | None = None
+
+# The operation token in the --execute gate phrase (tools/_gate.py; see #3135).
+OPERATION = "clean-security-hooks"
 
 # Hook files being removed (now global)
 HOOK_FILES_TO_REMOVE = ["secret-guard.sh", "bash-gate.sh"]
@@ -101,6 +116,37 @@ def repo_has_hooks_to_clean(repo_path: Path) -> bool:
     return any((hooks_dir / f).exists() for f in HOOK_FILES_TO_REMOVE)
 
 
+def stage_changed_paths(repo_path: Path, relpaths: list[str]) -> list[str]:
+    """Stage exactly ``relpaths`` (repo-relative), deletions included (#3134).
+
+    A path neither on disk nor in the index is left out: ``git add -A --``
+    refuses it ("pathspec did not match"), and it holds nothing to stage (a
+    hook file that was never tracked and has been deleted). Returns the paths
+    passed to ``git add``; an empty list means nothing was staged.
+    """
+    present = []
+    for rel in relpaths:
+        if (repo_path / rel).exists() or run(["git", "ls-files", "--", rel], cwd=str(repo_path)).stdout.strip():
+            present.append(rel)
+    if present:
+        run(["git", "add", "-A", "--", *present], cwd=str(repo_path))
+    return present
+
+
+def has_staged_changes(repo_path: Path, relpaths: list[str]) -> bool:
+    """True when the index differs from HEAD at ``relpaths`` (#3134)."""
+    if not relpaths:
+        return False
+    result = run(
+        ["git", "diff", "--cached", "--quiet", "--", *relpaths], cwd=str(repo_path), check=False
+    )
+    if result.returncode not in (0, 1):
+        raise RuntimeError(
+            f"Command failed: git diff --cached --quiet in {repo_path}\nstderr: {result.stderr}"
+        )
+    return result.returncode == 1
+
+
 def _validate_settings_json(repo_path: Path) -> None:
     """Validate .claude/settings.json parses cleanly before deleting hook files."""
     settings_path = repo_path / ".claude" / "settings.json"
@@ -119,6 +165,88 @@ def _validate_settings_json(repo_path: Path) -> None:
             repo=str(repo_path),
         )
         raise ValueError(msg) from exc
+
+
+def _walk_pre_tool_use(settings: dict) -> list[tuple[dict, list[dict], list[dict]]]:
+    """Walk hooks.PreToolUse[*].hooks[*].command, matching by hook file name (#3136).
+
+    For each block: (block, the entries naming none of HOOK_FILES_TO_REMOVE,
+    the entries naming one). The one walk clean_settings_json and
+    verify_global_security_hooks share.
+    """
+    walked = []
+    for block in settings.get("hooks", {}).get("PreToolUse", []):
+        kept: list[dict] = []
+        matched: list[dict] = []
+        for entry in block.get("hooks", []):
+            if any(hf in entry.get("command", "") for hf in HOOK_FILES_TO_REMOVE):
+                matched.append(entry)
+            else:
+                kept.append(entry)
+        walked.append((block, kept, matched))
+    return walked
+
+
+def verify_global_security_hooks(claude_home: Path | None = None) -> None:
+    """Refuse unless the global replacement for every hook being removed is in place (#3136).
+
+    Checks the Claude home (the argument, else CLAUDE_HOME, else ~/.claude):
+    settings.json parses; its PreToolUse names each of HOOK_FILES_TO_REMOVE;
+    hooks/<name> is a file. Every failed check is collected and named in one
+    RuntimeError, after an ERROR: line on stderr and an operator alert.
+    """
+    if claude_home is not None:
+        home = claude_home
+    elif CLAUDE_HOME is not None:
+        home = CLAUDE_HOME
+    else:
+        home = Path.home() / ".claude"
+    settings_path = home / "settings.json"
+    failures: list[str] = []
+
+    settings = None
+    try:
+        settings = json.loads(settings_path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError) as exc:
+        failures.append(f"{settings_path} is missing or unparseable ({type(exc).__name__}: {exc})")
+
+    if settings is not None:
+        try:
+            registered = {
+                hf
+                for _block, _kept, matched in _walk_pre_tool_use(settings)
+                for entry in matched
+                for hf in HOOK_FILES_TO_REMOVE
+                if hf in entry.get("command", "")
+            }
+        except (AttributeError, TypeError) as exc:
+            failures.append(
+                f"{settings_path} hooks.PreToolUse is not a list of blocks with hook entries "
+                f"({type(exc).__name__}: {exc})"
+            )
+        else:
+            for hf in HOOK_FILES_TO_REMOVE:
+                if hf not in registered:
+                    failures.append(f"{settings_path}: no hooks.PreToolUse command names {hf}")
+
+    for hf in HOOK_FILES_TO_REMOVE:
+        script = home / "hooks" / hf
+        if not script.is_file():
+            failures.append(f"{script} is not a file")
+
+    if failures:
+        msg = (
+            "ERROR: the global security hooks are not in place; refusing to remove any "
+            "per-repo copy: " + "; ".join(failures)
+        )
+        print(msg, file=sys.stderr)
+        alert.alert_operator(
+            what="Global security hooks not verified in batch_cleanup_security_hooks",
+            where="tools/batch_cleanup_security_hooks.py:verify_global_security_hooks",
+            cause=msg,
+            consequence="refused to remove any per-repo hook; raised RuntimeError",
+        )
+        raise RuntimeError(msg)
 
 
 def clean_settings_json(repo_path: Path) -> bool:
@@ -145,21 +273,14 @@ def clean_settings_json(repo_path: Path) -> bool:
         raise ValueError(msg) from exc
 
     hooks = settings.get("hooks", {})
-    pre_tool_use = hooks.get("PreToolUse", [])
     modified = False
 
-    # Filter out security hook entries from each matcher block
+    # Filter out security hook entries from each matcher block (the shared walk, #3136)
     cleaned_pre_tool_use = []
-    for block in pre_tool_use:
+    for block, cleaned_hooks, matched in _walk_pre_tool_use(settings):
         block_hooks = block.get("hooks", [])
 
-        # Remove entries referencing our hook files
-        cleaned_hooks = [
-            h for h in block_hooks
-            if not any(hf in h.get("command", "") for hf in HOOK_FILES_TO_REMOVE)
-        ]
-
-        if len(cleaned_hooks) != len(block_hooks):
+        if matched:
             modified = True
 
         # Keep the block only if it still has hooks
@@ -301,12 +422,15 @@ def cleanup_repo(
     if claude_dir.exists() and not any(claude_dir.iterdir()):
         claude_dir.rmdir()
 
-    # Stage and commit
-    run(["git", "add", "-A", ".claude/"], cwd=str(repo_path))
+    # Stage and commit only the paths this tool changed, by name (#3134): any
+    # other work under .claude/ (a concurrent session's) stays out of the commit.
+    changed = [f".claude/hooks/{name}" for name in removed_files]
+    if settings_cleaned:
+        changed.append(".claude/settings.json")
+    staged = stage_changed_paths(repo_path, changed)
 
-    # Check if there are actually changes to commit
-    status = run(["git", "status", "--porcelain"], cwd=str(repo_path))
-    if not status.stdout.strip():
+    # Check if the named paths actually changed anything
+    if not has_staged_changes(repo_path, staged):
         run(["git", "checkout", default_branch], cwd=str(repo_path))
         run(["git", "branch", "-d", branch_name], cwd=str(repo_path))
         return "SKIP (no changes after cleanup)"
@@ -319,7 +443,7 @@ def cleanup_repo(
         f"Upstream: AssemblyZero #872\n\n"
         f"Co-Authored-By: Claude Opus 4.6 <noreply@anthropic.com>"
     )
-    run(["git", "commit", "-m", commit_msg], cwd=str(repo_path))
+    run(["git", "commit", "-m", commit_msg, "--", *staged], cwd=str(repo_path))
 
     # Push
     run(["git", "push", "-u", "origin", "HEAD"], cwd=str(repo_path))
@@ -332,7 +456,7 @@ def cleanup_repo(
         f"- Global hooks in `~/.claude/hooks/` provide protection fleet-wide\n\n"
         f"Closes #{issue_number}\n\n"
         f"## Test plan\n\n"
-        f"- [ ] Verify global hooks fire on blocked patterns (e.g. `cat .env`)\n\n"
+        f"- [ ] Global registration was verified by the tool before removal (see the run's output)\n\n"
         f"Generated with [Claude Code](https://claude.com/claude-code)"
     )
     result = run([
@@ -355,14 +479,34 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(description="Batch cleanup per-repo security hooks")
     parser.add_argument("--owner", default="martymcenroe", help="GitHub owner")
-    parser.add_argument("--dry-run", action="store_true",
-                        help="Show what would be done without making changes")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--execute", action="store_true",
+                      help="Make the changes (asks for a typed confirmation phrase); "
+                           "without it nothing is changed")
+    mode.add_argument("--dry-run", action="store_true",
+                      help="Accepted alias for the default dry run")
     parser.add_argument("--repo", help="Clean a single repo (for testing)")
     args = parser.parse_args(argv)
+    dry_run = not args.execute
 
-    print(f"Security Hook Cleanup -- {'DRY RUN' if args.dry_run else 'LIVE'}")
+    banner = "DRY RUN (default; pass --execute to make changes)" if dry_run else "EXECUTE"
+    print(f"Security Hook Cleanup -- {banner}")
     print(f"Owner: {args.owner}")
     print()
+
+    # #3136: verify the global replacement once, before any repository is listed
+    # or touched, for a dry run as well as a live one. It has already written
+    # the ERROR: line and alerted the operator; main prints nothing further.
+    try:
+        verify_global_security_hooks()
+    except RuntimeError:
+        return 1
+
+    if args.execute:
+        # see #3135: the typed phrase, once, after the global check and before
+        # any repository is touched; a wrong phrase or EOF exits 2 from the gate.
+        import _gate
+        _gate.require_confirmation(OPERATION, args.owner)
 
     if args.repo:
         repos = [args.repo]
@@ -381,7 +525,7 @@ def main(argv: list[str] | None = None) -> int:
 
         print(f"  [{repo_name}] Processing...")
         try:
-            status = cleanup_repo(args.owner, repo_name, args.dry_run)
+            status = cleanup_repo(args.owner, repo_name, dry_run)
             results[repo_name] = status
             print(f"  [{repo_name}] {status}")
         except Exception as e:  # noqa: BLE001

@@ -6,11 +6,14 @@ As of #872, secret-guard.sh and bash-gate.sh are registered globally in
 is no longer needed. Use batch_cleanup_security_hooks.py to remove stale
 per-repo copies.
 
-This script is kept for reference only. Do not run it.
+This script is kept for reference only. Run as a script, it refuses: it
+prints a DEPRECATED error to stderr and exits 1 before parsing any argument,
+cloning, or calling git or gh (#3137). main() stays importable so its tests
+still drive it.
 
-Original usage:
-    poetry run python tools/batch_deploy_hooks.py --owner martymcenroe --dry-run
-    poetry run python tools/batch_deploy_hooks.py --owner martymcenroe
+Usage: none. Running the script is refused (#3137). main() itself is a dry
+run unless --execute is given, which asks for the typed phrase
+`approve forbidden deploy-hooks for <owner>` from tools/_gate.py (see #3135).
 """
 
 import argparse
@@ -28,6 +31,9 @@ from assemblyzero.core.projects_root import REPO_ROOT, locate_repo, projects_roo
 PROJECTS_ROOT: Path | None = None
 ASSEMBLY_ZERO = REPO_ROOT
 HOOKS_SOURCE = ASSEMBLY_ZERO / ".claude" / "hooks"
+
+# The operation token in the --execute gate phrase (tools/_gate.py; see #3135).
+OPERATION = "deploy-hooks"
 
 # Already patched -- skip these
 ALREADY_PATCHED = {"AssemblyZero", "Aletheia", "Talos", "Hermes", "Agora"}
@@ -64,6 +70,22 @@ def run(cmd: list[str], cwd: str | None = None, check: bool = True) -> subproces
             f"stderr: {result.stderr}\nstdout: {result.stdout}"
         )
     return result
+
+
+def stage_changed_paths(repo_path: Path, relpaths: list[str]) -> list[str]:
+    """Stage exactly ``relpaths`` (repo-relative), deletions included (#3134).
+
+    A path neither on disk nor in the index is left out: ``git add -A --``
+    refuses it ("pathspec did not match"), and it holds nothing to stage.
+    Returns the paths passed to ``git add``; an empty list stages nothing.
+    """
+    present = []
+    for rel in relpaths:
+        if (repo_path / rel).exists() or run(["git", "ls-files", "--", rel], cwd=str(repo_path)).stdout.strip():
+            present.append(rel)
+    if present:
+        run(["git", "add", "-A", "--", *present], cwd=str(repo_path))
+    return present
 
 
 def list_repos(owner: str) -> list[str]:
@@ -216,6 +238,13 @@ def generate_settings_json(existing_settings: dict | None) -> dict:
 
 def deploy_to_repo(owner: str, repo_name: str, dry_run: bool) -> str:
     """Deploy hooks to a single repo. Returns status string."""
+    if dry_run:
+        # #3137: a dry run never clones. Locate the repo the way ensure_cloned does.
+        roots = [PROJECTS_ROOT] if PROJECTS_ROOT is not None else projects_roots()
+        local_path = locate_repo(repo_name, roots=roots)
+        if not (local_path.exists() and (local_path / ".git").exists()):
+            return "WOULD DEPLOY (not cloned; a dry run does not clone)"
+
     repo_path = ensure_cloned(owner, repo_name)
 
     # Check if already fully patched
@@ -282,8 +311,12 @@ def deploy_to_repo(owner: str, repo_name: str, dry_run: bool) -> str:
         encoding="utf-8"
     )
 
-    # Stage and commit
-    run(["git", "add", ".claude/"], cwd=str(repo_path))
+    # Stage and commit only the paths this tool wrote, by name (#3134): any
+    # other work under .claude/ (a concurrent session's) stays out of the commit.
+    staged = stage_changed_paths(
+        repo_path,
+        [f".claude/hooks/{name}" for name in HOOK_FILES] + [".claude/settings.json"],
+    )
 
     commit_msg = (
         f"fix: deploy security hooks (close #{issue_number})\n\n"
@@ -293,7 +326,7 @@ def deploy_to_repo(owner: str, repo_name: str, dry_run: bool) -> str:
         f"Upstream: AssemblyZero #696, #697\n\n"
         f"Co-Authored-By: Claude Opus 4.6 <noreply@anthropic.com>"
     )
-    run(["git", "commit", "-m", commit_msg], cwd=str(repo_path))
+    run(["git", "commit", "-m", commit_msg, "--", *staged], cwd=str(repo_path))
 
     # Push
     run(["git", "push", "-u", "origin", "HEAD"], cwd=str(repo_path))
@@ -330,14 +363,26 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(description="Batch deploy security hooks")
     parser.add_argument("--owner", default="martymcenroe", help="GitHub owner")
-    parser.add_argument("--dry-run", action="store_true",
-                        help="Show what would be done without making changes")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--execute", action="store_true",
+                      help="Make the changes (asks for a typed confirmation phrase); "
+                           "without it nothing is changed")
+    mode.add_argument("--dry-run", action="store_true",
+                      help="Accepted alias for the default dry run")
     parser.add_argument("--repo", help="Deploy to a single repo (for testing)")
     args = parser.parse_args(argv)
+    dry_run = not args.execute
 
-    print(f"Batch Hook Deployment -- {'DRY RUN' if args.dry_run else 'LIVE'}")
+    banner = "DRY RUN (default; pass --execute to make changes)" if dry_run else "EXECUTE"
+    print(f"Batch Hook Deployment -- {banner}")
     print(f"Owner: {args.owner}")
     print()
+
+    if args.execute:
+        # see #3135: the typed phrase, once, before any repository is touched;
+        # a wrong phrase or EOF exits 2 from the gate.
+        import _gate
+        _gate.require_confirmation(OPERATION, args.owner)
 
     if args.repo:
         repos = [args.repo]
@@ -356,7 +401,7 @@ def main(argv: list[str] | None = None) -> int:
 
         print(f"  [{repo_name}] Processing...")
         try:
-            status = deploy_to_repo(args.owner, repo_name, args.dry_run)
+            status = deploy_to_repo(args.owner, repo_name, dry_run)
             results[repo_name] = status
             print(f"  [{repo_name}] {status}")
         except Exception as e:  # noqa: BLE001
@@ -405,5 +450,15 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+def refuse_deprecated() -> int:
+    """The script entry of a deprecated tool: refuse, run nothing (#3137)."""
+    print(
+        "ERROR: batch_deploy_hooks.py is DEPRECATED (#872); "
+        "use batch_cleanup_security_hooks.py",
+        file=sys.stderr,
+    )
+    return 1
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(refuse_deprecated())
