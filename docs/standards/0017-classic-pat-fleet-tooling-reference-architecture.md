@@ -140,7 +140,7 @@ Two reasons:
 ### Reference implementation
 
 - `tools/_gate.py` — the `require_confirmation()` function
-- `tests/test_gate.py` — coverage for correct-phrase / wrong-phrase / EOF / log-truncation / multi-target / stdin fallback / log-dir-auto-creation
+- `tests/unit/test_gate_tool.py` — coverage for correct-phrase / wrong-phrase / EOF / log-truncation / multi-target / stdin fallback / log-dir-auto-creation
 - `docs/audits/0853-fleet-mutation-flag-audit-2026-05-23.md` — fleet-wide audit verifying compliance (per AZ #1230)
 
 ### Migration path for existing tools
