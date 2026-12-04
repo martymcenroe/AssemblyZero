@@ -102,7 +102,7 @@ class TestTheStageNoLongerHaltsOnIt:
             "repo_root": str(seed_base),
             "lld_content": "## 2.1 Files\n",
             "files_to_modify": [dict(spec) for spec in RUN_26_PLAN],
-            "test_files": ["tests/unit/test_collector.py"],
+            "test_files": ["tests/unit/test_config.py"],
             "iteration_count": 0,
             "audit_dir": str(seed_base / "audit"),
         }

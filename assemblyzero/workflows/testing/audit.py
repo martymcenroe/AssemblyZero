@@ -381,7 +381,7 @@ def parse_pytest_output(output: str) -> dict:
         "failed": 0,
         "errors": 0,
         "skipped": 0,
-        "coverage": 0.0,
+        "coverage": None,
         "test_names": [],
     }
 

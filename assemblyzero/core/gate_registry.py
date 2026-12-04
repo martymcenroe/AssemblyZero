@@ -557,7 +557,9 @@ GATE_REGISTRY: tuple[Gate, ...] = (
         # missing required cleanup state keys in N9) now route to HALT instead
         # of raising CleanupError.
         + _s(f"{_TS}/nodes/cleanup.py::stop_after_document::return", 0)
-        + _s(f"{_TS}/nodes/cleanup.py::cleanup::return", 0),
+        + _s(f"{_TS}/nodes/cleanup.py::cleanup::return", 0)
+        # #4300: N4 stops loudly when a listed test file is missing or unreadable.
+        + _s(f"{_TS}/nodes/implementation/orchestrator.py::implement_code::return", 3, 4),
     ),
     Gate(
         "infra.missing_spec", "impl", JUDGES_INFRASTRUCTURE, ACTION_HALT,
@@ -1220,7 +1222,9 @@ GATE_REGISTRY: tuple[Gate, ...] = (
         "impl.runner_unavailable", "impl", JUDGES_INFRASTRUCTURE, ACTION_HALT,
         "Runner unavailable",
         _s(f"{_TS}/nodes/verify_phases.py::_verify_red_non_pytest::return", 1)
-        + _s(f"{_TS}/nodes/verify_phases.py::_verify_green_non_pytest::return", 0),
+        + _s(f"{_TS}/nodes/verify_phases.py::_verify_green_non_pytest::return", 0)
+        # #4309: N3 and N5 catch RunnerError from runner.run_tests and route to HALT.
+        + _s(f"{_TS}/nodes/verify_phases.py::_halt_runner_failed::return", 0),
     ),
     Gate(
         "impl.branch_exists", "impl", JUDGES_INFRASTRUCTURE, ACTION_HALT,

@@ -54,7 +54,10 @@ from assemblyzero.workflows.testing.nodes.implementation.parsers import (
 )
 from assemblyzero.core.seats import resolve
 from assemblyzero.workflows.testing.state import TestingWorkflowState
-from assemblyzero.workflows.testing.symbol_validator import validate_test_imports
+from assemblyzero.workflows.testing.symbol_validator import (
+    SymbolCheckError,
+    validate_test_imports,
+)
 
 #: Cap on how many uncovered lines to name in one request. Beyond this the
 #: prompt stops being a specific instruction and becomes a wish.
@@ -801,7 +804,14 @@ def augment_tests_for_coverage(state: TestingWorkflowState) -> dict[str, Any]:
             # and a regeneration that loses one trades a coverage point for a
             # real test.
             candidate = existing.rstrip() + "\n\n\n" + addition.strip() + "\n"
-            problems = _candidate_failures(candidate, test_path, repo_root)
+            try:
+                problems = _candidate_failures(candidate, test_path, repo_root)
+            except SymbolCheckError as err:
+                # #4310: symbol check failure halts through HALT rather than escaping
+                return _halt_augment_cannot_run(
+                    f"symbol validation for {test_path.name} failed "
+                    f"({type(err).__name__}): {err}; the suite is unchanged"
+                )
             if not problems:
                 merged = candidate
                 break
@@ -829,6 +839,8 @@ def augment_tests_for_coverage(state: TestingWorkflowState) -> dict[str, Any]:
     # access violation` under a null-buffer mock of the native call) is not
     # a test at all. Appended unverified, they became the contract and N4
     # was sent to fix collector.py for failures no edit of it can touch.
+    from assemblyzero.workflows.testing.nodes.verify_phases import PhaseStepError
+
     coverage_module = state.get("coverage_module") or None
     try:
         vetted = _keep_passing_additions(
@@ -839,6 +851,14 @@ def augment_tests_for_coverage(state: TestingWorkflowState) -> dict[str, Any]:
         test_path.write_text(existing, encoding="utf-8")
         return _halt_augment_cannot_run(
             f"{err}; the additions are removed and the suite is as it was"
+        )
+    except PhaseStepError as err:
+        # #4310: run_pytest failure halts through HALT rather than escaping
+        test_path.write_text(existing, encoding="utf-8")
+        return _halt_augment_cannot_run(
+            f"vetting pytest run for {test_path.name} failed "
+            f"({type(err).__name__}): {err}; the additions are removed and "
+            f"the suite is as it was"
         )
     except AugmentInvariantBroken:
         test_path.write_text(existing, encoding="utf-8")
@@ -900,7 +920,16 @@ def augment_tests_for_coverage(state: TestingWorkflowState) -> dict[str, Any]:
                 "additions that passed"
             )
         candidate = base + "\n\n\n" + repaired.strip() + "\n"
-        problems = _candidate_failures(candidate, test_path, repo_root)
+        try:
+            problems = _candidate_failures(candidate, test_path, repo_root)
+        except SymbolCheckError as err:
+            # #4310: symbol check failure halts through HALT rather than escaping
+            _restore_passing(test_path, existing, kept)
+            return _halt_augment_cannot_run(
+                f"repair symbol validation for {test_path.name} failed "
+                f"({type(err).__name__}): {err}; the suite keeps only the "
+                f"additions that passed"
+            )
         if problems:
             _restore_passing(test_path, existing, kept)
             return _halt_augment_spent(
@@ -916,6 +945,14 @@ def augment_tests_for_coverage(state: TestingWorkflowState) -> dict[str, Any]:
             _restore_passing(test_path, existing, kept)
             return _halt_augment_cannot_run(
                 f"{err}; the suite keeps only the first pass's additions that passed"
+            )
+        except PhaseStepError as err:
+            # #4310: run_pytest failure halts through HALT rather than escaping
+            _restore_passing(test_path, existing, kept)
+            return _halt_augment_cannot_run(
+                f"repair vetting pytest run for {test_path.name} failed "
+                f"({type(err).__name__}): {err}; the suite keeps only the "
+                f"first pass's additions that passed"
             )
         except AugmentInvariantBroken:
             _restore_passing(test_path, existing, kept)
