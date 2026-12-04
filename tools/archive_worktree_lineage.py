@@ -29,7 +29,9 @@ worktree's environment depends on the platform's measured config (#4498):
 
 With `--evict-venv` the tool warns first and refuses while any other process
 runs from the worktree or from the worktree's cached Poetry environment,
-naming it (#3614, #3626, #4498).
+naming it (#3614, #3626, #4498). A process that only reads this tool's own
+output pipe, such as `tail` in `... --evict-venv 2>&1 | tail`, is not counted
+(#4894).
 
 It deletes nothing (#3558). It used to clean the worktree's caches first,
 with `shutil.rmtree`, and the shell guard reads that token and refused the
@@ -42,7 +44,9 @@ the worktree anyway.
 from __future__ import annotations
 
 import argparse
+import os
 import shutil
+import stat
 import subprocess
 import sys
 from datetime import datetime
@@ -242,6 +246,62 @@ def _own_lineage() -> set[int]:
     return pids
 
 
+def _own_output_pipes() -> set[tuple[int, int]]:
+    """The pipes on this process's stdout and stderr, as ``(st_dev, st_ino)`` (#4894).
+
+    Empty when neither fd 1 nor fd 2 is a pipe (a terminal, a file, or closed).
+    """
+    pipes: set[tuple[int, int]] = set()
+    for fd in (1, 2):
+        try:
+            info = os.fstat(fd)
+        except OSError:
+            # A closed fd has no reader to exclude.
+            continue
+        if stat.S_ISFIFO(info.st_mode):
+            pipes.add((info.st_dev, info.st_ino))
+    return pipes
+
+
+def _pipes_read_by(pid: int) -> set[tuple[int, int]]:
+    """Every pipe process ``pid`` holds open for reading, as ``(st_dev, st_ino)`` (#4894).
+
+    Reads ``/proc/<pid>/fd`` (the pipe's identity) and ``/proc/<pid>/fdinfo``
+    (whether the fd reads). Raises ``psutil.Error`` when the table cannot be
+    read -- a permission error, a platform with no ``/proc`` fd table, or a
+    process that is gone -- so the caller can keep the process as busy.
+    """
+    import psutil
+
+    proc_dir = Path("/proc") / str(pid)
+    try:
+        fds = os.listdir(proc_dir / "fd")
+    except FileNotFoundError as exc:
+        if not Path("/proc/self/fd").is_dir():
+            raise psutil.AccessDenied(pid, msg="this platform has no /proc fd table") from exc
+        raise psutil.NoSuchProcess(pid, msg=f"{proc_dir} is gone: {exc}") from exc
+    except OSError as exc:
+        raise psutil.AccessDenied(pid, msg=f"cannot list {proc_dir / 'fd'}: {exc}") from exc
+    pipes: set[tuple[int, int]] = set()
+    for fd in fds:
+        try:
+            info = os.stat(proc_dir / "fd" / fd)
+            if not stat.S_ISFIFO(info.st_mode):
+                continue
+            fdinfo = (proc_dir / "fdinfo" / fd).read_text(encoding="ascii")
+        except FileNotFoundError:
+            # The fd closed after the listing: it holds no pipe now.
+            continue
+        except OSError as exc:
+            raise psutil.AccessDenied(pid, msg=f"cannot read fd {fd}: {exc}") from exc
+        flags = [line.split()[1] for line in fdinfo.splitlines() if line.startswith("flags:")]
+        if len(flags) != 1:
+            raise psutil.AccessDenied(pid, msg=f"fd {fd} has no single flags line in fdinfo")
+        if (int(flags[0], 8) & os.O_ACCMODE) in (os.O_RDONLY, os.O_RDWR):
+            pipes.add((info.st_dev, info.st_ino))
+    return pipes
+
+
 def _path_under(candidate: str, root: str) -> bool:
     """Whether ``candidate`` equals ``root`` or lies beneath it."""
     normalized = str(candidate).lower().rstrip("\\/")
@@ -307,6 +367,13 @@ def processes_using(worktree_path: Path) -> list[tuple[int, str]]:
     cached Poetry environment paths because on Linux a venv's `bin/python` is a
     symlink to the system interpreter, so `/proc/<pid>/exe` resolves outside the
     venv while `cmdline` names `<env>/bin/python` or `<env>/bin/<script>`.
+
+    Skips the reader of this tool's own output (#4894): a process whose only
+    tie is a `cwd` in the worktree and that holds the read end of the pipe on
+    this tool's fd 1 or fd 2 -- `tail` in `... --evict-venv 2>&1 | tail`, a
+    sibling in the same shell pipeline, not an ancestor. When that cannot be
+    decided (its fd table cannot be read), the process stays on the list and
+    its entry says so.
     """
     import psutil
 
@@ -318,24 +385,37 @@ def processes_using(worktree_path: Path) -> list[tuple[int, str]]:
     ]
     all_roots = [worktree_root, *env_roots]
     mine = _own_lineage()
+    own_pipes = _own_output_pipes()
     found: list[tuple[int, str]] = []
     for proc in psutil.process_iter(["pid", "name", "exe", "cwd", "cmdline"]):
         info = proc.info
         if info["pid"] in mine:
             continue
-        places = [place for place in (info.get("exe"), info.get("cwd")) if place]
-        if any(_path_under(place, root) for place in places for root in all_roots):
-            found.append((info["pid"], info.get("name") or "?"))
+        exe = info.get("exe")
+        cwd = info.get("cwd")
+        cmdline = [arg for arg in (info.get("cmdline") or ()) if arg]
+        runs_from = bool(exe) and any(_path_under(exe, root) for root in all_roots)
+        runs_from = runs_from or any(
+            _path_under(arg, env_root) for arg in cmdline for env_root in env_roots
+        )
+        sits_in = bool(cwd) and any(_path_under(cwd, root) for root in all_roots)
+        if not (runs_from or sits_in):
             continue
-        if env_roots:
-            cmdline = info.get("cmdline") or ()
-            if any(
-                _path_under(arg, env_root)
-                for arg in cmdline
-                if arg
-                for env_root in env_roots
-            ):
-                found.append((info["pid"], info.get("name") or "?"))
+        name = info.get("name") or "?"
+        names_a_root = any(_path_under(arg, root) for arg in cmdline for root in all_roots)
+        if own_pipes and not runs_from and not names_a_root:
+            try:
+                reads_my_output = bool(_pipes_read_by(info["pid"]) & own_pipes)
+            except psutil.Error as exc:
+                # #4894 R3: undecided is busy, and the refusal says why.
+                name = (
+                    f"{name}; could not check whether it only reads this tool's output pipe: "
+                    f"{type(exc).__name__}: {exc}"
+                )
+            else:
+                if reads_my_output:
+                    continue
+        found.append((info["pid"], name))
     return found
 
 
