@@ -195,7 +195,7 @@ Every night, for every repository of the owner that is neither a fork nor archiv
 | **Trigger** | Daily at 5:45 AM local (Central), ten minutes before the universal CLAUDE.md backup |
 | **Wrapper, script and registration script** | In a private repository |
 | **Log (JSONL, one line per repository)** | `C:\Users\mcwiz\Projects\.agy-rules-nightly.jsonl` |
-| **Wrapper log** | `C:\Users\mcwiz\Projects\.agy-rules-nightly-wrapper.log` |
+| **Wrapper log** | `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\.agy-rules-nightly-wrapper.log` |
 
 Statuses logged: `ok`, `landed`, `skipped` (with the reason) and `error`. A failure on one repository is logged and the run continues to the next. Registration follows the same rules as above.
 

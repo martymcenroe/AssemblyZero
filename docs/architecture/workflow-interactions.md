@@ -27,7 +27,7 @@ Each stage writes its output to the lineage directory. The next stage reads from
 | Stage | Reads | Writes | Gate |
 |-------|-------|--------|------|
 | Issue | `ideas/active/*.md` | `lineage/active/N/issue-brief.md` | Human approval |
-| Requirements | Issue brief + RAG context | `lineage/active/N/lld.md` | Gemini APPROVE |
+| Requirements | Issue brief + codebase context (Tiphys interface map) | `lineage/active/N/lld.md` | Gemini APPROVE |
 | Impl Spec | LLD + codebase context | `lineage/active/N/implementation-spec.md` | Human approval |
 | TDD | Impl spec + codebase context | Code + tests + reports | Gemini APPROVE |
 | Merge | PR approved | `lineage/done/N/` (archived) | Human merge |
@@ -52,7 +52,7 @@ graph LR
 - Checkpoints are stored in `.assemblyzero/checkpoints/`
 - Each workflow invocation gets a unique thread ID
 - On resume, the workflow picks up from the last completed node
-- State includes: all node outputs, RAG results, Gemini verdicts, iteration counts
+- State includes: all node outputs, Gemini verdicts, iteration counts
 
 ## Workflow-to-Persona Dependencies
 
@@ -75,7 +75,7 @@ graph TB
 
     subgraph ReqWF["Requirements Workflow"]
         R_Load["Load Issue"]
-        R_Lib["Librarian Node"]
+        R_Lib["Librarian Node<br/>(retired, ADR-0223)"]
         R_Analyze["Analyze Codebase"]
         R_Design["Designer Node"]
         R_Review["Gemini Review"]
@@ -91,7 +91,7 @@ graph TB
 
     subgraph SpecWF["Impl Spec Workflow"]
         S_Load["Load LLD"]
-        S_Hex["Hex Query"]
+        S_Hex["Hex Query<br/>(retired, ADR-0223)"]
         S_Draft["Draft Spec"]
         S_Validate["Validate"]
         S_Gate["Human Gate"]
@@ -104,7 +104,7 @@ graph TB
 
     subgraph TDDWF["TDD Workflow"]
         T_Load["Load Spec"]
-        T_Hex["Hex Query"]
+        T_Hex["Hex Query<br/>(retired, ADR-0223)"]
         T_Scaffold["Scaffold Tests"]
         T_Implement["Implement"]
         T_Test["Run Tests"]

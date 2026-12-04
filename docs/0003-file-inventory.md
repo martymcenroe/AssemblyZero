@@ -71,15 +71,15 @@
 | `0203-git-worktree-isolation.md` | Stable | Multi-agent safety |
 | `0204-janitor-probe-plugin-system.md` | Stable | Janitor probe registry pattern |
 | `0204-single-identity-orchestration-superseded.md` | Legacy | Agent identity (superseded by 0204-janitor) |
-| `0205-rag-librarian.md` | Stable | RAG retrieval for LLD context |
+| `0205-rag-librarian.md` | Superseded (ADR-0223) | RAG retrieval for LLD context |
 | `0205-test-first-philosophy-superseded.md` | Legacy | Quality approach (superseded by 0205-rag) |
 | `0206-bidirectional-sync-architecture.md` | Stable | Cross-project propagation |
 | `0207-llm-team-coverage-targets.md` | Stable | LLM team coverage targets |
 | `0208-llm-invocation-strategy.md` | Stable | LLM invocation patterns |
 | `0209-playwright-persistent-context-for-extensions.md` | Stable | Playwright browser context |
 | `0210-discworld-persona-convention.md` | Stable | Persona naming rules |
-| `0211-rag-architecture.md` | Stable | RAG architecture (Brutha foundation) |
-| `0212-local-only-embeddings.md` | Stable | Local-only embeddings policy |
+| `0211-rag-architecture.md` | Superseded (ADR-0223) | RAG architecture (Brutha foundation) |
+| `0212-local-only-embeddings.md` | Superseded (ADR-0223) | Local-only embeddings policy |
 | `0213-aws-multi-app-cost-separation.md` | Stable | AWS account/cost separation across apps |
 | `0214-fleet-wide-workflow-permissions-enforcement.md` | Stable | Workflow permissions enforcement fleet-wide |
 | `0215-claude-hook-locations.md` | Stable | Claude Code hook placement (global vs per-repo) |
@@ -244,7 +244,7 @@ These tools use `tools/_pat_session.classic_pat_session()` so the classic PAT ne
 
 | File | Status | Description |
 |------|--------|-------------|
-| `tools/rebuild_knowledge_base.py` | Stable | Rebuild ChromaDB vector store from source docs |
+| `tools/rebuild_knowledge_base.py` | Removed (ADR-0223) | Rebuilt the ChromaDB vector store from source docs; deleted with the RAG subsystem |
 | `tools/mine_verdict_patterns.py` | Stable | Analyze Gemini verdicts for template improvement |
 | `tools/modernize_dependencies.py` | Stable | Dependency modernization tool |
 
@@ -331,7 +331,7 @@ These tools live outside AZ but operate fleet-wide. The user invokes them from t
 | File | Status | Description |
 |------|--------|-------------|
 | `system-overview.md` | Stable | Persona map with layer diagram |
-| `data-flow.md` | Stable | Pipeline and RAG data flows |
+| `data-flow.md` | Stable | Pipeline data flows (the RAG flow is retired, ADR-0223) |
 | `workflow-interactions.md` | Stable | Workflow chaining and human gates |
 
 ---
@@ -372,13 +372,13 @@ These tools live outside AZ but operate fleet-wide. The user invokes them from t
 | Audits | 34 | 28 stable, 6 stubs |
 | Runbooks | 5 | All stable |
 | Architecture | 3 | All stable |
-| RAG subsystem | 14 | All stable |
+| RAG subsystem | 14 | Removed 2026-07-06 (ADR-0223); historical count |
 | Janitor workflow | 10 | All stable |
 | Tools | 36 | 34 stable, 2 beta |
 | Commands | 9 | All stable |
 | **Total Docs** | **132** | |
 | **Total Tools** | **36** | |
-| **Total Code (RAG + Janitor)** | **24** | |
+| **Total Code (RAG + Janitor)** | **24** | historical; the 14 RAG files were removed (ADR-0223) |
 
 ---
 
