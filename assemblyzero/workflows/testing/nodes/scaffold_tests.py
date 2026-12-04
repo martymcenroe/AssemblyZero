@@ -431,7 +431,7 @@ def _extract_impl_module(files_to_modify: list[dict] | None) -> str | None:
         change_type = file_info.get("change_type", "").lower()
 
         # Skip test files and __init__.py
-        if "test" in path.lower():
+        if _is_test_path(path):
             continue
         if path.endswith("__init__.py"):
             continue
@@ -445,7 +445,7 @@ def _extract_impl_module(files_to_modify: list[dict] | None) -> str | None:
         path = file_info.get("path", "")
         change_type = file_info.get("change_type", "").lower()
 
-        if "test" in path.lower():
+        if _is_test_path(path):
             continue
         if path.endswith("__init__.py"):
             continue
@@ -710,8 +710,22 @@ class ScaffoldImportError(ValueError):
 
 
 def _is_test_path(path: str) -> bool:
-    """A planned test file, by the rule `_extract_impl_module` uses."""
-    return "test" in path.lower()
+    """A planned test file: named `test_*` or `*_test.py`, or under a `tests` directory (#3082).
+
+    The scaffolder's one rule: both passes of `_extract_impl_module` skip
+    these, and `resolve_red_phase_imports` copies a name defined only in one
+    as a test helper. Reading the letters "test" anywhere in the path took
+    `latest.py`, `attestation.py` or anything under `src/fastest/` for a test,
+    so the red-phase import named the wrong module or none. A directory named
+    `test` or `__tests__` is not a `tests` directory under this rule.
+    """
+    p = path.replace("\\", "/").lower()
+    name = p.rsplit("/", 1)[-1]
+    return (
+        name.startswith("test_")
+        or name.endswith("_test.py")
+        or "tests" in p.split("/")[:-1]
+    )
 
 
 def _top_level_definitions(tree: ast.Module) -> dict[str, ast.stmt]:
