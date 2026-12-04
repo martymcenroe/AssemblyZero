@@ -506,11 +506,9 @@ def should_warn_missing_function(
         
         # All explicit references matched - no warning
         return False
-    
-    # No explicit function reference - check if it's approach-style
-    is_approach, _ = is_approach_mitigation(mitigation_text)
-    
-    # If approach-style or plain description, don't warn
+
+    # No explicit function reference: approach-style or plain description,
+    # don't warn (#2989: the caller logs which; nothing is computed here)
     return False
 
 
@@ -1597,8 +1595,10 @@ def trace_mitigations_to_functions(
 
         # Issue #312: Use smart filtering to decide whether to warn
         if not matched_functions:
-            # No function match - check if we should warn
-            if should_warn_missing_function(mitigation, matched_functions):
+            # No keyword match - warn when an explicit reference is not among
+            # Section 2.4's functions (#2989: this passed `matched_functions`,
+            # which is always empty here, so no reference could be found)
+            if should_warn_missing_function(mitigation, normalized_functions):
                 warnings.append(
                     ValidationError(
                         severity=ValidationSeverity.WARNING,
