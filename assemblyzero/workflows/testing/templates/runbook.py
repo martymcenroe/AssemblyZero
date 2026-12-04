@@ -11,6 +11,8 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+from assemblyzero.workflows.testing.templates.wiki_page import lld_link_target
+
 logger = logging.getLogger(__name__)
 
 
@@ -133,6 +135,7 @@ def generate_runbook(
     issue_number: int,
     repo_root: Path,
     implementation_files: list[str] | None = None,
+    lld_path: str = "",
 ) -> Path:
     """Generate a runbook from LLD content.
 
@@ -142,6 +145,9 @@ def generate_runbook(
         issue_number: GitHub issue number.
         repo_root: Repository root path.
         implementation_files: List of implementation file paths.
+        lld_path: The run's LLD, absolute or relative to ``repo_root``
+            (#3068). Linked from Related Documents; empty, or outside
+            ``repo_root``, writes no LLD line.
 
     Returns:
         Path to generated runbook.
@@ -263,9 +269,11 @@ def generate_runbook(
         "## Related Documents",
         "",
         f"- [Issue #{issue_number}](https://github.com/issues/{issue_number})",
-        f"- [LLD-{issue_number:03d}](../lld/active/LLD-{issue_number:03d}.md)",
-        "",
     ])
+    lld_target = lld_link_target(lld_path, repo_root, runbooks_dir)
+    if lld_target:
+        content_parts.append(f"- [LLD-{issue_number:03d}]({lld_target})")
+    content_parts.append("")
 
     if implementation_files:
         content_parts.extend([

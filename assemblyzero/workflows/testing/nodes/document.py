@@ -360,6 +360,8 @@ def document(state: TestingWorkflowState) -> dict[str, Any]:
                 lld_content=lld_content,
                 issue_number=issue_number,
                 repo_root=repo_root,
+                # #3068: the canonical LLD, not lld_path (the spec here).
+                lld_path=state.get("original_lld_path", ""),
             )
             sidebar_updated = update_wiki_sidebar(wiki_path_obj)
         except Exception as e:
@@ -391,6 +393,7 @@ def document(state: TestingWorkflowState) -> dict[str, Any]:
                 issue_number=issue_number,
                 repo_root=repo_root,
                 implementation_files=implementation_files,
+                lld_path=state.get("original_lld_path", ""),
             )
         except Exception as e:
             raise _failed(issue_number, "the runbook", e) from e
