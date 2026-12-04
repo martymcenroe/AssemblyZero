@@ -21,10 +21,10 @@ from langgraph.checkpoint.serde import _msgpack as lg_msgpack
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 
 from assemblyzero.workflows.testing import framework_detector as fd
-from assemblyzero.workflows.testing.nodes.verify_phases import _resolve_framework_enum
 from assemblyzero.workflows.testing.runner_registry import (
     checkpoint_safe,
     get_framework_config,
+    resolve_framework,
 )
 
 FRAMEWORKS = list(fd.TestFramework)
@@ -43,8 +43,8 @@ def test_checkpoint_safe_config_holds_no_enum(framework):
 @pytest.mark.parametrize("framework", FRAMEWORKS)
 def test_every_reader_still_resolves_the_string(framework):
     config = checkpoint_safe(get_framework_config(framework))
-    assert _resolve_framework_enum(config) == framework
-    assert _resolve_framework_enum(get_framework_config(framework)) == framework, (
+    assert resolve_framework(config) == framework
+    assert resolve_framework(get_framework_config(framework)) == framework, (
         "a checkpoint written before #3708 still carries the enum and still loads"
     )
 

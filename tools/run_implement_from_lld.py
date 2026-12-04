@@ -1283,11 +1283,35 @@ def _write_status_file(
                 status_data["tokens_used"] = state["estimated_tokens_used"]
                 status_data["token_budget"] = state.get("token_budget", 0)
 
-            # Event timeline from audit trail
-            audit_file = Path(repo_root) / "docs/lineage/workflow-audit.jsonl"
-            if audit_file.exists():
+            # Event timeline from audit trail (#4306): read the canonical
+            # WORKFLOW_AUDIT_FILE that audit.py writes, never a stale copy.
+            from assemblyzero.workflows.testing import audit as testing_audit
+
+            audit_file = Path(repo_root) / testing_audit.WORKFLOW_AUDIT_FILE
+            if not audit_file.exists():
+                print(
+                    f"[implement] ERROR: workflow audit log not found at "
+                    f"{audit_file}; event timeline omitted",
+                    file=sys.stderr,
+                )
+            else:
+                try:
+                    raw_audit = audit_file.read_text(encoding="utf-8")
+                except OSError as audit_exc:
+                    msg = (
+                        f"cannot read workflow audit log {audit_file}: "
+                        f"{type(audit_exc).__name__}: {audit_exc}"
+                    )
+                    print(f"[implement] ERROR: {msg}", file=sys.stderr)
+                    raise RunFailed(
+                        msg,
+                        consequence=(
+                            "the run's event timeline could not be read from "
+                            "the workflow audit log; the run exits 1"
+                        ),
+                    ) from audit_exc
                 events = []
-                for line in audit_file.read_text(encoding="utf-8").splitlines():
+                for line in raw_audit.splitlines():
                     if not line.strip():
                         continue
                     try:

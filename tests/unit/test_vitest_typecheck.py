@@ -23,7 +23,7 @@ def test_vitest_typecheck_with_package_json(temp_project_dir):
             # #3065: _run_subprocess returns (stdout, stderr, exit_code)
             mock_sub.side_effect = [
                 ("typecheck output", "", 0),
-                ('{"success":true,"numPassedTests":1}', "", 0)
+                ('{"success":true,"numPassedTests":1,"numFailedTests":0,"numPendingTests":0}', "", 0)
             ]
             runner.run_tests()
 
@@ -45,7 +45,7 @@ def test_vitest_typecheck_with_tsconfig(temp_project_dir):
             
             mock_sub.side_effect = [
                 ("typecheck output", "", 0),
-                ('{"success":true,"numPassedTests":1}', "", 0)
+                ('{"success":true,"numPassedTests":1,"numFailedTests":0,"numPendingTests":0}', "", 0)
             ]
             runner.run_tests()
 

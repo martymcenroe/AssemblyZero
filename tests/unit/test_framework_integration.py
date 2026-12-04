@@ -17,11 +17,13 @@ from assemblyzero.workflows.testing.nodes.validate_tests_mechanical import (
     validate_tests_mechanical_node,
 )
 from assemblyzero.workflows.testing.nodes.verify_phases import (
-    _resolve_framework_enum,
-    _verify_red_non_pytest,
     _verify_green_non_pytest,
+    _verify_red_non_pytest,
 )
-from assemblyzero.workflows.testing.runner_registry import get_framework_config
+from assemblyzero.workflows.testing.runner_registry import (
+    get_framework_config,
+    resolve_framework,
+)
 
 pytestmark = pytest.mark.usefixtures("coverage_as_reported")  # #4436: routing, not measuring
 
@@ -106,30 +108,30 @@ class TestFrameworkConfigRegistry:
 
 
 # =============================================================================
-# _resolve_framework_enum helper
+# resolve_framework helper
 # =============================================================================
 
 
-class TestResolveFrameworkEnum:
-    """Test the helper that normalizes framework from config dict."""
+class TestResolveFramework:
+    """Test the shared helper that normalizes framework from config dict."""
 
     def test_enum_value_passthrough(self):
-        assert _resolve_framework_enum({"framework": TestFramework.JEST}) == TestFramework.JEST
+        assert resolve_framework({"framework": TestFramework.JEST}) == TestFramework.JEST
 
     def test_string_value_converted(self):
-        assert _resolve_framework_enum({"framework": "playwright"}) == TestFramework.PLAYWRIGHT
+        assert resolve_framework({"framework": "playwright"}) == TestFramework.PLAYWRIGHT
 
     def test_invalid_string_raises(self):
         """ADR 0236: an unknown framework raises, naming it; it used to be
         None, which a one-framework run reads as pytest."""
         with pytest.raises(ValueError, match="unknown_framework"):
-            _resolve_framework_enum({"framework": "unknown_framework"})
+            resolve_framework({"framework": "unknown_framework"})
 
     def test_missing_key_returns_none(self):
-        assert _resolve_framework_enum({}) is None
+        assert resolve_framework({}) is None
 
     def test_none_value_returns_none(self):
-        assert _resolve_framework_enum({"framework": None}) is None
+        assert resolve_framework({"framework": None}) is None
 
 
 # =============================================================================

@@ -4394,14 +4394,6 @@ def verify_green_phase(state: TestingWorkflowState) -> dict[str, Any]:
     merged["next_node"] = final_next_node or "N6_e2e_validation"
     merged["error_message"] = ""
     return merged
-def _resolve_framework_enum(framework_config: dict) -> TestFramework | None:
-    """Extract TestFramework enum from framework_config dict.
-
-    The framework field may be a TestFramework enum or its string value
-    (after serialization through LangGraph state). Delegates to the one
-    shared resolver, `runner_registry.resolve_framework` (#3732).
-    """
-    return resolve_framework(framework_config)
 
 
 def _verify_red_non_pytest(

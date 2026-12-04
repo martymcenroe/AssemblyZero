@@ -124,20 +124,21 @@ class TestAdversarialReviewIsOnTheRecord:
 
 
 class TestEventTimeline:
-    """Verify event timeline from audit JSONL."""
+    """Verify event timeline from audit JSONL (#4306: canonical WORKFLOW_AUDIT_FILE)."""
 
-    def _write_audit(self, repo_root: Path, entries: list[dict]) -> None:
-        """Helper: write JSONL audit file."""
-        lineage_dir = repo_root / "docs" / "lineage"
-        lineage_dir.mkdir(parents=True, exist_ok=True)
+    def _write_audit(self, entries: list[dict]) -> Path:
+        """Helper: write JSONL audit file at audit.WORKFLOW_AUDIT_FILE."""
+        from assemblyzero.workflows.testing import audit as testing_audit
+
+        audit_file = Path(testing_audit.WORKFLOW_AUDIT_FILE)
+        audit_file.parent.mkdir(parents=True, exist_ok=True)
         lines = [json.dumps(e) for e in entries]
-        (lineage_dir / "workflow-audit.jsonl").write_text(
-            "\n".join(lines), encoding="utf-8"
-        )
+        audit_file.write_text("\n".join(lines), encoding="utf-8")
+        return audit_file
 
     def test_event_timeline_from_audit_trail(self, tmp_path):
         """Events matching issue number appear in status file."""
-        self._write_audit(tmp_path, [
+        self._write_audit([
             {
                 "timestamp": "2026-02-25T20:25:57Z",
                 "event": "start",
@@ -164,7 +165,7 @@ class TestEventTimeline:
 
     def test_event_timeline_filters_by_issue(self, tmp_path):
         """Only events for the matching issue are included."""
-        self._write_audit(tmp_path, [
+        self._write_audit([
             {
                 "timestamp": "2026-02-25T20:00:00Z",
                 "event": "start",
@@ -192,12 +193,17 @@ class TestEventTimeline:
         assert all(e["event"] != "start" or e["time"] != "2026-02-25T20:01:00Z"
                     for e in data["events"])
 
-    def test_missing_audit_file_no_crash(self, tmp_path):
-        """No crash when audit JSONL doesn't exist; no events key."""
+    def test_missing_audit_file_logs_error_and_omits_events(self, tmp_path, capsys):
+        """No crash when audit JSONL doesn't exist; prints ERROR naming path and omits events."""
+        from assemblyzero.workflows.testing import audit as testing_audit
+
         _write_status_file(tmp_path, 303, "SUCCESS", state={"iteration_count": 1})
 
         data = _read_status(tmp_path, 303)
         assert "events" not in data
+        err = capsys.readouterr().err
+        assert "ERROR" in err
+        assert str(testing_audit.WORKFLOW_AUDIT_FILE) in err
 
 
 class TestBackwardCompatibility:
