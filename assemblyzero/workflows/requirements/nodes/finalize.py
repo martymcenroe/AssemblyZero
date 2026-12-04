@@ -781,11 +781,6 @@ def _save_lld_file(state: Dict[str, Any]) -> Dict[str, Any]:
     # should gitignore docs/lineage/ and keep the audit trail on-disk only.
     # Closes #1458 (superseded #241 which committed lineage to target main).
 
-    # Add lld-status.json to commit (Issue #279: was missing, causing stale status)
-    lld_status_path = write_root / "docs" / "lld" / "lld-status.json"
-    if lld_status_path.exists():
-        created_files.append(str(lld_status_path))
-
     state["created_files"] = created_files
     state["final_lld_path"] = str(lld_path)
 

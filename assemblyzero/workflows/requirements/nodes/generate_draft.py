@@ -327,12 +327,15 @@ def _generate_best_of_n(
 
     scores = []
     file_num = state.get("file_counter", 0)
-    last_result = None
+    # #2981: every candidate drawn is counted, the same calls node_cost_usd
+    # covers; a failed one is counted for whatever its call carried.
+    input_tokens = output_tokens = 0
     for index in range(1, candidates + 1):
         result = drafter.invoke(
             system_prompt=system_prompt, content=prompt, timeout_seconds=1800
         )
-        last_result = result
+        input_tokens += getattr(result, "input_tokens", 0) or 0
+        output_tokens += getattr(result, "output_tokens", 0) or 0
         if not result.success:
             # A failed candidate is scored unusable, not fatal: the point of
             # N drafts is that one failing does not end the round. #3585: it
@@ -394,8 +397,8 @@ def _generate_best_of_n(
     node_tokens = accumulate_node_tokens(
         dict(state.get("node_tokens", {})),
         "generate_draft",
-        getattr(last_result, "input_tokens", 0) or 0,
-        getattr(last_result, "output_tokens", 0) or 0,
+        input_tokens,
+        output_tokens,
     )
 
     return {

@@ -907,6 +907,14 @@ def analyze_requirements(state: dict) -> dict[str, Any]:
         label = note.get("category") or "note"
         text = note.get("diverging_situation") or note.get("term") or ""
         print(f"  [N0c] noted, not a conflict ({label}): {text[:240]}")
+    # #2976: an answer that contradicts itself is said, whatever the conflicts
+    # come to below; a conflict that does not reproduce lets the run go on.
+    if parsed.get("is_consistent") is True and conflicts:
+        print(
+            f"  [N0c] the analysis on {answered_by} answered is_consistent=true "
+            f"while reporting {len(conflicts)} conflict(s); the conflicts are "
+            "checked below, not the boolean (#2976)."
+        )
     # #4484: clean takes both. This was `is_consistent or not conflicts`, so a
     # model's "true" waved through a conflict it had just quoted in full, and a
     # "false" with nothing named read as clean. Anything else falls through to a
