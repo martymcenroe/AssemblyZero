@@ -453,9 +453,19 @@ def e2e_validation(state: TestingWorkflowState) -> dict[str, Any]:
             "    No E2E tests in this run: no E2E or integration test file, "
             "and no test marked e2e or integration -- nothing to validate"
         )
+        # #3030: not a failure, but never silent: its own countable event in
+        # the run record, and the same fact in state. A lost write raises.
+        log_workflow_execution(
+            target_repo=repo_root,
+            issue_number=state.get("issue_number", 0),
+            workflow_type="testing",
+            event="e2e_not_run",
+            details={"reason": "no tests matched the e2e/integration markers"},
+        )
         return {
             "e2e_output": output,
             "file_counter": file_num,
+            "e2e_verdict": "not_run",
             "next_node": "N7_finalize",
             "error_message": "",
         }
