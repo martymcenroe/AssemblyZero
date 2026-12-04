@@ -608,6 +608,8 @@ def write_learning_summary(lineage_dir: Path, content: str) -> Path:
         Path to the written learning-summary.md file.
     """
     summary_path = lineage_dir / "learning-summary.md"
-    summary_path.write_text(content)
+    # UTF-8, as this module reads its inputs (#3020): left to the locale, the
+    # title's em dash is written as cp1252 0x97 on Windows.
+    summary_path.write_text(content, encoding="utf-8")
     logger.info("[N9] Learning summary written to: %s", summary_path)
     return summary_path
