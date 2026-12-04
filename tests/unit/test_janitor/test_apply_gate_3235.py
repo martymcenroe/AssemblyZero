@@ -73,6 +73,8 @@ def test_bare_run_writes_nothing_and_commits_nothing(repo_with_broken_link, caps
 
 def test_apply_writes_the_fix_and_commits_it(repo_with_broken_link, capsys, operator_alerts):
     repo = repo_with_broken_link
+    # #4932: --apply without --create-pr refuses the default branch.
+    _git(repo, "switch", "-q", "-c", "janitor-work")
     head_before = _git(repo, "rev-parse", "HEAD")
 
     rc = janitor.main(["--scope", "links", "--reporter", "local", "--apply"])

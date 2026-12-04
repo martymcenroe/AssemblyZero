@@ -5,7 +5,8 @@ Issue #94: Lu-Tze: The Janitor
 Graph nodes:
   n0_sweeper  - Run probes, collect findings
   n1_fixer    - Apply auto-fixes for fixable findings
-  n2_reporter - Report unfixable findings via selected backend
+  n2_reporter - Report unfixable findings via selected backend; a dry run
+                prints the report instead of filing it (#4930)
 
 Conditional edges:
   n0_sweeper -> END          if no findings
@@ -156,8 +157,6 @@ def n2_reporter(state: JanitorState) -> dict:
         )
         raise RuntimeError(cause)
 
-    reporter = get_reporter(state["reporter_type"], state["repo_root"])
-
     # When routing skips fixer (sweep → reporter), unfixable_findings
     # won't be populated.  Fall back to extracting from all_findings.
     unfixable = state.get("unfixable_findings") or []
@@ -179,6 +178,21 @@ def n2_reporter(state: JanitorState) -> dict:
         if f.severity == "warning":
             max_severity = "warning"
 
+    # #4930: a dry run files nothing. It prints the report it would file and
+    # never builds the reporter, so no gh call and no report file is made.
+    if state["dry_run"]:
+        print(
+            "\nJanitor dry run: the report of unfixable findings was not filed "
+            f"({state['reporter_type']} reporter, severity {max_severity}); "
+            "pass --apply to file it.\n"
+        )
+        print(body)
+        return {
+            "report_url": None,
+            "exit_code": 1,  # Unfixable issues remain
+        }
+
+    reporter = get_reporter(state["reporter_type"], state["repo_root"])
     existing = reporter.find_existing_report()
     if existing:
         report_url = reporter.update_report(existing, body, max_severity)  # type: ignore[arg-type]
