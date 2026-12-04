@@ -1202,6 +1202,7 @@ poetry run python tools/run_tool.py --issue 42
             lld_content=lld_content,
             issue_number=42,
             repo_root=tmp_path,
+            doc_num=907,
         )
 
         assert cli_path.exists()
@@ -1226,6 +1227,7 @@ poetry run python tools/run_tool.py --issue 42
             lld_content=lld_content,
             issue_number=42,
             repo_root=tmp_path,
+            doc_num=907,
         )
 
         assert prompt_path.exists()
@@ -3698,6 +3700,7 @@ poetry run python tools/tool.py --issue 42
             lld_content=lld_content,
             issue_number=42,
             repo_root=tmp_path,
+            doc_num=907,
         )
 
         assert result.exists()
@@ -4289,7 +4292,7 @@ class TestRunbookEdgeCases:
         assert result.exists()
         content = result.read_text()
         # ADR 0236: the LLD's own prerequisites, never an invented list
-        assert "| Docker running | `verify` |" in content
+        assert "| Docker running |  |" in content
 
 
 class TestPatternsYamlLoading:

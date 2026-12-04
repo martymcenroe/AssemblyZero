@@ -27,6 +27,7 @@ from assemblyzero.workflows.testing.templates import (
     generate_prompt_doc,
     generate_runbook,
     generate_wiki_page,
+    get_next_doc_number,
     update_wiki_sidebar,
 )
 
@@ -409,12 +410,18 @@ def document(state: TestingWorkflowState) -> dict[str, Any]:
     cp_paths: list[str] = []
     if is_cli_tool(state) and not state.get("skip_cp_docs"):
         try:
+            # #3074: the pair's number is taken once, before either file
+            # exists, and passed to both; each generator used to take its
+            # own, so the p document got the next number and both
+            # cross-links named files that were never written.
+            doc_num = get_next_doc_number(repo_root / "docs" / "skills")
             cli_path = generate_cli_doc(
                 tool_name=feature_name,
                 lld_content=lld_content,
                 issue_number=issue_number,
                 repo_root=repo_root,
                 implementation_files=implementation_files,
+                doc_num=doc_num,
             )
             cp_paths.append(str(cli_path))
 
@@ -424,6 +431,7 @@ def document(state: TestingWorkflowState) -> dict[str, Any]:
                 issue_number=issue_number,
                 repo_root=repo_root,
                 implementation_files=implementation_files,
+                doc_num=doc_num,
             )
             cp_paths.append(str(prompt_path))
         except Exception as e:

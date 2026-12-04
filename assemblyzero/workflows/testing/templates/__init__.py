@@ -12,6 +12,7 @@ Provides template generators for:
 from assemblyzero.workflows.testing.templates.cp_docs import (
     generate_cli_doc,
     generate_prompt_doc,
+    get_next_doc_number,
 )
 from assemblyzero.workflows.testing.templates.lessons import generate_lessons_learned
 from assemblyzero.workflows.testing.templates.runbook import generate_runbook
@@ -27,4 +28,5 @@ __all__ = [
     "generate_lessons_learned",
     "generate_cli_doc",
     "generate_prompt_doc",
+    "get_next_doc_number",
 ]

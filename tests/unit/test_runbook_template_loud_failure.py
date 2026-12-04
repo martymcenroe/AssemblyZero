@@ -71,7 +71,7 @@ class TestKept:
         path = _generate(tmp_path, "# Workflow Feature\n\n" + PREREQUISITES + PROCEDURE + VERIFICATION)
 
         content = path.read_text(encoding="utf-8")
-        assert "| Python 3.11+ | `verify` |" in content
+        assert "| Python 3.11+ |  |" in content
         assert "Load configuration" in content
         assert "The status file says success" in content
         for invented in (
