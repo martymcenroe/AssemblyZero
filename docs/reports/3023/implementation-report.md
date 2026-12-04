@@ -107,4 +107,4 @@ three baselines (`fail_open_baseline.json`, `loud_failure_baseline.json`,
 
 ## Full unit suite
 
-SUITE_PENDING
+Run on the branch rebased onto origin/main 7c01f1cf, in the worktree: 17355 passed, 66 skipped, 7 deselected, 6 xfailed, 0 failed, 37 warnings in 740.49s (exit code 0).
