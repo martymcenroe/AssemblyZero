@@ -40,7 +40,7 @@ The source files were then written back from the stash commit, and `git diff sta
 
 ## Full unit suite
 
-`PYTHONUNBUFFERED=1 poetry run pytest tests/unit/ -q`: SUITE_FIGURES_PENDING
+`PYTHONUNBUFFERED=1 poetry run pytest tests/unit/ -q`: 16897 passed, 66 skipped, 7 deselected, 15 xfailed, 0 failed, in 543 seconds.
 
 ## Lint
 
