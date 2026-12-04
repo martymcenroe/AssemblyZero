@@ -53,7 +53,7 @@ assert len(VALID_CLASSIC_PAT) == 40
 VALID_FINEGRAINED_PAT = "github_pat_" + "A" * 60  # 71 chars
 
 INVALID_PAT_WRONG_CHARS = "this is not a real token, has spaces and uppercase"
-INVALID_PAT_MULTILINE = "ghp_AAAA1234567890ABCDEFGHIJ_klmnopqrstuvwxyz\nextra line"
+INVALID_PAT_MULTILINE = "ghp_" + "A" * 37 + "\nextra line"
 
 
 class TestInferType:

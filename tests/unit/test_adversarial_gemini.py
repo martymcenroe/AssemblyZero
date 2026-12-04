@@ -14,6 +14,7 @@ from assemblyzero.workflows.testing.adversarial_gemini import (
     GeminiModelDowngradeError,
     GeminiQuotaExhaustedError,
     GeminiTimeoutError,
+    is_quota_error_text,
 )
 
 
@@ -55,22 +56,28 @@ class TestAdversarialGeminiClient:
                 timeout=120,
             )
 
-    def test_quota_error_from_response_content(self):
-        """Detects quota exhaustion from response content."""
+    def test_populated_analysis_mentioning_quota_and_429_is_not_discarded(self):
+        """#3310: Valid analysis JSON about quota/rate-limit code is returned intact."""
+        analysis_json = (
+            '{"uncovered_edge_cases": ["GeminiQuotaExhaustedError on HTTP 429 rate limit '
+            'and RESOURCE_EXHAUSTED quota exceeded at line 429"], '
+            '"false_claims": [], "missing_error_handling": [], '
+            '"implicit_assumptions": [], "test_cases": []}'
+        )
         mock_provider = MagicMock(spec=[])
         mock_provider.return_value = (
-            "RESOURCE_EXHAUSTED: quota exceeded",
+            analysis_json,
             {"model": "gemini-2.5-pro-preview-05-06"},
         )
 
         client = AdversarialGeminiClient(provider=mock_provider)
+        result = client.generate_adversarial_tests(
+            implementation_code="def classify_429(): pass",
+            lld_content="# LLD",
+            existing_tests="",
+        )
 
-        with pytest.raises(GeminiQuotaExhaustedError, match="429"):
-            client.generate_adversarial_tests(
-                implementation_code="def foo(): pass",
-                lld_content="# LLD",
-                existing_tests="",
-            )
+        assert result == analysis_json
 
     def test_quota_error_from_status_code(self):
         """Detects quota exhaustion from HTTP 429 status code."""
@@ -82,12 +89,30 @@ class TestAdversarialGeminiClient:
 
         client = AdversarialGeminiClient(provider=mock_provider)
 
-        with pytest.raises(GeminiQuotaExhaustedError):
+        with pytest.raises(GeminiQuotaExhaustedError, match="HTTP 429"):
             client.generate_adversarial_tests(
                 implementation_code="def foo(): pass",
                 lld_content="# LLD",
                 existing_tests="",
             )
+
+    def test_quota_error_from_rate_limited_metadata_does_not_fabricate_429(self):
+        """#3310: rate_limited metadata without HTTP status does not claim HTTP 429."""
+        mock_provider = MagicMock(spec=[])
+        mock_provider.return_value = (
+            "some response",
+            {"model": "gemini-2.5-pro-preview-05-06", "rate_limited": True},
+        )
+
+        client = AdversarialGeminiClient(provider=mock_provider)
+
+        with pytest.raises(GeminiQuotaExhaustedError) as excinfo:
+            client.generate_adversarial_tests(
+                implementation_code="def foo(): pass",
+                lld_content="# LLD",
+                existing_tests="",
+            )
+        assert "HTTP 429" not in str(excinfo.value)
 
     def test_flash_model_in_response_raises(self):
         """Detects Flash model downgrade from response metadata."""
@@ -230,22 +255,27 @@ class TestVerifyModelIsPro:
 
 
 class TestIsQuotaError:
-    """Tests for _is_quota_error."""
+    """Tests for _is_quota_error (metadata-only on success path) and is_quota_error_text (#3310)."""
 
     def test_status_code_429(self):
         """HTTP 429 status code is detected as quota error."""
         client = AdversarialGeminiClient(provider=MagicMock())
         assert client._is_quota_error("", {"status_code": 429}) is True
 
-    def test_resource_exhausted_in_response(self):
-        """RESOURCE_EXHAUSTED in response text is detected."""
+    def test_rate_limited_flag_in_metadata(self):
+        """rate_limited=True in metadata is detected as quota error."""
         client = AdversarialGeminiClient(provider=MagicMock())
-        assert client._is_quota_error("RESOURCE_EXHAUSTED: quota limit", {}) is True
+        assert client._is_quota_error("", {"rate_limited": True}) is True
 
-    def test_rate_limit_in_response(self):
-        """'rate limit' in response text is detected."""
+    def test_analysis_text_with_quota_vocabulary_is_not_quota_error(self):
+        """#3310: Success-path _is_quota_error never scans response body text."""
         client = AdversarialGeminiClient(provider=MagicMock())
-        assert client._is_quota_error("rate limit exceeded", {}) is True
+        populated = (
+            '{"uncovered_edge_cases": ["Missing HTTP 429 rate limit and '
+            'RESOURCE_EXHAUSTED quota retry on line 429"], "test_cases": []}'
+        )
+        assert client._is_quota_error(populated, {"status_code": 200}) is False
+        assert client._is_quota_error(populated, {}) is False
 
     def test_normal_response_not_quota_error(self):
         """Normal JSON response is not a quota error."""
@@ -262,10 +292,15 @@ class TestIsQuotaError:
         client = AdversarialGeminiClient(provider=MagicMock())
         assert client._is_quota_error(None, {}) is False
 
-    def test_quota_word_in_response(self):
-        """'quota' in response text is detected."""
-        client = AdversarialGeminiClient(provider=MagicMock())
-        assert client._is_quota_error("quota exceeded for project", {}) is True
+    def test_error_path_text_classifier_detects_quota_messages(self):
+        """#3310: Error-path is_quota_error_text detects unparsed quota errors."""
+        assert is_quota_error_text("RESOURCE_EXHAUSTED: quota limit") is True
+        assert is_quota_error_text("rate limit exceeded") is True
+        assert is_quota_error_text("quota exceeded for project") is True
+        assert is_quota_error_text("HTTP 429 Too Many Requests") is True
+        assert is_quota_error_text("failed at line 1429") is False
+        assert is_quota_error_text("") is False
+        assert is_quota_error_text(None) is False
 
 
 # ---------------------------------------------------------------------------

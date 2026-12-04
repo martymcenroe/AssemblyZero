@@ -321,10 +321,15 @@ class AdversarialGeminiClient:
                 provider="gemini",
             ) from e
 
-        # Check for quota exhaustion in response or exception
+        # Check for quota exhaustion in structured response metadata (#3310:
+        # never scan a successful analysis body for words like "quota" or
+        # "429", which appear legitimately whenever the code under review
+        # deals with rate limits or HTTP errors).
         if self._is_quota_error(raw_response, metadata):
+            status = metadata.get("status_code")
+            detail = f"HTTP {status}" if status else "rate limited"
             raise GeminiQuotaExhaustedError(
-                "Gemini API quota exhausted (HTTP 429)"
+                f"Gemini API quota exhausted ({detail})"
             )
 
         # Verify model is Pro (not silently downgraded to Flash)
@@ -368,7 +373,7 @@ class AdversarialGeminiClient:
                 timeout_seconds=timeout,
             )
             if not result.success:
-                if result.rate_limited:
+                if result.rate_limited or is_quota_error_text(result.error_message):
                     raise GeminiQuotaExhaustedError(
                         f"Gemini quota exhausted: {result.error_message}",
                         provider="gemini",
@@ -401,33 +406,64 @@ class AdversarialGeminiClient:
         )
 
     def _is_quota_error(self, response: str | None, metadata: dict) -> bool:
-        """Check if the response indicates quota exhaustion.
+        """Check if structured response metadata indicates quota exhaustion.
+
+        #3310: Inspects transport metadata only (``status_code == 429`` or
+        ``rate_limited=True``). Never scans successful analysis text for
+        quota vocabulary, because adversarial analyses of rate-limit code
+        legitimately discuss ``quota``, ``rate limit``, and ``429``.
+        Unparsed error text is checked on the error/parse-failure path via
+        :func:`is_quota_error_text`.
 
         Args:
-            response: Raw response text.
+            response: Raw response text (unused on the success path).
             metadata: Response metadata.
 
         Returns:
-            True if quota exhaustion detected.
+            True if metadata reports quota exhaustion.
         """
-        status = metadata.get("status_code", 0)
-        if status == 429:
-            return True
+        return (
+            metadata.get("status_code") == 429
+            or metadata.get("rate_limited") is True
+        )
 
-        if not response:
-            return False
 
-        quota_indicators = [
-            "429",
-            "quota",
-            "rate limit",
-            "resource exhausted",
-            "resource_exhausted",
-        ]
+def is_quota_error_text(text: str | None) -> bool:
+    """Check an error message or unparsed response for quota-exhaustion text.
 
-        response_lower = response.lower()
-        for indicator in quota_indicators:
-            if indicator.lower() in response_lower:
-                return True
+    #3310: Used ONLY on error paths (failed transport calls or responses that
+    failed to parse as the expected adversarial JSON schema), never on a
+    successful analysis payload.
 
+    Args:
+        text: Transport error message or malformed raw response.
+
+    Returns:
+        True if *text* contains an explicit quota or HTTP 429 error indicator.
+    """
+    if not text:
         return False
+
+    lowered = text.lower()
+    phrase_indicators = (
+        "resource_exhausted",
+        "resource exhausted",
+        "rate limit",
+        "quota",
+    )
+    if any(indicator in lowered for indicator in phrase_indicators):
+        return True
+
+    # Anchor HTTP 429 to standalone token boundaries so unrelated numbers
+    # like line 1429 or issue #4290 do not match.
+    tokens = []
+    current: list[str] = []
+    for ch in lowered:
+        if ch.isalnum():
+            current.append(ch)
+        elif current:
+            tokens.append("".join(current))
+            current = []
+    if current:
+        tokens.append("".join(current))
+    return "429" in tokens

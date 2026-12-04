@@ -88,7 +88,8 @@ def _repo_preconditions(tmp_path: Path, prs: list):
 @contextmanager
 def _pipeline(tmp_path: Path, pytest_results: dict, *,
               real_reviews: bool = False, unmergeable: tuple = (),
-              merge_fails: tuple = (), final_state: str = "blocked"):
+              merge_fails: tuple = (), final_state: str = "blocked",
+              baseline_result: tuple[int, str] = (0, "")):
     """Stub everything the real process_pr touches except its outcome mapping.
 
     ``pytest_results`` maps a PR number to what run_tests_detailed gives for
@@ -138,7 +139,7 @@ def _pipeline(tmp_path: Path, pytest_results: dict, *,
         stub("evict_poetry_venv")
         stub("install_deps", return_value=True)
         tests = stub("run_tests_detailed", side_effect=fake_tests)
-        baseline = stub("run_baseline_gate", return_value=(0, ""))
+        baseline = stub("run_baseline_gate", return_value=baseline_result)
         stub("is_pr_branch_stale", return_value=False)
         stub("request_dependabot_recreate")
         stub("request_dependabot_rebase")
@@ -165,28 +166,32 @@ def _pipeline(tmp_path: Path, pytest_results: dict, *,
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize(
-    ("pr1_result", "status", "reason_part", "baseline_calls"),
+    ("pr1_result", "baseline_result", "status", "reason_part", "baseline_calls"),
     [
-        pytest.param((0, "1 passed"), "merged", "pytest passed (exit 0)", 0,
+        pytest.param((0, "1 passed"), (0, ""), "merged", "pytest passed (exit 0)", 0,
                      id="pytest-exit-0"),
-        pytest.param((1, "FAILED tests/test_x.py::test_y - boom"), "deferred",
+        pytest.param((1, "FAILED tests/test_x.py::test_y - boom"), (0, ""), "deferred",
                      "test suite FAILED (exit 1)", 1, id="pytest-exit-1"),
-        pytest.param((5, "no tests ran"), "merged", "no tests collected", 0,
-                     id="pytest-exit-5"),
-        pytest.param((124, ""), "deferred", "pytest TIMEOUT after", 0,
+        pytest.param((5, "no tests ran"), (5, "no tests ran"), "merged",
+                     "no tests collected", 1, id="pytest-exit-5-base-also-5"),
+        pytest.param((5, "no tests ran"), (0, "1 passed"), "deferred",
+                     "pytest collected 0 tests (exit 5)", 1,
+                     id="pytest-exit-5-base-has-tests"),
+        pytest.param((124, ""), (0, ""), "deferred", "pytest TIMEOUT after", 0,
                      id="pytest-timeout"),
-        pytest.param(RuntimeError("gh exploded"), "errored",
+        pytest.param(RuntimeError("gh exploded"), (0, ""), "errored",
                      "RuntimeError: gh exploded", 0, id="runtime-error"),
     ],
 )
 def test_each_run_ending_records_one_outcome(tmp_path, capsys, pr1_result,
-                                             status, reason_part,
-                                             baseline_calls):
+                                             baseline_result, status,
+                                             reason_part, baseline_calls):
     """PR #1 ends the parametrized way; PR #2 passes, so the loop is seen to
     go on past PR #1 in every case."""
     assert dr.TIMEOUT_EXIT == 124
     with _repo_preconditions(tmp_path, [_pr(1), _pr(2)]), \
-         _pipeline(tmp_path, {1: pr1_result, 2: (0, "")}) as stubs:
+         _pipeline(tmp_path, {1: pr1_result, 2: (0, "")},
+                   baseline_result=baseline_result) as stubs:
         sub = dr.process_repo(REPO, tmp_path)
     out = capsys.readouterr().out
 

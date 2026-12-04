@@ -442,47 +442,87 @@ class TestT090JSONReport:
 
 
 class TestT100ReadOnly:
-    def test_db_opened_read_only(self, db_path: str) -> None:
-        """T100: load_telemetry_events opens DB with PRAGMA query_only = ON.
+    def test_db_opened_read_only(
+        self, db_path: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """T100 (#3298): load_telemetry_events opens its connection with PRAGMA query_only = ON.
 
-        Verify by calling the function (reads work), then confirm the
-        connection it creates is actually read-only by intercepting it
-        and attempting a write.
+        Intercepts the exact sqlite3.Connection created by load_telemetry_events,
+        records every statement it executes, and attempts a DDL write on that
+        connection before it closes to prove read-only enforcement is active on
+        the tool's own connection.
         """
-        # Reading works
+        executed_sql: list[str] = []
+        write_blocked: list[bool] = []
+        real_connect = sqlite3.connect
+
+        class _SpyConnection(sqlite3.Connection):
+            def execute(self, sql: str, *args, **kwargs):
+                executed_sql.append(sql)
+                return super().execute(sql, *args, **kwargs)
+
+            def close(self) -> None:
+                try:
+                    super().execute("CREATE TABLE _write_test (id INTEGER)")
+                    write_blocked.append(False)
+                except sqlite3.OperationalError:
+                    write_blocked.append(True)
+                super().close()
+
+        def _spy_connect(*args, **kwargs):
+            kwargs.setdefault("factory", _SpyConnection)
+            return real_connect(*args, **kwargs)
+
+        monkeypatch.setattr(mine_quality_patterns.sqlite3, "connect", _spy_connect)
+
         events = mine_quality_patterns.load_telemetry_events(
             db_path,
             mine_quality_patterns.WATCHED_EVENT_TYPES,
             "2026-01-01T00:00:00Z",
         )
         assert len(events) > 0
+        assert any(
+            "query_only" in sql.lower() and "on" in sql.lower()
+            for sql in executed_sql
+        ), f"load_telemetry_events must set PRAGMA query_only = ON (REQ-8); saw {executed_sql!r}"
+        assert write_blocked == [True], (
+            "DDL write on load_telemetry_events's connection must raise sqlite3.OperationalError"
+        )
 
-        # Verify read-only: open a connection the same way the function does
-        # and confirm writes are blocked
-        conn = sqlite3.connect(db_path)
-        conn.execute("PRAGMA query_only = ON")
-        with pytest.raises(sqlite3.OperationalError):
-            conn.execute("CREATE TABLE _write_test (id INTEGER)")
-        conn.close()
+    def test_write_attempt_raises_error(
+        self, db_path: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """T130 (#3298): INSERT on load_telemetry_events's connection raises sqlite3.OperationalError."""
+        insert_blocked: list[bool] = []
+        real_connect = sqlite3.connect
 
-    def test_write_attempt_raises_error(self, db_path: str) -> None:
-        """T130: Write on read-only connection raises sqlite3.OperationalError.
+        class _SpyInsertConnection(sqlite3.Connection):
+            def close(self) -> None:
+                try:
+                    super().execute(
+                        "INSERT INTO telemetry_events "
+                        "(event_type, timestamp, workflow_id, node, detail, thread_id) "
+                        "VALUES ('test', '2026-03-06', 'w', 'n', 'd', 't')"
+                    )
+                    insert_blocked.append(False)
+                except sqlite3.OperationalError:
+                    insert_blocked.append(True)
+                super().close()
 
-        Opens a connection to the test DB with PRAGMA query_only = ON, then
-        attempts an INSERT which must raise sqlite3.OperationalError.
+        def _spy_connect(*args, **kwargs):
+            kwargs.setdefault("factory", _SpyInsertConnection)
+            return real_connect(*args, **kwargs)
 
-        Input: db_path fixture pointing to a tmp SQLite file with telemetry_events table.
-        Expected: sqlite3.OperationalError is raised by the INSERT statement.
-        """
-        conn = sqlite3.connect(db_path)
-        conn.execute("PRAGMA query_only = ON")
-        with pytest.raises(sqlite3.OperationalError):
-            conn.execute(
-                "INSERT INTO telemetry_events "
-                "(event_type, timestamp, workflow_id, node, detail, thread_id) "
-                "VALUES ('test', '2026-03-06', 'w', 'n', 'd', 't')"
-            )
-        conn.close()
+        monkeypatch.setattr(mine_quality_patterns.sqlite3, "connect", _spy_connect)
+
+        mine_quality_patterns.load_telemetry_events(
+            db_path,
+            mine_quality_patterns.WATCHED_EVENT_TYPES,
+            "2026-01-01T00:00:00Z",
+        )
+        assert insert_blocked == [True], (
+            "INSERT on load_telemetry_events's connection must raise sqlite3.OperationalError"
+        )
 
 
 # --- T110: In-memory DB / no external services (REQ-9, REQ-10) ---

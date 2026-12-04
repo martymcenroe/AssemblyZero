@@ -26,6 +26,7 @@ from assemblyzero.workflows.testing.adversarial_gemini import (
     GeminiModelDowngradeError,
     GeminiQuotaExhaustedError,
     GeminiTimeoutError,
+    is_quota_error_text,
 )
 from assemblyzero.workflows.testing.adversarial_state import (
     AdversarialAnalysis,
@@ -219,6 +220,17 @@ def run_adversarial_node(state: AdversarialNodeState) -> AdversarialNodeState:
     try:
         analysis = _parse_gemini_response(raw_response)
     except ValueError as e:
+        # #3310: text fallback for quota exhaustion runs ONLY on the
+        # parse-failure error path, never on valid analysis JSON.
+        if is_quota_error_text(raw_response):
+            quota_exc = GeminiQuotaExhaustedError(
+                f"Gemini returned quota error text instead of analysis JSON: "
+                f"{raw_response.strip()[:200]}",
+                provider="gemini",
+            )
+            return _review_failed(
+                state, "the Gemini quota is exhausted", quota_exc, spec=spec
+            )
         return _review_failed(state, "the Gemini response was malformed", e, spec=spec)
 
     # Write test files. #1757: root them in the target repo/worktree —

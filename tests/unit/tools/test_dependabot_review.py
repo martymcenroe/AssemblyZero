@@ -588,13 +588,12 @@ class TestCleanupWorktreeNoGitRestore:
 
 
 class TestExitCodeFiveIsPass:
-    """#1397: pytest exit 5 (no tests collected) is the normal result for
-    test-less repos (decorative-deps honeypots, scaffold stubs). The gate
-    must treat exit 5 as pass, not failure. A dep bump cannot turn N>0
-    tests into 0, so exit 5 reliably means "this repo has no test suite"
-    -- safe to merge for the dep-bump gate's purpose."""
+    """#1397/#3300: pytest exit 5 (no tests collected) is treated as pass ONLY
+    when the baseline check confirms the base branch also collects no tests
+    (decorative-deps honeypots, scaffold stubs). When the base collects tests
+    and the PR drops collection to 0, the PR must be deferred."""
 
-    def _stub_inner_pipeline(self, monkeypatch, exit_code):
+    def _stub_inner_pipeline(self, monkeypatch, exit_code, base_exit_code=5):
         """Stub everything _process_pr_inside_worktree calls except the gate,
         so we can isolate the exit-code decision. Green-path helpers all
         return success, so a non-deferred run reaches the green path."""
@@ -611,6 +610,8 @@ class TestExitCodeFiveIsPass:
         monkeypatch.setattr(dependabot_review, "run_tests", lambda wt: exit_code)
         monkeypatch.setattr(dependabot_review, "run_tests_detailed",
                             lambda wt: (exit_code, ""))
+        monkeypatch.setattr(dependabot_review, "run_baseline_gate",
+                            lambda pr, wt, touches_py, js_dirs: (base_exit_code, ""))
         # Green-path stubs (only used when the gate doesn't defer).
         monkeypatch.setattr(dependabot_review, "inject_no_issue", lambda pr, repo: True)
         monkeypatch.setattr(dependabot_review, "approve_pr",
@@ -639,9 +640,9 @@ class TestExitCodeFiveIsPass:
             body="Updates `foo`", head_ref="dependabot/pip/foo",
         )
 
-    def test_exit_5_does_not_defer(self, monkeypatch, capsys, tmp_path):
-        """The bug: clean test-less PR with pytest exit 5 must NOT be deferred."""
-        self._stub_inner_pipeline(monkeypatch, exit_code=5)
+    def test_exit_5_does_not_defer_when_base_also_exits_5(self, monkeypatch, capsys, tmp_path):
+        """Clean test-less PR (PR exit 5 and base exit 5) must NOT be deferred."""
+        self._stub_inner_pipeline(monkeypatch, exit_code=5, base_exit_code=5)
         calls = self._track_review_comments(monkeypatch)
 
         result = dependabot_review._process_pr_inside_worktree(
@@ -651,15 +652,51 @@ class TestExitCodeFiveIsPass:
         # The deferral path posts a review-comment containing "FAILED".
         failed_comments = [body for _, body in calls if "FAILED" in body]
         assert not failed_comments, (
-            f"exit 5 must NOT trigger the deferral review-comment; "
+            f"exit 5 with base exit 5 must NOT trigger the deferral review-comment; "
             f"got: {failed_comments}"
         )
         # Result must not be 'deferred' -- we took the green path.
-        assert result != "deferred", f"exit 5 must not defer; got {result!r}"
+        assert result != "deferred", f"exit 5 with base exit 5 must not defer; got {result!r}"
+
+    def test_exit_5_defers_when_base_collects_tests(self, monkeypatch, capsys, tmp_path):
+        """#3300: PR exit 5 when base collected tests (exit 0) must DEFER."""
+        self._stub_inner_pipeline(monkeypatch, exit_code=5, base_exit_code=0)
+        monkeypatch.setattr(dependabot_review, "is_pr_branch_stale",
+                            lambda pr, repo: False)
+        monkeypatch.setattr(dependabot_review, "count_packages", lambda body: 1)
+        calls = self._track_review_comments(monkeypatch)
+
+        result = dependabot_review._process_pr_inside_worktree(
+            self._pr(), "owner/repo", tmp_path / "wt",
+        )
+
+        assert result == "deferred", f"PR exit 5 vs base exit 0 must defer; got {result!r}"
+        assert calls, "deferral must post a review comment"
+        assert "0 tests" in calls[0][1]
+        assert "base" in calls[0][1].lower()
+
+    def test_exit_5_defers_when_baseline_unavailable(self, monkeypatch, tmp_path):
+        """#3300: PR exit 5 with an unavailable baseline must fail closed and DEFER."""
+        self._stub_inner_pipeline(
+            monkeypatch,
+            exit_code=5,
+            base_exit_code=dependabot_review.BASELINE_UNAVAILABLE,
+        )
+        monkeypatch.setattr(dependabot_review, "is_pr_branch_stale",
+                            lambda pr, repo: False)
+        monkeypatch.setattr(dependabot_review, "count_packages", lambda body: 1)
+        calls = self._track_review_comments(monkeypatch)
+
+        result = dependabot_review._process_pr_inside_worktree(
+            self._pr(), "owner/repo", tmp_path / "wt",
+        )
+
+        assert result == "deferred"
+        assert calls and "baseline could not be established" in calls[0][1]
 
     def test_exit_5_logs_treating_as_pass(self, monkeypatch, capsys, tmp_path):
         """The fix must log loudly so operators see why a no-tests repo passed."""
-        self._stub_inner_pipeline(monkeypatch, exit_code=5)
+        self._stub_inner_pipeline(monkeypatch, exit_code=5, base_exit_code=5)
         self._track_review_comments(monkeypatch)
 
         dependabot_review._process_pr_inside_worktree(
@@ -672,7 +709,7 @@ class TestExitCodeFiveIsPass:
 
     def test_exit_0_unchanged_green_path(self, monkeypatch, tmp_path):
         """Exit 0 (tests passed) must continue to take the green path."""
-        self._stub_inner_pipeline(monkeypatch, exit_code=0)
+        self._stub_inner_pipeline(monkeypatch, exit_code=0, base_exit_code=0)
         calls = self._track_review_comments(monkeypatch)
 
         result = dependabot_review._process_pr_inside_worktree(
@@ -685,7 +722,7 @@ class TestExitCodeFiveIsPass:
 
     def test_exit_1_still_defers(self, monkeypatch, tmp_path):
         """Real test failure (exit 1) must still defer -- existing behavior."""
-        self._stub_inner_pipeline(monkeypatch, exit_code=1)
+        self._stub_inner_pipeline(monkeypatch, exit_code=1, base_exit_code=0)
         # Stub the deferral-only helpers we'd otherwise miss.
         monkeypatch.setattr(dependabot_review, "is_pr_branch_stale",
                             lambda pr, repo: False)
@@ -703,6 +740,34 @@ class TestExitCodeFiveIsPass:
     def test_constant_is_five(self):
         """Lock the named constant to pytest's documented exit code."""
         assert dependabot_review.PYTEST_EXIT_NO_TESTS_COLLECTED == 5
+
+    def test_run_baseline_gate_preserves_exit_5(self, monkeypatch, tmp_path):
+        """#3300: run_baseline_gate returns exit 5 intact instead of rewriting it to 0."""
+        monkeypatch.setattr(
+            dependabot_review,
+            "run",
+            lambda cmd, *a, **kw: subprocess.CompletedProcess(
+                args=cmd, returncode=0, stdout="", stderr=""
+            ),
+        )
+        monkeypatch.setattr(
+            dependabot_review,
+            "fake_root_guard_gap",
+            lambda worktree, rev="HEAD", fetch=True: ([], ""),
+        )
+        monkeypatch.setattr(dependabot_review, "evict_poetry_venv", lambda wt: True)
+        monkeypatch.setattr(dependabot_review, "install_deps", lambda wt: True)
+        monkeypatch.setattr(
+            dependabot_review,
+            "run_tests_detailed",
+            lambda wt: (dependabot_review.PYTEST_EXIT_NO_TESTS_COLLECTED, "no tests ran"),
+        )
+
+        code, output = dependabot_review.run_baseline_gate(
+            self._pr(), tmp_path, touches_py=True, js_dirs=[]
+        )
+        assert code == dependabot_review.PYTEST_EXIT_NO_TESTS_COLLECTED
+        assert "no tests ran" in output
 
 
 class TestWaitForMergeableTimeoutDeferred:

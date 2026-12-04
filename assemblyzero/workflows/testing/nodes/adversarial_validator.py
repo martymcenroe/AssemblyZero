@@ -242,11 +242,34 @@ def _check_syntax(source_code: str, filepath: str) -> list[str]:
     return errors
 
 
+def _iter_function_own_nodes(
+    func: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> list[ast.AST]:
+    """Return AST nodes in *func*'s own body without entering nested scopes.
+
+    #3313: ``ast.walk(func)`` descends into nested ``def inner(): assert True``
+    definitions, letting an uncalled helper satisfy the outer test's assertion
+    check. Stopping at nested function/class definitions ensures every test
+    function asserts in its own body.
+    """
+    nodes: list[ast.AST] = []
+    stack: list[ast.AST] = list(func.body)
+    while stack:
+        current = stack.pop()
+        if isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        nodes.append(current)
+        stack.extend(ast.iter_child_nodes(current))
+    return nodes
+
+
 def _check_assertions(source_code: str, filepath: str) -> list[str]:
     """AST-scan for assert statements in each test function.
 
     Returns an error for each test function with zero assertions (#3818).
-    Also checks for pytest.raises as an assertion equivalent.
+    Also checks for pytest.raises as an assertion equivalent. Assertions
+    nested inside inner helper functions or classes do not count for the
+    outer test function (#3313).
 
     Args:
         source_code: Python source code string.
@@ -267,17 +290,19 @@ def _check_assertions(source_code: str, filepath: str) -> list[str]:
         return errors  # Syntax errors handled separately
 
     for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef) and node.name.startswith("test_"):
+        if isinstance(
+            node, (ast.FunctionDef, ast.AsyncFunctionDef)
+        ) and node.name.startswith("test_"):
             has_assertion = False
 
-            for child in ast.walk(node):
+            for child in _iter_function_own_nodes(node):
                 # Direct assert statement
                 if isinstance(child, ast.Assert):
                     has_assertion = True
                     break
 
                 # pytest.raises context manager
-                if isinstance(child, ast.With):
+                if isinstance(child, (ast.With, ast.AsyncWith)):
                     for item in child.items:
                         ctx = item.context_expr
                         if isinstance(ctx, ast.Call):
