@@ -110,12 +110,12 @@ class TestBuildInitialState:
 class TestMainEntryPoint:
     """Test main() entry point. T270-T350."""
 
-    def test_exit_code_2_not_git_repo(self):
-        """T350: main() returns 2 when not in a git repo."""
+    def test_exit_code_3_not_git_repo(self):
+        """T350: main() returns 3 when not in a git repo (#3234: 2 is a crash)."""
         with patch("subprocess.run") as mock_run:
             mock_run.return_value = MagicMock(returncode=128, stdout="", stderr="not a git repo")
             code = main(["--silent"])
-        assert code == 2
+        assert code == 3
 
     def test_exit_code_0_clean_run(self):
         """T270: main() returns 0 when no findings."""

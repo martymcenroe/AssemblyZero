@@ -114,6 +114,38 @@ def audit_dir_exists(slug: str, target_repo: Path) -> bool:
     return audit_dir.exists()
 
 
+def brief_lineage_state(slug: str, target_repo: Path) -> str:
+    """What earlier runs of a brief left behind, for --all to act on (#3238).
+
+    N0 creates the lineage directory before anything is drafted, so the
+    directory says only that a run started. --all used to skip every brief
+    whose directory existed, which counted a failed run as done for good.
+    Each run writes into its own subdirectory (#1467); older runs wrote
+    into the directory itself, so both levels are read.
+
+    Returns:
+        "new": no lineage directory; the brief has never run.
+        "complete": a run wrote its NNN-final.md; the brief is done.
+        "halted": a run drafted and no run finished; --resume finishes it.
+        "unstarted": the lineage holds no draft and no final; the run
+            stopped before drafting, so running it again repeats nothing.
+    """
+    lineage = target_repo / AUDIT_ACTIVE_DIR / slug
+    if not lineage.exists():
+        return "new"
+    artifacts = set()
+    for path in lineage.rglob("*.md"):
+        name = path.name
+        # save_audit_file names each artifact NNN-<kind>.md
+        if len(name) > 4 and name[:3].isdigit() and name[3] == "-":
+            artifacts.add(name[4:])
+    if "final.md" in artifacts:
+        return "complete"
+    if "draft.md" in artifacts:
+        return "halted"
+    return "unstarted"
+
+
 def list_briefs(target_repo: Path) -> list[Path]:
     """List all brief files in ideas/active/.
 
@@ -1125,143 +1157,16 @@ def run_resume_review(
 
     try:
         with WorkflowTimeout(minutes=args.timeout):
-            graph = create_requirements_graph()
-            compiled = graph.compile()
+            # #3237: the resumed review runs the one requirements graph,
+            # entered at N3 with the draft already in state. It used to
+            # hand-build a second copy whose routes drifted: Ponder's map had
+            # no destination its router returns, test-plan validation routed
+            # into Ponder (the order #565 reversed), a blocked finalize ended
+            # the run instead of repairing (#2233), and no human gate could
+            # reach HALT (#3864).
+            from assemblyzero.workflows.requirements.graph import N3_REVIEW
 
-            # Set the graph to start from N3 (review) by running from START
-            # but with all pre-review state already populated.
-            # The graph will: N0 (load_input) -> N0b -> N1 (generate_draft) -> ...
-            # But since current_draft is already set, we need to skip to review.
-            #
-            # Instead of modifying the graph structure, we use a simpler approach:
-            # set lld_status to trigger review routing. The load_input and
-            # generate_draft nodes check for existing content.
-            #
-            # Actually, the simplest approach: create a review-only subgraph.
-            from assemblyzero.workflows.requirements.graph import (
-                N3_REVIEW,
-                N4_HUMAN_GATE_VERDICT,
-                N5_FINALIZE,
-                N1_GENERATE_DRAFT,
-                HALT,
-                route_after_review,
-                route_from_human_gate_verdict,
-            )
-            from assemblyzero.core.halt_node import create_halt_node
-            from langgraph.graph import END, START, StateGraph
-            from assemblyzero.workflows.requirements.state import RequirementsWorkflowState
-            from assemblyzero.workflows.requirements.nodes import (
-                review,
-                human_gate_verdict,
-                finalize,
-                generate_draft,
-            )
-
-            resume_graph = StateGraph(RequirementsWorkflowState)
-            resume_graph.add_node(N3_REVIEW, review)
-            resume_graph.add_node(N4_HUMAN_GATE_VERDICT, human_gate_verdict)
-            resume_graph.add_node(N5_FINALIZE, finalize)
-            resume_graph.add_node(N1_GENERATE_DRAFT, generate_draft)
-            resume_graph.add_node(HALT, create_halt_node("requirements"))
-
-            # START -> N3 (review)
-            resume_graph.add_edge(START, N3_REVIEW)
-            resume_graph.add_edge(HALT, END)
-            resume_graph.add_edge(N5_FINALIZE, END)
-
-            # N3 routing (same as main graph)
-            resume_graph.add_conditional_edges(
-                N3_REVIEW,
-                route_after_review,
-                {
-                    "N4_human_gate_verdict": N4_HUMAN_GATE_VERDICT,
-                    "N5_finalize": N5_FINALIZE,
-                    "N1_generate_draft": N1_GENERATE_DRAFT,
-                    "N3_review": N3_REVIEW,
-                    "HALT": HALT,
-                },
-            )
-
-            # If review sends back to draft, re-enter the full draft->review loop
-            from assemblyzero.workflows.requirements.graph import (
-                N1_5_VALIDATE_MECHANICAL,
-                N1B_VALIDATE_TEST_PLAN,
-                N_PONDER,
-                N2_HUMAN_GATE_DRAFT,
-                route_after_generate_draft,
-                route_after_validate_mechanical,
-                route_after_validate_test_plan,
-                route_after_ponder,
-                route_from_human_gate_draft,
-            )
-            from assemblyzero.workflows.requirements.nodes import (
-                validate_lld_mechanical,
-                validate_test_plan_node,
-                ponder_stibbons_node,
-                human_gate_draft,
-            )
-
-            resume_graph.add_node(N1_5_VALIDATE_MECHANICAL, validate_lld_mechanical)
-            resume_graph.add_node(N1B_VALIDATE_TEST_PLAN, validate_test_plan_node)
-            resume_graph.add_node(N_PONDER, ponder_stibbons_node)
-            resume_graph.add_node(N2_HUMAN_GATE_DRAFT, human_gate_draft)
-
-            resume_graph.add_conditional_edges(
-                N1_GENERATE_DRAFT,
-                route_after_generate_draft,
-                {
-                    "N1_5_validate_mechanical": N1_5_VALIDATE_MECHANICAL,
-                    "N2_human_gate_draft": N2_HUMAN_GATE_DRAFT,
-                    "N3_review": N3_REVIEW,
-                    "HALT": HALT,
-                },
-            )
-            resume_graph.add_conditional_edges(
-                N1_5_VALIDATE_MECHANICAL,
-                route_after_validate_mechanical,
-                {
-                    "N1b_validate_test_plan": N1B_VALIDATE_TEST_PLAN,
-                    "N1_generate_draft": N1_GENERATE_DRAFT,
-                    "HALT": HALT,
-                },
-            )
-            resume_graph.add_conditional_edges(
-                N1B_VALIDATE_TEST_PLAN,
-                route_after_validate_test_plan,
-                {
-                    "N_ponder_stibbons": N_PONDER,
-                    "N1_generate_draft": N1_GENERATE_DRAFT,
-                    "HALT": HALT,
-                },
-            )
-            resume_graph.add_conditional_edges(
-                N_PONDER,
-                route_after_ponder,
-                {
-                    "N2_human_gate_draft": N2_HUMAN_GATE_DRAFT,
-                    "N3_review": N3_REVIEW,
-                },
-            )
-            resume_graph.add_conditional_edges(
-                N2_HUMAN_GATE_DRAFT,
-                route_from_human_gate_draft,
-                {
-                    "N3_review": N3_REVIEW,
-                    "N1_generate_draft": N1_GENERATE_DRAFT,
-                    "END": END,
-                },
-            )
-            resume_graph.add_conditional_edges(
-                N4_HUMAN_GATE_VERDICT,
-                route_from_human_gate_verdict,
-                {
-                    "N5_finalize": N5_FINALIZE,
-                    "N1_generate_draft": N1_GENERATE_DRAFT,
-                    "END": END,
-                },
-            )
-
-            compiled_resume = resume_graph.compile()
+            compiled_resume = create_requirements_graph(start_at=N3_REVIEW).compile()
 
             print("Starting review (resume mode)...")
             print()
@@ -1318,13 +1223,19 @@ def run_all_briefs(
     alerts. Ledger 0908, line 1241: it used to print FAILED on stdout, go on
     to the next brief, and exit 1 at the end with no alert.
 
+    #3238: a brief is skipped only when a run finished it (its lineage holds
+    NNN-final.md). A brief whose run halted after drafting is skipped, named,
+    and fails the batch once every other brief has run; one whose run
+    stopped before its first draft runs again. brief_lineage_state says which.
+
     Returns:
-        0 when every brief was processed or skipped, including when
+        0 when every brief was processed or already complete, including when
         ideas/active/ holds none: zero briefs is the whole batch done. 130
         when the operator interrupted a brief; the batch stops with it.
 
     Raises:
-        RunFailed: ideas/active/ is missing (line 1203), or a brief failed.
+        RunFailed: ideas/active/ is missing (line 1203), a brief failed, or
+            a brief halted in an earlier run and is still unfinished.
     """
     briefs = list_briefs(target_repo)
 
@@ -1334,7 +1245,9 @@ def run_all_briefs(
 
     total = len(briefs)
     processed = 0
+    reprocessed = 0
     skipped = 0
+    halted: list[str] = []
 
     print()
     print("=" * 60)
@@ -1350,16 +1263,28 @@ def run_all_briefs(
         print(f"        Slug: {slug}")
         print(f"        Title: {title}")
 
-        # Check if already processed (audit dir exists)
-        if audit_dir_exists(slug, target_repo):
-            print("        Status: SKIPPED (audit directory exists)")
+        # #3238: the lineage's artifacts, not its directory, say whether an
+        # earlier run finished this brief.
+        lineage_state = brief_lineage_state(slug, target_repo)
+        if lineage_state == "complete":
+            print("        Status: SKIPPED (complete: a run wrote its final.md)")
             skipped += 1
+            continue
+        if lineage_state == "halted":
+            print(
+                "        Status: SKIPPED (halted, resumable: a run drafted and "
+                f"none finished; finish it with --resume {brief_path.name})"
+            )
+            halted.append(brief_path.name)
             continue
 
         # Update args with this brief
         args.brief = str(brief_path.relative_to(target_repo))
 
-        print("        Status: PROCESSING...")
+        if lineage_state == "unstarted":
+            print("        Status: REPROCESSING (an earlier run stopped before its first draft)")
+        else:
+            print("        Status: PROCESSING...")
         exit_code = run_single_workflow(args, assemblyzero_root, target_repo)
 
         if exit_code != 0:
@@ -1369,7 +1294,10 @@ def run_all_briefs(
                 file=sys.stderr,
             )
             return exit_code
-        processed += 1
+        if lineage_state == "unstarted":
+            reprocessed += 1
+        else:
+            processed += 1
         print("        Result: SUCCESS")
 
     # Print summary
@@ -1377,10 +1305,23 @@ def run_all_briefs(
     print("=" * 60)
     print("BATCH COMPLETE")
     print("=" * 60)
-    print(f"  Total:     {total}")
-    print(f"  Processed: {processed}")
-    print(f"  Skipped:   {skipped}")
+    print(f"  Total:       {total}")
+    print(f"  Processed:   {processed}")
+    print(f"  Reprocessed: {reprocessed}")
+    print(f"  Skipped:     {skipped} (complete)")
+    print(f"  Halted:      {len(halted)} (skipped, unfinished)")
     print("=" * 60)
+
+    if halted:
+        # The alert names the batch, not the last brief it ran, and says
+        # every other brief ran (main reads both from args).
+        args.brief = None
+        args.batch_ran_every_brief = True
+        raise RunFailed(
+            f"{len(halted)} brief(s) in ideas/active/ halted in an earlier run "
+            f"and have no final.md: {', '.join(halted)}; finish each with "
+            "--resume <brief>"
+        )
 
     return 0
 
@@ -1780,6 +1721,12 @@ def _subject(args: argparse.Namespace) -> str:
 
 
 def _consequence(args: argparse.Namespace) -> str:
+    if getattr(args, "batch_ran_every_brief", False):
+        # #3238: the batch ran to its end; the halted briefs fail it.
+        return (
+            "the --all batch ran every other brief and exited 1; the halted "
+            "briefs named in the cause are still unfinished"
+        )
     text = "the run stopped and exited 1; nothing after the failure ran"
     if args.all:
         text += "; the --all batch stopped here, and the briefs after this one were not processed"
