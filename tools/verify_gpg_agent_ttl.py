@@ -6,8 +6,13 @@ Two-layer check:
   2. The running gpg-agent reports current value 0 on all four
 
 Exit 0 = both layers pass.
-Exit 1 = at least one layer reports a non-compliant TTL; remediation printed.
-Exit 2 = infrastructure problem (gpgconf missing, homedir not found, etc.).
+Exit 1 = a non-compliant TTL was found; remediation steps are printed to stdout.
+Exit 2 = the check could not run (gpgconf missing, failing or hung past
+         GPGCONF_TIMEOUT_SECONDS; homedir or conf file not found). The reason
+         is printed to stderr; nothing was verified.
+
+docs/runbooks/0938-verify-gpg-agent-ttl.md states the same three codes; keep
+the two in step (#3259).
 
 Run from anywhere; the script touches no state. The conf file path is
 discovered via `gpgconf --list-dirs homedir`, so it works on any host where
@@ -35,6 +40,10 @@ REQUIRED = (
     "default-cache-ttl-ssh",
     "max-cache-ttl-ssh",
 )
+
+# #4916: the bound on each gpgconf call, in seconds. A wedged agent socket or a
+# stuck lock would otherwise block the tool forever, so it never reached exit 2.
+GPGCONF_TIMEOUT_SECONDS = 30
 
 
 def die(msg: str) -> NoReturn:
@@ -72,7 +81,10 @@ def gpg_homedir() -> Path:
             check=True,
             capture_output=True,
             text=True,
+            timeout=GPGCONF_TIMEOUT_SECONDS,
         ).stdout.strip()
+    except subprocess.TimeoutExpired:
+        die(f"gpgconf --list-dirs homedir timed out after {GPGCONF_TIMEOUT_SECONDS}s")
     except (subprocess.CalledProcessError, OSError) as exc:
         stderr_text = (getattr(exc, "stderr", "") or "").strip()
         die(f"gpgconf --list-dirs homedir failed: {stderr_text or exc}")
@@ -111,7 +123,10 @@ def query_running_agent() -> dict[str, str]:
             check=True,
             capture_output=True,
             text=True,
+            timeout=GPGCONF_TIMEOUT_SECONDS,
         ).stdout
+    except subprocess.TimeoutExpired:
+        die(f"gpgconf --list-options gpg-agent timed out after {GPGCONF_TIMEOUT_SECONDS}s")
     except (subprocess.CalledProcessError, OSError) as exc:
         stderr_text = (getattr(exc, "stderr", "") or "").strip()
         die(f"gpgconf --list-options gpg-agent failed: {stderr_text or exc}")

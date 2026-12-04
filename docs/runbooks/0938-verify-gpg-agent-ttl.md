@@ -16,7 +16,13 @@ With TTL=0, every classic-PAT script invocation pops a fresh pinentry. A sibling
 python tools/verify_gpg_agent_ttl.py
 ```
 
-Exit 0 = pass. Exit non-zero = remediation steps printed to stdout. No third-party dependencies; uses only `gpgconf`, `shutil`, `subprocess`, and `pathlib`.
+The script exits with one of three codes, the same three its module docstring gives:
+
+- Exit 0 = both layers pass.
+- Exit 1 = a non-compliant TTL was found; remediation steps are printed to stdout.
+- Exit 2 = the check could not run (`gpgconf` missing, failing or hung past its 30-second timeout; homedir or conf file not found). The reason is printed to stderr, no remediation is printed, and nothing was verified.
+
+Exit 2 is not a configuration to fix with the printed steps: it means the control's state is unknown. No third-party dependencies; uses only `gpgconf`, `shutil`, `subprocess`, and `pathlib`.
 
 Two layers are verified:
 
