@@ -41,6 +41,7 @@ if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from _branch_protection import REQUIRED_STATUS_CHECKS_STRICT
 from _pat_session import classic_pat_session
 
 from assemblyzero.core import alert
@@ -209,7 +210,8 @@ def set_branch_protection(repo: str, pat: str) -> FixResult:
         "enforce_admins": True,
         "restrictions": None,
         "required_status_checks": {
-            "strict": True,
+            # Standard 0016's value, shared with every protection writer (#3222).
+            "strict": REQUIRED_STATUS_CHECKS_STRICT,
             "contexts": ["pr-sentinel / issue-reference"],
         },
         "allow_force_pushes": False,

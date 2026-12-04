@@ -49,6 +49,7 @@ if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from _branch_protection import REQUIRED_STATUS_CHECKS_STRICT
 from _pat_session import classic_pat_session
 
 from assemblyzero.core import alert
@@ -66,6 +67,9 @@ TARGET_REPOS: tuple[str, ...] = (
 )
 
 # Canonical strict config. Matches what the 49 STRICT fleet repos use.
+# `required_status_checks.strict` comes from the shared constant, which holds
+# standard 0016's value (#3222); it used to be a local True that the
+# governance audit's A07 then failed.
 TARGET_CONFIG: dict[str, Any] = {
     "required_pull_request_reviews": {
         "required_approving_review_count": 1,
@@ -73,7 +77,7 @@ TARGET_CONFIG: dict[str, Any] = {
         "require_code_owner_reviews": False,
     },
     "required_status_checks": {
-        "strict": True,
+        "strict": REQUIRED_STATUS_CHECKS_STRICT,
         "checks": [{"context": "pr-sentinel / issue-reference"}],
     },
     "enforce_admins": True,
