@@ -12,13 +12,24 @@ This script:
 3. Only with --evict-venv: evicts the worktree's poetry environment
 4. Does NOT remove the worktree (the merge driver does that after the merge, #3803)
 
-Step 3 is opt-in (#3614, #3626). It ran on every call and deleted the
+Step 3 is opt-in (#3614, #3626). It used to run on every call and delete the
 environment out from under whatever was using it: twice on 2026-09-25 a test
-tier in the same worktree lost `site-packages` mid-run. Poetry here keeps each
-environment inside its project (`virtualenvs.in-project = true`), so `git
-worktree remove` deletes it with the worktree and the eviction bought
-nothing. With --evict-venv the tool warns first and refuses while any other
-process runs from the worktree, naming it.
+tier in the same worktree lost `site-packages` mid-run. Where Poetry puts a
+worktree's environment depends on the platform's measured config (#4498):
+- Windows workstation: `virtualenvs.in-project = true` (`.venv` lives inside
+  the worktree, so `git worktree remove` deletes it with the worktree and
+  `--evict-venv` is unnecessary).
+- Ubuntu workstation: `virtualenvs.in-project = false`
+  (`virtualenvs.path = ~/.cache/pypoetry/virtualenvs`, keyed by project path),
+  so `git worktree remove` cannot reach it and leaves an orphan unless evicted
+  before the worktree goes. Pass `--evict-venv` after the last test run (the
+  merge driver also evicts Ubuntu worktree environments before removal).
+- GitHub Actions CI: `.github/workflows/ci.yml` sets
+  `virtualenvs-in-project: true` so the job caches `.venv`.
+
+With `--evict-venv` the tool warns first and refuses while any other process
+runs from the worktree or from the worktree's cached Poetry environment,
+naming it (#3614, #3626, #4498).
 
 It deletes nothing (#3558). It used to clean the worktree's caches first,
 with `shutil.rmtree`, and the shell guard reads that token and refused the
@@ -231,37 +242,116 @@ def _own_lineage() -> set[int]:
     return pids
 
 
+def _path_under(candidate: str, root: str) -> bool:
+    """Whether ``candidate`` equals ``root`` or lies beneath it."""
+    normalized = str(candidate).lower().rstrip("\\/")
+    return normalized == root or normalized.startswith((root + "\\", root + "/"))
+
+
+def _parse_poetry_env_list(stdout: str) -> list[Path]:
+    """Parse environment paths from `poetry env list --full-path`."""
+    paths: list[Path] = []
+    for line in stdout.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if stripped.endswith("(Activated)"):
+            stripped = stripped[: -len("(Activated)")].strip()
+        if stripped:
+            paths.append(Path(stripped).resolve())
+    return paths
+
+
+def poetry_env_paths(worktree_path: Path) -> list[Path]:
+    """Return external cached Poetry virtualenvs tied to ``worktree_path`` (#4498).
+
+    When `.venv` exists inside the worktree (Windows / CI with
+    `virtualenvs.in-project = true`), the environment is already inside
+    `worktree_path` and no external cache lookup is needed. Otherwise, when
+    `pyproject.toml` is present (Ubuntu with `virtualenvs.in-project = false`),
+    asks Poetry for every cached environment registered to `worktree_path`.
+    """
+    if (worktree_path / ".venv").is_dir():
+        return []
+    if not (worktree_path / "pyproject.toml").is_file():
+        return []
+    result = subprocess.run(
+        ["poetry", "env", "list", "--full-path"],
+        cwd=str(worktree_path),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        err = (result.stderr or result.stdout or "").strip()
+        cause = (
+            f"`poetry env list --full-path` in {worktree_path} returned "
+            f"{result.returncode}: {err[:200]}"
+        )
+        print(f"ERROR: {cause}", file=sys.stderr)
+        alert.alert_operator(
+            what="busy-process guard could not list worktree poetry environments",
+            where="tools/archive_worktree_lineage.py:poetry_env_paths",
+            cause=cause,
+            consequence="refusing eviction because busy-process guard cannot inspect cached environments",
+        )
+        raise SystemExit(1)
+    return _parse_poetry_env_list(result.stdout or "")
+
+
 def processes_using(worktree_path: Path) -> list[tuple[int, str]]:
-    """Every other process whose executable or working directory is inside the worktree."""
+    """Every other process running from the worktree or its cached Poetry environment (#3614, #3626, #4498).
+
+    Checks `exe` and `cwd` against the worktree path and any external cached
+    Poetry environments registered to it. Also checks `cmdline` against external
+    cached Poetry environment paths because on Linux a venv's `bin/python` is a
+    symlink to the system interpreter, so `/proc/<pid>/exe` resolves outside the
+    venv while `cmdline` names `<env>/bin/python` or `<env>/bin/<script>`.
+    """
     import psutil
 
-    root = str(worktree_path.resolve()).lower().rstrip("\\/")
+    worktree_root = str(worktree_path.resolve()).lower().rstrip("\\/")
+    env_roots = [
+        str(env_path).lower().rstrip("\\/")
+        for env_path in poetry_env_paths(worktree_path)
+        if not _path_under(str(env_path), worktree_root)
+    ]
+    all_roots = [worktree_root, *env_roots]
     mine = _own_lineage()
     found: list[tuple[int, str]] = []
-    for proc in psutil.process_iter(["pid", "name", "exe", "cwd"]):
+    for proc in psutil.process_iter(["pid", "name", "exe", "cwd", "cmdline"]):
         info = proc.info
         if info["pid"] in mine:
             continue
-        for place in (info.get("exe"), info.get("cwd")):
-            if not place:
-                continue
-            p = str(place).lower().rstrip("\\/")
-            if p == root or p.startswith((root + "\\", root + "/")):
+        places = [place for place in (info.get("exe"), info.get("cwd")) if place]
+        if any(_path_under(place, root) for place in places for root in all_roots):
+            found.append((info["pid"], info.get("name") or "?"))
+            continue
+        if env_roots:
+            cmdline = info.get("cmdline") or ()
+            if any(
+                _path_under(arg, env_root)
+                for arg in cmdline
+                if arg
+                for env_root in env_roots
+            ):
                 found.append((info["pid"], info.get("name") or "?"))
-                break
     return found
 
 
 def evict_poetry_venv(worktree_path: Path) -> None:
-    """Evict poetry-cached virtualenvs tied to the worktree path.
+    """Evict poetry virtualenvs tied to the worktree path.
 
-    On Windows, poetry creates a cached venv in ~/.cache/pypoetry/virtualenvs/
-    whose interpreter references the worktree root. The venv's open file
-    handles prevent `git worktree remove` from deleting the on-disk
-    directory (Windows "Device or resource busy" / "Permission denied").
+    On Ubuntu (`virtualenvs.in-project = false`), Poetry creates a cached
+    virtualenv under `~/.cache/pypoetry/virtualenvs/` keyed to the worktree's
+    path; `git worktree remove` cannot reach it, so leaving it behind creates an
+    orphan cache entry (#4498). On Windows (`virtualenvs.in-project = true`),
+    Poetry keeps `.venv` inside the worktree where `git worktree remove` deletes
+    it, though `--evict-venv` still removes it explicitly if requested.
 
     Running `poetry env remove --all` inside the worktree before removal
-    evicts the cached venv and releases the locks.
+    evicts the worktree's Poetry environment. Refuses while any other process
+    runs from the worktree or its cached Poetry environment (#3614, #3626, #4498).
 
     Args:
         worktree_path: Path to the worktree being cleaned.
