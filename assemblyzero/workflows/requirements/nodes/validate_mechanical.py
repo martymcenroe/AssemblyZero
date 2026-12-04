@@ -963,6 +963,67 @@ def validate_mandatory_sections(lld_content: str) -> list[ValidationError]:
     return errors
 
 
+_SECTION_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+_SECTION_HEADING = re.compile(r"^ {0,3}(#{1,6})([ \t]*)(.*)$")
+
+
+def _opens_with_number(heading_text: str, number: str) -> bool:
+    """True when the heading text starts with ``number`` and not a longer one."""
+    if not heading_text.startswith(number):
+        return False
+    rest = heading_text[len(number):]
+    return not rest or not (rest[0].isdigit() or (rest[0] == "." and rest[1:2].isdigit()))
+
+
+def section_bounds(
+    content: str, number: str, min_depth: int
+) -> tuple[int, int, int] | None:
+    """Locate the section whose heading opens with ``number``.
+
+    Issue #2990: the heading must start its own line, outside a fenced code
+    block, at ``min_depth`` hashes or more. The section ends at the next
+    heading outside a fence of the same depth or shallower, or at the end of
+    the document. A ``###`` in a table cell, in prose or in a code block no
+    longer cuts it short, and a ``##`` after a ``###`` section now ends it.
+
+    Returns (heading_start, body_start, body_end) as offsets into ``content``,
+    or None when no such heading exists.
+    """
+    offset = 0
+    fence: str | None = None
+    depth: int | None = None
+    heading_start = body_start = 0
+    for line in content.splitlines(keepends=True):
+        text = line.rstrip("\r\n")
+        fence_match = _SECTION_FENCE.match(text)
+        if fence is not None:
+            marker = fence_match.group(1) if fence_match else ""
+            if marker[:1] == fence[0] and len(marker) >= len(fence):
+                fence = None
+        elif fence_match:
+            fence = fence_match.group(1)
+        else:
+            heading = _SECTION_HEADING.match(text)
+            if heading:
+                level = len(heading.group(1))
+                if depth is None:
+                    if level >= min_depth and _opens_with_number(heading.group(3), number):
+                        depth = level
+                        heading_start, body_start = offset, offset + len(line)
+                elif level <= depth and heading.group(2):
+                    return heading_start, body_start, offset
+        offset += len(line)
+    if depth is None:
+        return None
+    return heading_start, body_start, len(content)
+
+
+def _section_body(content: str, number: str, min_depth: int) -> str | None:
+    """The body of the section ``section_bounds`` finds, or None."""
+    bounds = section_bounds(content, number, min_depth)
+    return None if bounds is None else content[bounds[1]:bounds[2]]
+
+
 def parse_files_changed_table(lld_content: str) -> tuple[list[dict], list[ValidationError]]:
     """Extract file entries from Section 2.1 table.
     
@@ -977,14 +1038,10 @@ def parse_files_changed_table(lld_content: str) -> tuple[list[dict], list[Valida
     files = []
     errors = []
 
-    # Find Section 2.1
-    section_match = re.search(
-        r"###\s*2\.1[^\n]*\n(.*?)(?=###|\Z)",
-        lld_content,
-        re.DOTALL,
-    )
+    # Find Section 2.1 (#2990: bounded by real headings, not a bare ###)
+    section_content = _section_body(lld_content, "2.1", 3)
 
-    if not section_match:
+    if section_content is None:
         errors.append(
             ValidationError(
                 severity=ValidationSeverity.ERROR,
@@ -993,8 +1050,6 @@ def parse_files_changed_table(lld_content: str) -> tuple[list[dict], list[Valida
             )
         )
         return files, errors
-
-    section_content = section_match.group(1)
 
     # Find markdown table rows (| file | type | description |)
     # Table format: | `path` | Type | Description |
@@ -1364,14 +1419,15 @@ def extract_files_from_section(lld_content: str, section_header: str) -> set[str
     """
     files = set()
 
-    # Find the section (stop at next ## or ### heading, or end of string)
-    pattern = rf"{re.escape(section_header)}[^\n]*\n(.*?)(?=##|\Z)"
-    section_match = re.search(pattern, lld_content, re.DOTALL)
+    # Find the section; it runs through its own subsections to the next
+    # heading of its depth or shallower (#2990: it used to stop at any ##).
+    hashes = len(section_header) - len(section_header.lstrip("#"))
+    section_content = _section_body(
+        lld_content, section_header.lstrip("#").strip(), max(hashes, 1)
+    )
 
-    if not section_match:
+    if section_content is None:
         return files
-
-    section_content = section_match.group(1)
 
     # Extract paths in backticks
     backtick_paths = re.findall(r"`([^`]+\.[a-zA-Z]+)`", section_content)
@@ -1435,17 +1491,12 @@ def extract_mitigations_from_risks(lld_content: str) -> list[str]:
     """
     mitigations = []
 
-    # Find Section 11 (uses ## heading in LLD template)
-    section_match = re.search(
-        r"##\s*11[^\n]*\n(.*?)(?=##|\Z)",
-        lld_content,
-        re.DOTALL,
-    )
+    # Find Section 11 (uses ## heading in LLD template; #2990: its
+    # subsections stay inside it)
+    section_content = _section_body(lld_content, "11", 2)
 
-    if not section_match:
+    if section_content is None:
         return mitigations
-
-    section_content = section_match.group(1)
 
     # Find table rows - mitigation is typically the last column
     # Pattern: | Risk | Impact | Likelihood | Mitigation |
@@ -1476,17 +1527,11 @@ def extract_function_names(lld_content: str) -> list[str]:
     """
     functions = []
 
-    # Find Section 2.4
-    section_match = re.search(
-        r"###\s*2\.4[^\n]*\n(.*?)(?=###|\Z)",
-        lld_content,
-        re.DOTALL,
-    )
+    # Find Section 2.4 (#2990: bounded by real headings, not a bare ###)
+    section_content = _section_body(lld_content, "2.4", 3)
 
-    if not section_match:
+    if section_content is None:
         return functions
-
-    section_content = section_match.group(1)
 
     # Find function definitions in code blocks
     # Pattern: def function_name( or async def function_name(

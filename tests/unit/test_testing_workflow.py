@@ -3287,6 +3287,10 @@ class TestImplementCodeFullCoverage:
         mock_response = """```python
 def example():
     return True
+
+
+def other_example():
+    return not example()
 ```
 """
         with patch("assemblyzero.workflows.testing.nodes.implementation.orchestrator.call_claude_for_file") as mock_call:

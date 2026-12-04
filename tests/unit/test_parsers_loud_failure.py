@@ -106,7 +106,9 @@ class TestTheNewCodeIsSyntaxCheckedFirst:
     def test_a_generated_conftest_that_does_not_parse_fails_validation(self, repo):
         """Kept: the syntax check reports it before the option check runs."""
         valid, error = parsers.validate_code_response(
-            "def pytest_addoption(parser:\n    pass\n", "tests/visual/conftest.py",
+            # Five lines, so the #3049 length gate lets it reach the syntax check.
+            '"""Conftest."""\n\n\ndef pytest_addoption(parser:\n    pass\n',
+            "tests/visual/conftest.py",
             repo_root=str(repo),
         )
         assert valid is False

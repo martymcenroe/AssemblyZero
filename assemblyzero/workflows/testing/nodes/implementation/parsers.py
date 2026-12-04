@@ -196,17 +196,17 @@ def validate_code_response(
     if not code.strip():
         return False, "Code is only whitespace"
 
-    # Minimum line threshold (5 lines for non-trivial files)
+    # Minimum line threshold (5 lines for non-trivial files). Issue #3049: the
+    # rejection fires below five, as stated; it used to fire only at one line.
     lines = code.strip().split("\n")
-    if len(lines) < 5:
-        # Issue #473: allow short files for __init__.py, fixtures, configs, data
-        short_ok = (
-            filepath.endswith("__init__.py")
-            or "/fixtures/" in filepath.replace("\\", "/")
-            or filepath.endswith((".json", ".yaml", ".yml", ".toml", ".txt", ".csv"))
-        )
-        if not short_ok and len(lines) < 2:
-            return False, f"Code too short ({len(lines)} lines)"
+    # Issue #473: allow short files for __init__.py, fixtures, configs, data
+    short_ok = (
+        filepath.endswith("__init__.py")
+        or "/fixtures/" in filepath.replace("\\", "/")
+        or filepath.endswith((".json", ".yaml", ".yml", ".toml", ".txt", ".csv"))
+    )
+    if len(lines) < 5 and not short_ok:
+        return False, f"Code too short ({len(lines)} lines)"
 
     # Issue #587: Mechanical File Size Safety Gate
     if existing_content:

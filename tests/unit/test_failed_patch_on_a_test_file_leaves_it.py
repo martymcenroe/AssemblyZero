@@ -27,7 +27,10 @@ from assemblyzero.workflows.testing.nodes.implementation import (
     orchestrator,
 )
 
-BIG = "# " + ("x" * 450) + "\n# " + ("y" * 450) + "\n"  # over MIN_BYTES_FOR_EDIT_SCRIPT and >= 2 lines (#4299)
+BIG = (
+    "# " + ("x" * 450) + "\n# " + ("y" * 450) + "\n"  # over MIN_BYTES_FOR_EDIT_SCRIPT and >= 2 lines (#4299)
+    "\ndef collect():\n    return 0\n"  # five lines, so the patched file passes the code gate (#3049)
+)
 
 # Both files are named by the corpus, so both are attributed and both reach
 # the edit-script path (the #2851 skip must not be what keeps them unchanged).

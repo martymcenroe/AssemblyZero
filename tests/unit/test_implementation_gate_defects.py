@@ -241,7 +241,9 @@ class TestT4521TheImportCheck:
         target = _target(tmp_path)
         with pytest.raises(SyntaxError):
             validate_code_response(
-                "import no_such_module_at_all\n\nx = 1\n", "pkg/mod.py", "def broken(:\n",
+                # Five lines, so the #3049 length gate lets it reach the import check.
+                '"""Module."""\n\nimport no_such_module_at_all\n\nx = 1\n', "pkg/mod.py",
+                "def broken(:\n",
                 repo_root=str(target),
             )
         assert "does not parse" in capsys.readouterr().err
@@ -249,7 +251,8 @@ class TestT4521TheImportCheck:
     def test_the_base_is_not_read_when_nothing_needs_it(self, tmp_path):
         target = _target(tmp_path)
         valid, message = validate_code_response(
-            "import os\n\nx = os.sep\n", "pkg/mod.py", "def broken(:\n", repo_root=str(target),
+            '"""Module."""\n\nimport os\n\nx = os.sep\n', "pkg/mod.py", "def broken(:\n",
+            repo_root=str(target),
         )
         assert valid, message
 
@@ -278,7 +281,7 @@ class TestT4521TheImportCheck:
 
     def test_t3_the_refusal_says_what_to_write_instead(self, tmp_path):
         target = _target(tmp_path)
-        code = 'import importlib\n\n\nnp = importlib.import_module("numpy")\n'
+        code = '"""Module."""\nimport importlib\n\n\nnp = importlib.import_module("numpy")\n'
         _, message = validate_code_response(code, "pkg/mod.py", "x = 1\n", repo_root=str(target))
         assert "a plain import statement" in message
 

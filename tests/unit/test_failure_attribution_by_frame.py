@@ -149,7 +149,10 @@ class TestTheLoopLeavesUnattributedFilesAlone:
 
         (tmp_path / "src" / "boostgauge" / "collectors").mkdir(parents=True)
         (tmp_path / "tests").mkdir(parents=True)
-        big = "# " + ("x" * 450) + "\n# " + ("y" * 450) + "\n"  # over MIN_BYTES_FOR_EDIT_SCRIPT and >= 2 lines (#4299)
+        big = (
+            "# " + ("x" * 450) + "\n# " + ("y" * 450) + "\n"  # over MIN_BYTES_FOR_EDIT_SCRIPT and >= 2 lines (#4299)
+            "\ndef collect():\n    return 0\n"  # five lines, so the patched file passes the code gate (#3049)
+        )
         (tmp_path / "src" / "boostgauge" / "collector.py").write_text(big, encoding="utf-8")
         (tmp_path / "src" / "boostgauge" / "collectors" / "windows.py").write_text(big, encoding="utf-8")
         (tmp_path / "tests" / "test_issue_4.py").write_text("def test_req_7():\n    pass\n", encoding="utf-8")

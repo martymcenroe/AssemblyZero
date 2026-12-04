@@ -197,7 +197,8 @@ class TestConftestOptionValidation:
         conftest that killed the run gets exactly this rejection."""
         repo = self._repo(tmp_path)
         ok, error = validate_code_response(
-            CHILD_CONFTEST, "tests/visual/conftest.py", "",
+            # A docstring takes it to five lines, past the #3049 length gate.
+            '"""Conftest."""\n\n' + CHILD_CONFTEST, "tests/visual/conftest.py", "",
             repo_root=str(repo),
         )
         assert ok is False

@@ -23,7 +23,10 @@ from assemblyzero.workflows.testing.nodes.implementation import (
     orchestrator,
 )
 
-BIG = "// " + ("x" * 900) + "\n"  # over MIN_BYTES_FOR_EDIT_SCRIPT, under the large-file line
+BIG = (
+    "// " + ("x" * 900) + "\n"  # over MIN_BYTES_FOR_EDIT_SCRIPT, under the large-file line
+    "\nconst ROUNDING = 2;\nconst LOCALE = \"en-US\";\n"  # with each file's own line, five: past the code gate (#3049)
+)
 
 SOURCE = "web/shared/settlement.ts"
 UNRELATED = "web/shared/catalogue.ts"
