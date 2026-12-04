@@ -28,4 +28,4 @@ The 16 new tests, `tests/unit/test_issue_141.py`, `tests/unit/test_implement_cod
 
 ## Full unit suite
 
-`PYTHONUNBUFFERED=1 poetry run pytest tests/unit/ -q`: figures pending.
+`PYTHONUNBUFFERED=1 poetry run pytest tests/unit/ -q`, run once after the last code edit (log `full-suite.txt`): 17082 passed, 0 failed, 66 skipped, 7 deselected, 6 xfailed, in 9m 38s.
