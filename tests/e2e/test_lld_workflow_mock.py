@@ -99,11 +99,14 @@ def test_lld_workflow_mock_no_api_credentials_required(
     result = run_workflow_to_completion(
         config=mock_workflow_config,
         workspace=mock_workspace,
+        api_call_tracker=api_call_tracker,
     )
 
     assert len(result["nodes_visited"]) > 0, "No nodes were visited"
+    assert result["api_calls_made"] == len(api_call_tracker)
     assert result["api_calls_made"] == 0, (
-        f"Expected 0 API calls in mock mode, got {result['api_calls_made']}"
+        f"Expected 0 API calls in mock mode, got {result['api_calls_made']}: "
+        f"{api_call_tracker}"
     )
 
 

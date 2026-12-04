@@ -46,11 +46,14 @@ class TestGitHubIntegration:
             "octocat/Hello-World", since="2020-01-01T00:00:00Z", state="all"
         )
         assert isinstance(issues, list)
-        # Hello-World repo has issues
-        if issues:
-            assert "number" in issues[0]
-            assert "title" in issues[0]
-            assert "state" in issues[0]
+        # An empty list is what a wrong `since`, an ignored `state`, or a
+        # swallowed error looks like, so it fails here (#3287).
+        assert issues, (
+            "octocat/Hello-World should return issues for state=all since 2020"
+        )
+        assert "number" in issues[0]
+        assert "title" in issues[0]
+        assert "state" in issues[0]
 
     def test_fetch_public_repo_contents(
         self, github_client: GitHubMetricsClient

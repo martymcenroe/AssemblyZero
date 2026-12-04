@@ -4,11 +4,17 @@ Issue #438: Automated E2E Test for LLD Workflow (Mock Mode)
 Issue #436: Automated E2E Test for Issue Workflow (Mock Mode)
 """
 
+import subprocess
+import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 import pytest
+
+from tests.model_call_guard import model_cli_name
 
 
 # ------------------------------------------------------------------
@@ -77,8 +83,49 @@ def lld_input_fixture() -> str:
 
 @pytest.fixture
 def api_call_tracker() -> list[dict[str, Any]]:
-    """Provide a shared list that records any attempted API calls."""
+    """A list that `run_workflow_to_completion` fills with each model CLI spawn."""
     return []
+
+
+@contextmanager
+def count_model_cli_calls(tracker: list[dict[str, Any]]) -> Iterator[None]:
+    """Record every model CLI spawn into `tracker` while the block runs (#3282).
+
+    Every transport reaches a model by spawning the `claude`, `agy` or `gemini`
+    CLI (see `tests/model_call_guard.py`), so `Popen.__init__` and
+    `subprocess.run` are wrapped, as the unit-tier guard wraps them. Here the
+    point is to COUNT, not to refuse: the call goes ahead and is recorded, and
+    the test's assertion on the count is what fails.
+
+    `subprocess.run` spawns through `Popen`, so a spawn made by `run` is
+    recorded once, by `run`, and its inner `Popen` is not counted again.
+    """
+    original_init = subprocess.Popen.__init__
+    real_run = subprocess.run
+    inside_run = threading.local()
+
+    def _record(cmd: Any, via: str) -> None:
+        name = model_cli_name(cmd)
+        if name:
+            tracker.append({"cli": name, "via": via, "command": repr(cmd)})
+
+    def _init(self, cmd, *args, **kwargs):
+        if not getattr(inside_run, "active", False):
+            _record(cmd, "Popen")
+        return original_init(self, cmd, *args, **kwargs)
+
+    def _run(cmd, *args, **kwargs):
+        _record(cmd, "run")
+        inside_run.active = True
+        try:
+            return real_run(cmd, *args, **kwargs)
+        finally:
+            inside_run.active = False
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(subprocess.Popen, "__init__", _init)
+        mp.setattr(subprocess, "run", _run)
+        yield
 
 
 @pytest.fixture
@@ -123,12 +170,15 @@ def issue_workflow_config(issue_workspace: Path) -> dict[str, Any]:
 def run_workflow_to_completion(
     config: dict[str, Any],
     workspace: Path,
+    api_call_tracker: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Execute the requirements workflow graph to completion and return results.
 
     Args:
         config: kwargs dict for create_initial_state.
         workspace: Path to the workspace directory.
+        api_call_tracker: Filled with one record per model CLI spawn during
+            the run. A fresh list is used when none is passed.
 
     Returns a dict with keys:
         - final_state: Terminal LangGraph state dict
@@ -136,8 +186,21 @@ def run_workflow_to_completion(
         - exit_status: "success" | "error"
         - artifacts: Dict of artifact name -> file path
         - duration_seconds: Wall-clock execution time
-        - api_calls_made: Count of real API calls (should be 0 in mock mode)
+        - api_calls_made: Count of model CLI spawns observed during the run
+          (should be 0 in mock mode), measured by `count_model_cli_calls`
     """
+    tracker = [] if api_call_tracker is None else api_call_tracker
+    with count_model_cli_calls(tracker):
+        result = _run_requirements_graph(config, workspace)
+    result["api_calls_made"] = len(tracker)
+    return result
+
+
+def _run_requirements_graph(
+    config: dict[str, Any],
+    workspace: Path,
+) -> dict[str, Any]:
+    """The graph run behind `run_workflow_to_completion`, without the count."""
     from assemblyzero.workflows.requirements.graph import create_requirements_graph
     from assemblyzero.workflows.requirements.state import create_initial_state
     from assemblyzero.workflows.requirements.step_budget import (
@@ -204,7 +267,6 @@ def run_workflow_to_completion(
             "exit_status": "success",
             "artifacts": artifacts,
             "duration_seconds": elapsed,
-            "api_calls_made": 0,  # Mock mode -> 0
         }
 
     except Exception as exc:
@@ -215,5 +277,4 @@ def run_workflow_to_completion(
             "exit_status": "error",
             "artifacts": {},
             "duration_seconds": elapsed,
-            "api_calls_made": 0,
         }
