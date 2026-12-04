@@ -27,4 +27,4 @@ The new file with the existing tests that drive these tools (`test_remediate_fle
 
 ## Full unit suite
 
-`PYTHONUNBUFFERED=1 poetry run pytest tests/unit/ -q`, run once after the last code edit: SUITE_PENDING.
+`PYTHONUNBUFFERED=1 poetry run pytest tests/unit/ -q`, run once after the last code edit: 17055 passed, 0 failed, 66 skipped, 7 deselected, 6 xfailed, in 644 seconds.
