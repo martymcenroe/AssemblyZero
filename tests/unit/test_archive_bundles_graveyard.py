@@ -46,7 +46,7 @@ PIPELINE_BRANCHES = (
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
     result = subprocess.run(
         ["git", "-C", str(repo), *args],
-        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
     )
     assert result.returncode == 0, f"git {' '.join(args)} failed: {result.stderr}"
     return result
@@ -230,21 +230,23 @@ class TestTheLedger:
 
 
 class TestTheWritersRecord:
-    def test_the_worktree_sweep_writes_the_ledger(self):
+    def test_the_worktree_sweep_creates_no_graveyard_branch_or_ledger_entry(self):
+        """#4883: ADR-0217 Option G' withdrawn; dirty worktrees are kept intact, not parked."""
         import inspect
 
         from assemblyzero.speedrun import worktrees
 
         source = inspect.getsource(worktrees._preserve_dirty)
-        assert "record_preserved" in source
+        assert "record_preserved" not in source
 
-    def test_the_file_janitor_writes_the_ledger(self):
+    def test_the_file_janitor_creates_no_graveyard_branch_or_ledger_entry(self):
+        """#4883: ADR-0217 Option G' withdrawn; leavings snapshot locally, not to graveyard/*."""
         import inspect
 
         from assemblyzero.speedrun import leavings
 
         source = inspect.getsource(leavings.preserve_and_clear)
-        assert "record_preserved" in source
+        assert "record_preserved" not in source
 
     def test_the_ledger_is_json_lines(self, tmp_path):
         """Append-only and line-delimited, so a crash mid-write loses one row."""

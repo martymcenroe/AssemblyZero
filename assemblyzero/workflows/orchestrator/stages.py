@@ -19,7 +19,6 @@ import subprocess
 import sys
 import tempfile
 import time
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import NamedTuple
 
@@ -2008,8 +2007,9 @@ def run_impl_stage(state: OrchestrationState) -> OrchestrationState:
                     f"branch '{branch_name}' already exists and carries "
                     f"{leftover.describe_unique()} not on "
                     f"'{base_branch or 'the base'}'. It is not this roll's to "
-                    f"reuse or delete. Preserve it under graveyard/ (a rename "
-                    f"keeps every commit and frees the name), then relaunch."
+                    f"reuse or delete. Archive or inspect '{branch_name}' with "
+                    f"tools/speedrun_archive.py and resolve it before relaunching "
+                    f"(ADR-0217 Option G' was withdrawn on 2026-11-15)."
                 )
             if leftover.reusable:
                 if recovered_branch:
@@ -2308,52 +2308,30 @@ def _reconcile_stale_remote_branch(worktree_path, branch: str) -> str:
         _stages_logger.error("%s", cause)
         print(f"ERROR: {cause}", file=sys.stderr)
         raise RuntimeError(cause)
+    local_sha = local_tip.stdout.strip()
     remote_sha = remote_tip.stdout.strip()
-    if not remote_sha or remote_sha == local_tip.stdout.strip():
+    if not remote_sha or remote_sha == local_sha:
         return ""
 
     if _git("merge-base", "--is-ancestor", remote_sha, "HEAD").returncode == 0:
         return ""  # fast-forwardable; the ordinary push handles it
 
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    parked = f"graveyard/{branch}-{stamp}"
-    preserve = _git("push", "origin", f"{remote_sha}:refs/heads/{parked}")
-    if preserve.returncode != 0:
-        stderr = (preserve.stderr or "").strip()
-        cause = (
-            f"Failed to preserve diverged remote branch origin/{branch} as "
-            f"{parked} (rc={preserve.returncode}): {stderr or 'no stderr'}"
-        )
-        _stages_logger.error("%s", cause)
-        print(f"ERROR: {cause}", file=sys.stderr)
-        alert_operator(
-            what=f"preserve diverged remote branch origin/{branch}",
-            where="assemblyzero/workflows/orchestrator/stages.py _reconcile_stale_remote_branch",
-            cause=cause,
-            consequence="failing PR stage rather than pushing over diverged remote",
-        )
-        raise RuntimeError(cause)
-
-    deleted = _git("push", "origin", f":refs/heads/{branch}")
-    if deleted.returncode != 0:
-        stderr = (deleted.stderr or "").strip()
-        cause = (
-            f"Preserved origin/{branch} as {parked} but failed to delete old "
-            f"remote ref (rc={deleted.returncode}): {stderr or 'no stderr'}"
-        )
-        _stages_logger.error("%s", cause)
-        print(f"ERROR: {cause}", file=sys.stderr)
-        alert_operator(
-            what=f"delete old remote branch origin/{branch} after preserving as {parked}",
-            where="assemblyzero/workflows/orchestrator/stages.py _reconcile_stale_remote_branch",
-            cause=cause,
-            consequence="failing PR stage because stale remote ref could not be cleared",
-        )
-        raise RuntimeError(cause)
-    return (
-        f"stale origin/{branch} ({remote_sha[:8]}) had diverged — preserved "
-        f"as {parked} and cleared; nothing was force-pushed"
+    cause = (
+        f"Remote branch origin/{branch} ({remote_sha[:12]}) has diverged from "
+        f"local HEAD ({local_sha[:12]}); ADR-0217 Option G' was withdrawn on "
+        f"2026-11-15 (#4797, #4883) so diverged remote branches are not parked "
+        f"under graveyard/ and are never force-pushed. Inspect or archive "
+        f"origin/{branch} before retrying."
     )
+    _stages_logger.error("%s", cause)
+    print(f"ERROR: {cause}", file=sys.stderr)
+    alert_operator(
+        what=f"reconcile diverged remote branch origin/{branch}",
+        where="assemblyzero/workflows/orchestrator/stages.py _reconcile_stale_remote_branch",
+        cause=cause,
+        consequence="failing PR stage rather than parking under graveyard/ or force-pushing over diverged remote",
+    )
+    raise RuntimeError(cause)
 
 
 def impl_pr_body_path(target_repo: str | Path, issue_number: int) -> Path:

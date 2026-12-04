@@ -19,18 +19,19 @@ TOOLS = Path(__file__).resolve().parents[2] / "tools"
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
-from assemblyzero.speedrun.leavings import preserve_and_clear  # noqa: E402
-from assemblyzero.speedrun.restore import (  # noqa: E402
+from assemblyzero.speedrun.leavings import preserve_and_clear
+from assemblyzero.speedrun.restore import (
     graveyard_leavings_refs,
+    leavings_snapshot_files,
     restore_artifact,
 )
-from assemblyzero.workflows.testing.nodes.load_lld import find_lld_path  # noqa: E402
+from assemblyzero.workflows.testing.nodes.load_lld import find_lld_path
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
     result = subprocess.run(
         ["git", "-C", str(repo), *args],
-        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
     )
     assert result.returncode == 0, f"git {' '.join(args)}: {result.stderr}"
     return result
@@ -62,18 +63,19 @@ LLD_BODY = "# LLD-007\n\n## 3. Requirements\n\n1. Render the face.\n"
 
 
 def _swept_lld(repo: Path) -> None:
-    """The observed shape: the LLD preserved onto a leavings ref, working
+    """The observed shape: the LLD preserved into a leavings snapshot, working
     copy cleared."""
     target = repo / LLD_REL
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(LLD_BODY, encoding="utf-8")
     result = preserve_and_clear(repo, [LLD_REL])
-    assert result.branch, "fixture failed to preserve"
+    assert result.preserved_dir is not None, "fixture failed to preserve"
+    assert result.branch is None
     assert not target.exists()
 
 
 class TestRestoreArtifact:
-    def test_a_swept_input_is_rebuilt_from_the_leavings_ref(self, repo, capsys):
+    def test_a_swept_input_is_rebuilt_from_the_leavings_snapshot(self, repo, capsys):
         _swept_lld(repo)
         events: list[str] = []
         assert restore_artifact(
@@ -81,7 +83,7 @@ class TestRestoreArtifact:
         ) is True
         assert (repo / LLD_REL).read_text(encoding="utf-8") == LLD_BODY
         assert events and "[REBUILT]" in events[0]
-        assert "graveyard/leavings-" in events[0]
+        assert "data/speedrun/leavings" in events[0].replace("\\", "/")
 
     def test_the_live_lld_branch_outranks_the_leavings(self, repo):
         """The lld stage's branch is the freshest home; a stale leavings
@@ -113,12 +115,21 @@ class TestRestoreArtifact:
         assert restore_artifact(repo, 7, str(target)) is True
         assert target.read_text(encoding="utf-8") == "already here\n"
 
-    def test_leavings_refs_order_newest_first(self, repo):
-        for rel in ("docs/lld/active/LLD-001.md", "docs/lld/active/LLD-002.md"):
-            path = repo / rel
+    def test_leavings_snapshots_order_newest_first(self, repo):
+        for body in ("older\n", "newer\n"):
+            path = repo / LLD_REL
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text("x\n", encoding="utf-8")
-            preserve_and_clear(repo, [rel])
+            path.write_text(body, encoding="utf-8")
+            preserve_and_clear(repo, [LLD_REL])
+        snaps = leavings_snapshot_files(repo, Path(LLD_REL))
+        assert len(snaps) == 2
+        stamps = [p.relative_to(repo / "data" / "speedrun" / "leavings").parts[0] for p in snaps]
+        assert stamps == sorted(stamps, reverse=True)
+        assert snaps[0].read_text(encoding="utf-8") == "newer\n"
+
+    def test_legacy_leavings_refs_order_newest_first(self, repo):
+        for stamp in ("20260815-100000", "20260815-200000"):
+            _git(repo, "branch", f"graveyard/leavings-{stamp}")
         refs = graveyard_leavings_refs(repo)
         assert len(refs) >= 2
         stamps = [ref.rpartition("leavings-")[2] for ref in refs]

@@ -1,19 +1,20 @@
-"""Regression tests for purging graveyard branch creation from tools/ and docs/ (#4797).
+"""Regression tests for purging graveyard branch creation from tools/, assemblyzero/, and docs/ (#4797, #4883).
 
 Operator ruling 2026-11-15: graveyard branches are not created or pushed
 anywhere in the fleet. ADR-0217 Option G' is withdrawn.
 
-- T1 (req 1, 2): rolling `speedrun_new_attempt` and `speedrun_reset` against
+- #4797 T1/T2: rolling `speedrun_new_attempt` and `speedrun_reset` against
   branches with unique commits creates zero `graveyard/*` refs locally or on
-  the remote.
-- T2 (req 1, 2): both tools refuse clearly when unique commits exist, leaving
-  the unique commits intact and reachable on their original branches; empty
-  branches (zero commits beyond base) are freed cleanly without graveyard refs.
-- T3 (req 5): AST source scan over `tools/*.py` fails if any tool defines a
-  graveyard ref creation/push or runs `git branch -m` to park a branch.
-- T4 (req 4): ADR-0217 records Option G' as withdrawn on 2026-11-15, and
-  ADR-0217, Standard 0027, Standard 0030, and Runbook 0952 contain no
-  instruction to park a branch under `graveyard/`.
+  the remote and loses no commits.
+- #4883 T1/T2/T3: `leavings.preserve_and_clear`, `worktrees.sweep_pipeline_worktrees`,
+  and `stages._reconcile_stale_remote_branch` create zero `graveyard/*` refs
+  locally or on origin and lose no content or commits.
+- #4797 T3 / #4883 T4: repository-wide AST source scan over `tools/**/*.py` and
+  `assemblyzero/**/*.py` fails if any module defines a graveyard prefix constant
+  or invokes a mutating git command targeting `graveyard/`.
+- #4797 T4: ADR-0217 records Option G' as withdrawn on 2026-11-15, and ADR-0217,
+  Standard 0027, Standard 0030, and Runbook 0952 contain no instruction to park
+  a branch under `graveyard/`.
 """
 
 from __future__ import annotations
@@ -27,11 +28,19 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TOOLS_DIR = REPO_ROOT / "tools"
+PKG_DIR = REPO_ROOT / "assemblyzero"
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 import speedrun_new_attempt as sna
 import speedrun_reset as srr
+
+from assemblyzero.speedrun.leavings import preserve_and_clear
+from assemblyzero.speedrun.worktrees import (
+    pipeline_worktree_path,
+    sweep_pipeline_worktrees,
+)
+from assemblyzero.workflows.orchestrator import stages
 
 
 def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -135,9 +144,80 @@ class TestNoGraveyardCreatedOnRealRolls:
         assert _must(_git(origin, "rev-parse", "refs/heads/issue-7")) == tip
         assert alerts
 
+    def test_4883_t1_leavings_preserve_and_clear_uses_snapshot_with_zero_graveyard(
+        self, tmp_path: Path
+    ):
+        """#4883 T1 (R1): preserve_and_clear snapshots locally with zero graveyard/* refs."""
+        repo, origin = _make_repo_with_origin(tmp_path)
+        rel = "docs/lld/active/LLD-007.md"
+        target = repo / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("# LLD-007\n\nimportant draft\n", encoding="utf-8")
+
+        res = preserve_and_clear(repo, [rel], log=lambda _m: None)
+
+        assert res.problems == []
+        assert res.branch is None
+        assert res.preserved_dir is not None
+        assert not target.exists()
+        preserved = res.preserved_dir / rel
+        assert preserved.read_text(encoding="utf-8") == "# LLD-007\n\nimportant draft\n"
+        assert _local_graveyard_refs(repo) == []
+        assert _remote_graveyard_refs(origin) == []
+
+    def test_4883_t2_worktrees_sweep_keeps_dirty_worktree_with_zero_graveyard(
+        self, tmp_path: Path, operator_alerts
+    ):
+        """#4883 T2 (R2): sweep_pipeline_worktrees keeps dirty worktree intact with zero graveyard/*."""
+        repo, origin = _make_repo_with_origin(tmp_path)
+        wt_path = pipeline_worktree_path(repo, 9)
+        _must(_git(repo, "worktree", "add", "-q", str(wt_path), "-b", "issue-9"))
+        (wt_path / "wip.py").write_text("uncommitted = 1\n", encoding="utf-8")
+
+        res = sweep_pipeline_worktrees(repo, log=lambda _m: None)
+
+        assert len(res.entries) == 1
+        assert res.entries[0].action == "kept-dirty"
+        assert res.entries[0].branch is None
+        assert not res.entries[0].ok
+        assert (wt_path / "wip.py").read_text(encoding="utf-8") == "uncommitted = 1\n"
+        assert _local_graveyard_refs(repo) == []
+        assert _remote_graveyard_refs(origin) == []
+        assert len(operator_alerts) == 1
+
+    def test_4883_t3_orchestrator_stale_remote_refuses_with_zero_graveyard(
+        self, tmp_path: Path, operator_alerts
+    ):
+        """#4883 T3 (R3): diverged remote branch refuses loudly without parking under graveyard/*."""
+        repo, origin = _make_repo_with_origin(tmp_path)
+        _must(_git(repo, "checkout", "-b", "issue-11"))
+        (repo / "remote_only.py").write_text("remote = True\n", encoding="utf-8")
+        _must(_git(repo, "add", "remote_only.py"))
+        _must(_git(repo, "commit", "-m", "remote unique commit"))
+        remote_tip = _must(_git(repo, "rev-parse", "HEAD"))
+        _must(_git(repo, "push", "-u", "origin", "issue-11"))
+
+        # Diverge local issue-11 from origin/issue-11
+        _must(_git(repo, "checkout", "main"))
+        _must(_git(repo, "branch", "-D", "issue-11"))
+        _must(_git(repo, "checkout", "-b", "issue-11"))
+        (repo / "local_only.py").write_text("local = True\n", encoding="utf-8")
+        _must(_git(repo, "add", "local_only.py"))
+        _must(_git(repo, "commit", "-m", "local unique commit"))
+        local_tip = _must(_git(repo, "rev-parse", "HEAD"))
+
+        with pytest.raises(RuntimeError, match="diverged"):
+            stages._reconcile_stale_remote_branch(str(repo), "issue-11")
+
+        assert _local_graveyard_refs(repo) == []
+        assert _remote_graveyard_refs(origin) == []
+        assert _must(_git(origin, "rev-parse", "refs/heads/issue-11")) == remote_tip
+        assert _must(_git(repo, "rev-parse", "issue-11")) == local_tip
+        assert len(operator_alerts) == 1
+
 
 # ---------------------------------------------------------------------------
-# T3 (req 5): AST scan over tools/*.py catches graveyard ref creation/push
+# T3 (#4797) / T4 (#4883): AST scan over tools/ and assemblyzero/
 # ---------------------------------------------------------------------------
 
 
@@ -155,6 +235,11 @@ def _string_parts(node: ast.AST) -> list[str]:
     return []
 
 
+def _referenced_names(node: ast.AST) -> set[str]:
+    """Variable names referenced directly or inside f-strings / string additions."""
+    return {child.id for child in ast.walk(node) if isinstance(child, ast.Name)}
+
+
 def _list_literal_parts(node: ast.AST) -> list[str] | None:
     """Flattened string fragments for a list/tuple expression, or None if not a sequence."""
     if not isinstance(node, (ast.List, ast.Tuple)):
@@ -170,23 +255,31 @@ def scan_source_for_graveyard_creation(source: str, filename: str = "<memory>") 
     tree = ast.parse(source, filename=filename)
     findings: list[str] = []
 
+    # Collect variable names assigned a string template containing "graveyard/"
+    # (catches indirect patterns like `parked = f"graveyard/{branch}"` passed to
+    # `git checkout -b` or `git push origin f"{sha}:refs/heads/{parked}"`).
+    graveyard_vars: set[str] = set()
     for node in ast.walk(tree):
-        # 1. Defining a graveyard prefix constant in tools/
         if isinstance(node, ast.Assign):
-            for target in node.targets:
-                if (
-                    isinstance(target, ast.Name)
-                    and "GRAVEYARD" in target.id.upper()
-                    and any("graveyard/" in part for part in _string_parts(node.value))
-                ):
-                    findings.append(f"{filename}:{node.lineno}: defines {target.id} pointing to graveyard/")
+            parts = _string_parts(node.value)
+            if any("graveyard/" in part for part in parts):
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        graveyard_vars.add(target.id)
+                        if "GRAVEYARD" in target.id.upper():
+                            findings.append(
+                                f"{filename}:{node.lineno}: defines {target.id} pointing to graveyard/"
+                            )
 
-        # 2. Git command sequence that creates, renames to, or pushes a graveyard/ ref
+    for node in ast.walk(tree):
         seq = _list_literal_parts(node)
         if not seq or seq[0] != "git":
             continue
         joined = " ".join(seq)
-        has_graveyard = any("graveyard/" in token for token in seq)
+        has_graveyard = any("graveyard/" in token for token in seq) or any(
+            bool(_referenced_names(elt) & graveyard_vars)
+            for elt in node.elts
+        )
         if not has_graveyard:
             continue
 
@@ -208,23 +301,38 @@ def scan_source_for_graveyard_creation(source: str, filename: str = "<memory>") 
 
 
 class TestToolsNeverCreateGraveyardRefs:
-    def test_t3_no_file_under_tools_creates_or_pushes_graveyard_ref(self):
-        """T3 (req 5): every Python file under tools/ has zero graveyard ref creations/pushes."""
+    def test_t3_t4_no_file_under_tools_or_assemblyzero_creates_or_pushes_graveyard_ref(self):
+        """#4797 T3 / #4883 T4: zero graveyard ref creations/pushes in tools/ or assemblyzero/."""
         violations: list[str] = []
-        for path in sorted(TOOLS_DIR.glob("*.py")):
-            source = path.read_text(encoding="utf-8")
-            violations.extend(scan_source_for_graveyard_creation(source, path.name))
-        assert violations == [], "Graveyard ref creation found in tools/:\n" + "\n".join(violations)
+        for root in (TOOLS_DIR, PKG_DIR):
+            for path in sorted(root.rglob("*.py")):
+                rel = path.relative_to(REPO_ROOT).as_posix()
+                source = path.read_text(encoding="utf-8-sig")
+                violations.extend(scan_source_for_graveyard_creation(source, rel))
+        assert violations == [], (
+            "Graveyard ref creation found in tools/ or assemblyzero/:\n"
+            + "\n".join(violations)
+        )
 
-    def test_t3_scanner_catches_synthetic_graveyard_rename_and_push(self):
-        """Self-test: prove T3 fails fast if a graveyard rename or push is reintroduced."""
+    def test_t3_t4_scanner_catches_direct_and_variable_bound_graveyard_creation(self):
+        """Self-test: prove T3/T4 fails fast on both direct and variable-bound graveyard ops."""
         bad_rename = 'cmd = ["git", "branch", "-m", old, f"graveyard/{old}"]\n'
         bad_push = 'cmd = ["git", "push", "origin", f"{tip}:refs/heads/graveyard/{name}"]\n'
         bad_const = 'GRAVEYARD_PREFIX = "graveyard/"\n'
+        bad_indirect_checkout = (
+            'grave = f"graveyard/{branch}-{tag}"\n'
+            'cmd = ["git", "-C", str(path), "checkout", "-b", grave]\n'
+        )
+        bad_indirect_push = (
+            'parked = f"graveyard/{branch}-{stamp}"\n'
+            'cmd = ["git", "push", "origin", f"{sha}:refs/heads/{parked}"]\n'
+        )
 
         assert scan_source_for_graveyard_creation(bad_rename, "fake.py")
         assert scan_source_for_graveyard_creation(bad_push, "fake.py")
         assert scan_source_for_graveyard_creation(bad_const, "fake.py")
+        assert scan_source_for_graveyard_creation(bad_indirect_checkout, "fake.py")
+        assert scan_source_for_graveyard_creation(bad_indirect_push, "fake.py")
 
     def test_ac1_no_branch_rename_in_attempt_or_reset_tools(self):
         """AC1: neither speedrun_new_attempt.py nor speedrun_reset.py runs `branch -m`."""

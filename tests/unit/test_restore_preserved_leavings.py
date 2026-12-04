@@ -30,14 +30,16 @@ TOOLS = Path(__file__).resolve().parents[2] / "tools"
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
-import speedrun_roll as sr  # noqa: E402
+import speedrun_roll as sr
+
+from assemblyzero.speedrun.leavings import preserve_and_clear
 
 LLD_REL = "docs/lld/active/LLD-001.md"
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(
-        ["git", "-C", str(repo), *args], capture_output=True, text=True,
+        ["git", "-C", str(repo), *args], capture_output=True, text=True, check=False,
     )
 
 
@@ -159,3 +161,35 @@ class TestTheLldBranchStillWinsFirst:
 
         assert sr._restore_artifact(repo, 1, str(target)) is True
         assert target.read_text(encoding="utf-8") == "ON DISK\n"
+
+
+class TestPreservedSnapshotsRestore:
+    """#4883: leavings preserved under data/speedrun/leavings/ restore without graveyard refs."""
+
+    def test_snapshot_restores_cleared_file_and_outranks_legacy_graveyard(self, repo):
+        target = repo / LLD_REL
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("# LLD one\n\nSNAPSHOT content\n", encoding="utf-8")
+
+        res = preserve_and_clear(repo, [LLD_REL])
+        assert res.problems == []
+        assert res.preserved_dir is not None
+        assert res.branch is None
+        assert not target.exists()
+
+        assert sr._restore_artifact(repo, 1, str(target)) is True
+        assert "SNAPSHOT content" in target.read_text(encoding="utf-8")
+
+    def test_newest_snapshot_wins(self, repo):
+        target = repo / LLD_REL
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("# LLD one\n\nOLDER snapshot\n", encoding="utf-8")
+        preserve_and_clear(repo, [LLD_REL])
+
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("# LLD one\n\nNEWER snapshot\n", encoding="utf-8")
+        preserve_and_clear(repo, [LLD_REL])
+        assert not target.exists()
+
+        assert sr._restore_artifact(repo, 1, str(target)) is True
+        assert "NEWER snapshot" in target.read_text(encoding="utf-8")

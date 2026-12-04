@@ -3,10 +3,10 @@
 - #4286: read_halt_bundles rejects a bundle without halted_at when a since
   window is set (alerting and raising ValueError naming the bundle path), while
   keeping the same bundle when since is None.
-- #4287: _preserve_dirty routes failed git checkout -b and failed git commit
-  (non-"nothing to commit") through _sweep_failed so both alert naming the
-  worktree and command while keeping the worktree; "nothing to commit" still
-  proceeds without alerting.
+- #4287 (updated for #4883): _preserve_dirty keeps dirty worktrees intact,
+  routes through _sweep_failed so it alerts naming the worktree without running
+  `git checkout -b` or `git commit`, while clean worktrees continue to sweep
+  without alerting.
 - #4288: factory_report.build_report reads state_persistence.STATE_DIR (or an
   explicit workflow_state_dir) instead of hardcoding Path.home(), and
   tests/home_state_guard.py catches unit-test reads of real workflow_state.
@@ -118,77 +118,63 @@ def _make_dirty_worktree(repo: Path, issue: int) -> Path:
 
 
 class TestPreserveDirtyAlerts4287:
-    def test_t1_failed_checkout_b_alerts_and_keeps_worktree(
-        self, git_repo_with_origin: Path, operator_alerts, monkeypatch
+    def test_t1_dirty_worktree_alerts_keeps_worktree_and_continues_sweep(
+        self, git_repo_with_origin: Path, operator_alerts
     ) -> None:
         repo = git_repo_with_origin
         dirty1 = _make_dirty_worktree(repo, 21)
-        dirty2 = _make_dirty_worktree(repo, 22)
-        real_run = wt._run
-
-        def fake_run(args: list[str]) -> subprocess.CompletedProcess:
-            if "checkout" in args and "-b" in args and str(dirty1.resolve()) in args:
-                return subprocess.CompletedProcess(
-                    args, 128, "", "fatal: a branch already exists"
-                )
-            return real_run(args)
-
-        monkeypatch.setattr(wt, "_run", fake_run)
+        clean2 = wt.pipeline_worktree_path(repo, 22)
+        _git(repo, "worktree", "add", "-q", str(clean2), "-b", "issue-22")
 
         result = wt.sweep_pipeline_worktrees(repo, log=lambda _m: None)
 
         assert dirty1.exists() and (dirty1 / "wip.py").exists()
-        assert not dirty2.exists(), "sweep must continue to the next worktree"
+        assert not clean2.exists(), "sweep must continue to clean sibling worktrees"
         assert len(result.problems) == 1
         assert result.problems[0].path == dirty1.resolve()
         assert len(operator_alerts) == 1
         alert = operator_alerts[0]
         assert dirty1.name in alert["what"]
-        assert "git checkout -b" in alert["cause"]
-        assert "128" in alert["cause"]
-        assert "branch already exists" in alert["cause"]
+        assert "wip.py" in alert["cause"]
         assert "kept" in alert["consequence"]
 
-    def test_t2_failed_commit_alerts_and_keeps_worktree(
+    def test_t2_dirty_worktree_alerts_without_checkout_or_commit(
         self, git_repo_with_origin: Path, operator_alerts, monkeypatch
     ) -> None:
         repo = git_repo_with_origin
         dirty = _make_dirty_worktree(repo, 23)
         real_run = wt._run
+        seen_cmds: list[list[str]] = []
 
-        def fake_run(args: list[str]) -> subprocess.CompletedProcess:
-            if "commit" in args:
-                return subprocess.CompletedProcess(
-                    args, 128, "", "fatal: Unable to create index.lock: File exists"
-                )
+        def spy_run(args: list[str]) -> subprocess.CompletedProcess:
+            seen_cmds.append(list(args))
             return real_run(args)
 
-        monkeypatch.setattr(wt, "_run", fake_run)
+        monkeypatch.setattr(wt, "_run", spy_run)
 
         entry = wt._preserve_dirty(repo, dirty.resolve(), lambda _m: None)
 
-        assert not entry.ok and entry.action == "reported"
+        assert not entry.ok and entry.action == "kept-dirty"
+        assert entry.branch is None
         assert dirty.exists() and (dirty / "wip.py").exists()
+        assert not any("checkout" in cmd or "commit" in cmd or "push" in cmd for cmd in seen_cmds)
         assert len(operator_alerts) == 1
         alert = operator_alerts[0]
         assert dirty.name in alert["what"]
-        assert "git commit" in alert["cause"]
-        assert "128" in alert["cause"]
-        assert "index.lock" in alert["cause"]
+        assert "wip.py" in alert["cause"]
         assert "kept" in alert["consequence"]
 
-    def test_t3_nothing_to_commit_proceeds_without_alert(
+    def test_t3_clean_worktree_sweeps_without_alert(
         self, git_repo_with_origin: Path, operator_alerts
     ) -> None:
-        """A clean worktree passed to _preserve_dirty makes real `git commit`
-        exit 1 with 'nothing to commit'; preservation proceeds without alerting."""
+        """A clean registered worktree sweeps cleanly without alerting."""
         repo = git_repo_with_origin
         path = wt.pipeline_worktree_path(repo, 24)
         _git(repo, "worktree", "add", "-q", str(path), "-b", "issue-24")
 
-        entry = wt._preserve_dirty(repo, path.resolve(), lambda _m: None)
+        result = wt.sweep_pipeline_worktrees(repo, log=lambda _m: None)
 
-        assert entry.ok
+        assert result.problems == []
         assert not path.exists()
         assert operator_alerts == []
 
