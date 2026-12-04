@@ -39,10 +39,14 @@ def _loud(message: str) -> None:
 
 @dataclass
 class IterationSnapshot:
-    """Captures coverage data from a single TDD iteration."""
+    """Captures coverage data from a single TDD iteration.
+
+    ``coverage_pct`` is None when the artifact carries no coverage figure:
+    nothing was measured, which is not 0.0% (#3018).
+    """
 
     iteration: int
-    coverage_pct: float
+    coverage_pct: float | None
     missing_lines: list[str] = field(default_factory=list)
     root_cause: str = ""
 
@@ -329,7 +333,8 @@ def extract_iteration_data(lineage_dir: Path) -> list[IterationSnapshot]:
 
     Returns:
         List of IterationSnapshot in chronological order. An artifact with no
-        coverage line records 0.0, as it always has.
+        coverage line records None, "not measured" (#3018); it used to record
+        0.0, so two such artifacts read as a stall.
 
     Raises:
         LineageReadError: an artifact cannot be read, or its coverage figure
@@ -367,8 +372,8 @@ def extract_iteration_data(lineage_dir: Path) -> list[IterationSnapshot]:
             _loud(message)
             raise LineageReadError(message) from exc
 
-        # Extract coverage percentage
-        coverage_pct = 0.0
+        # Extract coverage percentage; None when no figure is found (#3018)
+        coverage_pct: float | None = None
         match = coverage_pattern.search(content)
         if not match:
             match = alt_coverage_pattern.search(content)
@@ -409,6 +414,10 @@ def extract_iteration_data(lineage_dir: Path) -> list[IterationSnapshot]:
 def detect_stall(snapshots: list[IterationSnapshot]) -> tuple[bool, int | None]:
     """Detect if coverage stalled (same coverage for 2+ consecutive iterations).
 
+    Only adjacent measurements are compared: a pair where either side is
+    None (not measured) is skipped, so a stall is never claimed from
+    artifacts that carried no figure (#3018).
+
     Args:
         snapshots: Ordered list of iteration snapshots.
 
@@ -420,7 +429,11 @@ def detect_stall(snapshots: list[IterationSnapshot]) -> tuple[bool, int | None]:
         return (False, None)
 
     for i in range(1, len(snapshots)):
-        if snapshots[i].coverage_pct == snapshots[i - 1].coverage_pct:
+        previous = snapshots[i - 1].coverage_pct
+        current = snapshots[i].coverage_pct
+        if previous is None or current is None:
+            continue
+        if current == previous:
             return (True, snapshots[i].iteration)
 
     return (False, None)
@@ -559,7 +572,9 @@ def render_learning_summary(data: LearningSummaryData) -> str:
         lines.append("|-----------|----------|---------------|")
         for snap in data.iteration_snapshots:
             missing = ", ".join(snap.missing_lines) if snap.missing_lines else "\u2014"
-            lines.append(f"| {snap.iteration} | {snap.coverage_pct}% | {missing} |")
+            # Not measured is a dash, never "0.0%" or "None%" (#3018).
+            coverage = "\u2014" if snap.coverage_pct is None else f"{snap.coverage_pct}%"
+            lines.append(f"| {snap.iteration} | {coverage} | {missing} |")
     else:
         lines.append("No iteration data available.")
     lines.append("")
