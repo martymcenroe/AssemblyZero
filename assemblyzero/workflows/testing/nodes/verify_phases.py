@@ -57,7 +57,7 @@ from assemblyzero.workflows.testing.nodes.implementation.decline_routing import 
 )
 from assemblyzero.workflows.testing.nodes.implementation.keep_passing_tests import (
     align_spec_twins,
-    passing_test_names,
+    passing_test_ids,
 )
 # `route_by_exit_code` is deliberately NOT imported here (#2671). It was, and
 # was never called: the exit-code branching that actually runs is inline below
@@ -3545,7 +3545,7 @@ def _verify_green_pytest_single(state: TestingWorkflowState) -> dict[str, Any]:
         updates["max_iterations"] = max_iterations
         _hill_climb(state, repo_root, passed_count, coverage_achieved,
                     current_green_failures, updates,
-                    passing_tests=sorted(passing_test_names(output)))
+                    passing_tests=sorted(passing_test_ids(output)))
         return updates
 
     # Check coverage. #4436: of the lines the run changed; a run with none to
@@ -3675,7 +3675,7 @@ def _verify_green_pytest_single(state: TestingWorkflowState) -> dict[str, Any]:
         }
         _hill_climb(state, repo_root, passed_count, coverage_achieved,
                     current_green_failures, updates,
-                    passing_tests=sorted(passing_test_names(output)))
+                    passing_tests=sorted(passing_test_ids(output)))
         return updates
 
     # Success: all tests pass and coverage meets target
@@ -3695,7 +3695,7 @@ def _verify_green_pytest_single(state: TestingWorkflowState) -> dict[str, Any]:
     green_updates: dict[str, Any] = {}
     _hill_climb(state, repo_root, passed_count, coverage_achieved,
                 current_green_failures, green_updates,
-                passing_tests=sorted(passing_test_names(output)))
+                passing_tests=sorted(passing_test_ids(output)))
 
     # --------------------------------------------------------------------------
     # Issue #842: Full suite regression gate — run ONCE after new tests pass.

@@ -57,7 +57,7 @@ class TestKeepPassingTestsAsWritten:
 
         with pytest.raises(ValueError, match="TestA.test_kept"):
             kpt.keep_passing_tests_as_written(
-                before, after, {"test_kept"}, path="tests/test_x.py",
+                before, after, {"tests/test_x.py::TestA::test_kept"}, path="tests/test_x.py",
             )
 
         assert _loud(capsys.readouterr().err, "tests/test_x.py", "TestA.test_kept")
@@ -70,7 +70,8 @@ class TestKeepPassingTestsAsWritten:
     def test_a_deleted_module_level_test_still_comes_back(self):
         """Kept: #2905's return of a deleted passing test."""
         kept = kpt.keep_passing_tests_as_written(
-            VALID, "def test_b():\n    assert 2\n", {"test_a"},
+            VALID, "def test_b():\n    assert 2\n", {"tests/test_x.py::test_a"},
+            path="tests/test_x.py",
         )
         assert kept.returned == ["test_a"]
         assert "def test_a" in kept.source

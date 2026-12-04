@@ -251,7 +251,9 @@ class TestingWorkflowState(TypedDict, total=False):
     # #2905: the tests that passed at the measurement the worktree reflects --
     # the best iteration's after a hill-climb restore, else the latest run's.
     # N4 keeps each of them as written when it revises a test file. Empty
-    # means "read the latest green output".
+    # means "read the latest green output". Each entry is a pytest node id
+    # with the parametrization dropped, `tests/x.py::TestA::test_b` (#3041),
+    # never a bare name.
     contract_tests: list[str]
     # #2546: green-phase iterations where pytest collected ZERO tests. A zero
     # needs a denominator: one zero-collection routes to the implement loop
