@@ -7,6 +7,19 @@ and 2ac0e9d5, so every line number in the order held.
 
 Full unit suite: SUITE_PENDING
 
+## Commits (one per step, in the order's sequence)
+
+1. `81d4d20e` step 1, issue 3134: named-path staging in the three tools, its
+   test file and these two reports.
+2. `393743b2` step 2, issue 3137: `refuse_deprecated` at the script entry and
+   the dry run that returns before the clone, with its test file.
+3. `5533e23b` step 3, issue 3136: `verify_global_security_hooks`, the shared
+   walk, the PR-body line, the test 289 setup edit, with its test file.
+4. `e6cf7c0c` step 4, serves issue 3135: `--execute` with the typed phrase in
+   the three tools, with its test file.
+5. `4f22fcdb` step 5: the ruff findings the batch added, removed.
+6. The commit holding this correction of the two reports.
+
 ## Issue 3134: stage the named paths only
 
 All three tools (`tools/batch_cleanup_quality_hooks.py`,
@@ -57,10 +70,11 @@ staging.
 `verify_global_security_hooks(claude_home=None)` in
 `tools/batch_cleanup_security_hooks.py` reads the home from its argument, the
 module override `CLAUDE_HOME`, or `Path.home() / ".claude"`. It checks that
-`settings.json` exists and parses as a JSON object, that a
-`hooks.PreToolUse[*].hooks[*].command` names each of `HOOK_FILES_TO_REMOVE`
-(the same walk and filename match `clean_settings_json` uses, shared through
-two small helpers), and that `hooks/<name>` is a file. It collects every
+`settings.json` can be read and parses (`json.JSONDecodeError`, `OSError`),
+that a `hooks.PreToolUse[*].hooks[*].command` names each of
+`HOOK_FILES_TO_REMOVE`, and that `hooks/<name>` is a file. The walk and the
+filename match are one helper, `_walk_pre_tool_use`, which
+`clean_settings_json` now also calls (departure 4). It collects every
 failure, prints one `ERROR:` line to stderr, alerts the operator and raises
 `RuntimeError` naming each failed check.
 
@@ -72,7 +86,9 @@ removal (see the run's output)`.
 
 On a machine where the global registration is missing (the issue's comment
 reports this for the machine it checked) the tool now refuses. Reconciling
-`~/.claude/` is the operator's step; no agent writes it.
+`~/.claude/` is the operator's step; no agent writes it. That deferred scope
+needs its own follow-up issue, filed by the lander before issue 3136 is
+closed (law rule 47); no builder filed it.
 
 ## Issue 3135 (served, stays open): dry run by default in the three batch tools
 
@@ -94,36 +110,58 @@ classifier are other open issues and are not touched.
 
 ## Departures from the order
 
-1. Test (e) of 3134 keeps the hook file on disk but untracked, not absent.
+Each is marked with what exists.
+
+1. Built (`81d4d20e`). Test (e) of 3134 keeps the hook file on disk but untracked, not absent.
    With the hook files absent, `cleanup_repo` returns
    `SKIP (no quality hooks found)` before the staging guard, so the test
    could not fail on the old code. An untracked hook file is "absent" from git:
    deleting it changes nothing the tool names, which is the case the guard
    must see.
-2. `.claude/settings.json` is staged when `clean_settings_json` returned True
+2. Built (`81d4d20e`). `.claude/settings.json` is staged when `clean_settings_json` returned True
    (the tool changed it), not "when it existed before the run". An untracked
    `settings.json` the tool did not change would otherwise be added to the
    commit.
-3. The commit names the staged paths (`git commit -m <msg> -- <paths>`) and
+3. Built (`81d4d20e`). The commit names the staged paths (`git commit -m <msg> -- <paths>`) and
    the guard tests the staged diff at those paths only
    (`git diff --cached --quiet -- <paths>`). The order's guard
    (`git diff --cached --quiet`) and a plain `git commit` would still sweep
    work another session had already staged; a test
    (`test_prestaged_unrelated_work_is_not_committed`) fails on the old code
    and would fail with the order's version.
-4. `clean_settings_json` in the security tool is refactored, behaviour
-   unchanged, to share its PreToolUse walk and filename match with
-   `verify_global_security_hooks` (the order asked for the walk to be
-   reused, not written twice, and also listed `clean_settings_json` as not
-   changed; sharing the walk needs the extraction).
-5. One existing test edited in setup only:
+4. Built (`5533e23b`). The order asked for the PreToolUse walk to be reused,
+   not written twice, and also listed `clean_settings_json` as unchanged. The
+   coordinator's reversible default: add the walk as a helper the new check
+   uses, and have `clean_settings_json` call it only if every existing test
+   of `clean_settings_json` then passed unchanged. They did (it has no direct
+   test; the security-tool tests in `test_hooks_usage_loud_failure_4022.py`,
+   `test_projects_roots_conversion_4774.py` and the 3134 file drive it
+   through `cleanup_repo`, and all passed unchanged), so `clean_settings_json`
+   now calls `_walk_pre_tool_use`, with the same behaviour. One helper, not
+   the two this report first planned.
+5. Built (`5533e23b`). One existing test edited in setup only:
    `tests/unit/test_hooks_usage_loud_failure_4022.py`
    `test_security_289_step_failure_stops_batch_stderr_and_alerts` now points
    `security_cleanup.CLAUDE_HOME` at a valid fake home in `tmp_path`; no
-   assertion changed.
-6. The refusal of the deprecated deploy tool is at the script entry
+   assertion changed. The test gains the `tmp_path` fixture for it.
+6. Built (`393743b2`). The refusal of the deprecated deploy tool is at the script entry
    (`refuse_deprecated`), not the first statement of `main`, as the order's
    default says (the issue's own wording was "the first statement of main").
+7. Built (`5533e23b`). A global `settings.json` that parses but is not the
+   expected shape (for example a JSON list, so the walk raises
+   `AttributeError` or `TypeError`) is reported as a failed check naming the
+   file, not left to crash `main`. The order listed only "missing or
+   unparseable".
+8. Built (`4f22fcdb`). The ruff step changed the 3134 helper
+   `stage_changed_paths` in all three tools: its two branches are one
+   condition (SIM114); the `git ls-files` read still runs only for a path not
+   on disk. The new tests dropped ten unused `E402` markers, the 3134 test's
+   repo makers take a module constant as their default (B006), and the 3137
+   child-process run says `check=False` (PLW1510).
+9. Between `5533e23b` and `e6cf7c0c` one case was red:
+   `test_main_with_failing_home_returns_1_and_touches_nothing[execute]` in
+   the 3136 file passes `--execute`, which step 4 adds. It passes from
+   `e6cf7c0c` on.
 
 ## Not built
 
