@@ -115,6 +115,7 @@ from assemblyzero.utils.process import (
     ProcessTreeKillError,
     kill_process_tree,
 )
+from tools._fleet_outcome import FleetOutcome
 
 
 def alert_operator(*args, **kwargs):
@@ -3708,21 +3709,35 @@ def main() -> None:
             if run_log_path:
                 print(f"Full run log: {run_log_path}")
 
-    # #4038: never exit 0 when any PR or repo errored.
+    # #4038: never exit 0 when any PR or repo errored. #3124: an errored item
+    # could not be determined, which is exit 2 in the scheme
+    # tools/check_requirements.py documents; deferred never changes it.
     if not args.dry_run and results["errored"]:
+        outcome = FleetOutcome(
+            checked=(
+                len(results["merged"]) + len(results["deferred"])
+                + len(results["errored"]) + len(results["skipped_unchanged"])
+            ),
+            failed=0,
+            not_determined=len(results["errored"]),
+            deferred=len(results["deferred"]),
+            noun="items",
+        )
         msg = (
             f"dependabot review finished with {len(results['errored'])} "
-            f"errored item(s): {results['errored']}"
+            f"errored item(s): {results['errored']}. {outcome.closing_line()}"
         )
         print(f"ERROR: {msg}", file=sys.stderr)
         alert_operator(
             what="dependabot review run",
             where="tools/dependabot_review.py, main",
             cause=msg,
-            consequence="exiting non-zero after printing full summary",
+            consequence=(
+                f"exiting {outcome.exit_code()} after printing full summary"
+            ),
             repo="fleet" if args.fleet else args.repo,
         )
-        sys.exit(1)
+        sys.exit(outcome.exit_code())
 
 
 if __name__ == "__main__":

@@ -404,7 +404,7 @@ class TestAuditFleetBranchProtectionLoudFailure:
         )
         rc = bp_mod.main(["--output", str(tmp_path / "bp.tsv")])
         err = capsys.readouterr().err
-        assert rc == 2
+        assert rc == 1
         assert "ERROR:" in err
         assert "enforce_admins=false" in err
         assert len(operator_alerts) == 1
@@ -468,7 +468,7 @@ class TestAuditFleetRulesetsLoudFailure:
         assert err is not None
         assert "dict" in err
 
-    def test_272_listing_rulesets_error_logs_stderr_alerts_and_exits_1(
+    def test_272_listing_rulesets_error_logs_stderr_alerts_and_exits_2(
         self, monkeypatch, tmp_path, capsys, operator_alerts
     ):
         monkeypatch.setattr(
@@ -483,7 +483,7 @@ class TestAuditFleetRulesetsLoudFailure:
         )
         rc = rulesets_mod.main(["--output", str(tmp_path / "rs.tsv")])
         err = capsys.readouterr().err
-        assert rc == 1
+        assert rc == 2
         assert "ERROR: repo-a: gh rulesets list: 503" in err
         assert len(operator_alerts) == 1
 
@@ -498,7 +498,7 @@ class TestAuditFleetRulesetsLoudFailure:
         assert "missing id" in v.error
         assert "ERROR: repo-a:" in capsys.readouterr().err
 
-    def test_356_any_repo_error_returns_1_and_alerts(self, monkeypatch, tmp_path, operator_alerts):
+    def test_356_any_repo_error_returns_2_and_alerts(self, monkeypatch, tmp_path, operator_alerts):
         monkeypatch.setattr(
             rulesets_mod,
             "list_user_repos",
@@ -510,7 +510,7 @@ class TestAuditFleetRulesetsLoudFailure:
             lambda _obj: rulesets_mod.RepoVerdict(name="repo-a", error="detail 500"),
         )
         rc = rulesets_mod.main(["--output", str(tmp_path / "rs.tsv")])
-        assert rc == 1
+        assert rc == 2
         assert len(operator_alerts) == 1
         assert "detail 500" in operator_alerts[0]["cause"]
 
