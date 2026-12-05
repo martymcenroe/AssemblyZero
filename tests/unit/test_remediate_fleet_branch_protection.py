@@ -78,6 +78,7 @@ def test_diff_strict_repo_returns_empty():
         "protected": True,
         "required_reviews": 1,
         "has_status_checks": True,
+        "required_contexts": ["pr-sentinel / issue-reference"],
         "enforce_admins": True,
         "allow_force_pushes": False,
         "allow_deletions": False,

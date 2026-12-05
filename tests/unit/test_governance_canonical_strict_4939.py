@@ -39,6 +39,7 @@ def test_requirement_1_canonical_strict_follows_the_shared_module(monkeypatch):
     marker = object()
     stand_in = types.ModuleType("_branch_protection")
     stand_in.REQUIRED_STATUS_CHECKS_STRICT = marker
+    stand_in.REQUIRED_CHECK_CONTEXT_FRAGMENT = "issue-reference"
     monkeypatch.setitem(sys.modules, "_branch_protection", stand_in)
 
     audit = _load_audit("governance_audit_with_stand_in_constant_4939", monkeypatch)
