@@ -27,6 +27,14 @@ What we DO get is parallel-signal detection: side-by-side with the existing
 shifted their algorithm. We don't have to match their numbers; we just
 have to track when they change relative to us.
 
+So far divergence detection is not built (#3142): nothing here reads
+`~/.claude-usage-quota.jsonl`, and the payload carries no divergence
+field. The scraper's rows (`tools/claude-usage-scraper.py`) report
+`session`, `weekly_all` and `weekly_sonnet` percentages, not one per model
+family, so which derived percentage pairs with which reported one is
+still open. Ledger rows written before #3142 keep their old
+`divergence_placeholder` field.
+
 What this tool produces:
 
   - Aggregate token counts by session (using sessionId from the jsonl
@@ -366,11 +374,6 @@ def build_payload(
         "week_records": len(week_records),
         "by_family_week": compute_caps_payload(week_family_totals, caps),
         "current_session": None,
-        "divergence_placeholder": (
-            "TODO #1111: compare against ~/.claude-usage-quota.jsonl latest "
-            "scraped row. Until calibration window completes this field is "
-            "informational only."
-        ),
     }
 
     if current is not None:
