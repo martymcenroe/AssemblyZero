@@ -342,6 +342,19 @@ def _suggest_ponder_rule(category: str) -> str | None:
     return suggestions.get(category)
 
 
+def _recommendation_section(suggested_rule: str) -> str:
+    """Name the one Recommendations section a suggested rule files under (#3192).
+
+    Decided once, by how the rule begins, so a pattern cannot be listed under
+    two headings: ``"already"``, ``"not_fixable"`` or ``"candidate"``.
+    """
+    if suggested_rule.startswith("Already"):
+        return "already"
+    if suggested_rule.startswith("Not auto-fixable"):
+        return "not_fixable"
+    return "candidate"
+
+
 def format_report(
     verdicts: list[VerdictInfo],
     patterns: list[Pattern],
@@ -403,10 +416,18 @@ def format_report(
                 lines.append(f"- {ex}")
             lines.append("")
 
-    # Suggestions
-    fixable = [p for p in patterns if p.suggested_rule and "Already" not in (p.suggested_rule or "")]
-    already_fixed = [p for p in patterns if p.suggested_rule and "Already" in (p.suggested_rule or "")]
-    not_fixable = [p for p in patterns if p.suggested_rule and "Not auto-fixable" in (p.suggested_rule or "")]
+    # Suggestions: each pattern with a rule under exactly one heading (#3192)
+    sections: dict[str, list[Pattern]] = {
+        "already": [],
+        "candidate": [],
+        "not_fixable": [],
+    }
+    for p in patterns:
+        if p.suggested_rule:
+            sections[_recommendation_section(p.suggested_rule)].append(p)
+    already_fixed = sections["already"]
+    fixable = sections["candidate"]
+    not_fixable = sections["not_fixable"]
 
     lines.extend([
         "## Recommendations",
