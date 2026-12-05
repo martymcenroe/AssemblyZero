@@ -15,10 +15,13 @@ Options:
     --fix-spaces    Reinsert spaces into word-merged text using dictionary lookup
                     (requires: poetry add wordninja)
 
-Writes cleaned output to <filename>.clean — NEVER modifies the original.
-Also writes <filename>.user — extracted user input only.
+Writes cleaned output beside the input, its last suffix replaced by .clean
+(session.raw -> session.clean), and the user input alone to .user -- NEVER
+modifies the original: an input that is itself one of those outputs (a .clean
+or .user file, or a path that resolves to either) is refused (#3141).
 """
 import argparse
+import os
 import re
 import sys
 from difflib import SequenceMatcher
@@ -285,7 +288,20 @@ def replace_nbsp(text: str) -> str:
 
 
 def clean_transcript(input_path: Path, fix_spaces: bool = False) -> tuple[Path, dict]:
-    """Clean a transcript file. Returns (output_path, stats)."""
+    """Clean a transcript file. Returns (output_path, stats).
+
+    Raises ValueError, before reading or writing anything, when the input is
+    one of its own outputs (#3141): with_suffix replaces the last suffix, so
+    session.clean would be written over itself.
+    """
+    for output in (input_path.with_suffix('.clean'), input_path.with_suffix('.user')):
+        if output.resolve() == input_path.resolve() or (
+            output.exists() and os.path.samefile(output, input_path)
+        ):
+            raise ValueError(
+                f"refusing {input_path}: it is the output {output} this run "
+                f"would overwrite; run the tool on the original transcript"
+            )
     raw = input_path.read_text(encoding='utf-8', errors='replace')
     raw = replace_nbsp(raw)
 
