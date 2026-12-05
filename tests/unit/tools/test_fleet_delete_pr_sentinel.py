@@ -252,7 +252,7 @@ class TestMain:
         monkeypatch.setattr(fdps, "discover_repos", discover_mock)
         monkeypatch.setattr(
             fdps, "process_repo",
-            mock.Mock(side_effect=lambda repo, pat, dry_run, **kw: f"{repo}: skipped"),
+            mock.Mock(side_effect=lambda repo, pat, dry_run, **kw: fdps.RepoLine(fdps.SKIPPED, f"{repo}: skipped")),
         )
         monkeypatch.setattr(fdps.sys, "argv", ["fleet_delete_pr_sentinel.py", "--repos", "RepoA,RepoB", "--dry-run"])
 
@@ -292,9 +292,9 @@ class TestMain:
 
         def _process(repo, pat, dry_run, **kw):
             return {
-                "A": "A: PR #1 merged at abcdefgh  ✓",
-                "B": "B: open deletion PR already exists (#5), skipping",
-                "C": "C: ERROR — boom",
+                "A": fdps.RepoLine(fdps.MERGED, "A: PR #1 merged at abcdefgh  ✓"),
+                "B": fdps.RepoLine(fdps.SKIPPED, "B: open deletion PR already exists (#5), skipping"),
+                "C": fdps.RepoLine(fdps.ERRORED, "C: ERROR — boom"),
             }[repo]
         monkeypatch.setattr(fdps, "process_repo", mock.Mock(side_effect=_process))
 
@@ -399,7 +399,7 @@ class TestExternalIssueRefFlag:
 
         def _process(repo, pat, dry_run, **kw):
             captured.update(kw)
-            return f"{repo}: ok"
+            return fdps.RepoLine(fdps.MERGED, f"{repo}: ok")
 
         monkeypatch.setattr(fdps, "process_repo", mock.Mock(side_effect=_process))
         monkeypatch.setattr(fdps.sys, "argv", [
@@ -416,7 +416,7 @@ class TestExternalIssueRefFlag:
         def fake_session(*a, **kw):
             yield FAKE_PAT
         monkeypatch.setattr(fdps, "classic_pat_session", fake_session)
-        monkeypatch.setattr(fdps, "process_repo", mock.Mock(return_value="X: ok"))
+        monkeypatch.setattr(fdps, "process_repo", mock.Mock(return_value=fdps.RepoLine(fdps.MERGED, "X: ok")))
         monkeypatch.setattr(fdps.sys, "argv", [
             "fleet_delete_pr_sentinel.py",
             "--repos", "RepoX",
