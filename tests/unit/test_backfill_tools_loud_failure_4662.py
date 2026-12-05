@@ -502,7 +502,7 @@ class TestBackfillTelemetryLoudFailure:
         monkeypatch.setattr(telem_mod, "parse_friction_logs", lambda _p: [])
         monkeypatch.setattr(telem_mod, "parse_workflow_logs", lambda _p: [])
         monkeypatch.setattr(telem_mod, "_get_dynamo_client", lambda: None)
-        rc = telem_mod.main([])
+        rc = telem_mod.main(["--apply"])
         assert rc == 1
         assert "ERROR: Could not initialize DynamoDB client" in capsys.readouterr().err
         assert len(operator_alerts) == 1
@@ -522,7 +522,7 @@ class TestBackfillTelemetryLoudFailure:
         monkeypatch.setattr(telem_mod, "parse_friction_logs", lambda _p: [])
         monkeypatch.setattr(telem_mod, "parse_workflow_logs", lambda _p: [])
         monkeypatch.setattr(telem_mod, "_get_dynamo_client", _BadClient)
-        rc = telem_mod.main([])
+        rc = telem_mod.main(["--apply"])
         assert rc == 1
         assert "throttled" in capsys.readouterr().err
         assert len(operator_alerts) == 1
