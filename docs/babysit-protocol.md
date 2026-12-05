@@ -33,6 +33,23 @@ As of March 2026, babysitting has shifted from manual "human-watching-agent" to 
 
 All commands run from AssemblyZero. The `--repo` flag points to the target repo.
 
+### One command for the whole chain: `tools/orchestrate.py`
+
+Steps 1 to 3 below are the per-stage path. `tools/orchestrate.py` chains the three stages, and the stages around them, in one command. It runs the stages `STAGE_ORDER` names in `assemblyzero/workflows/orchestrator/state.py`, in this order: `triage`, `lld`, `visual`, `spec`, `impl`, `pr`, `cleanup`. Runbook 0952's speedrun roll (`tools/speedrun_roll.py`) is the default way to run a campaign and starts `orchestrate.py` children; run `orchestrate.py` yourself here only when you mean to watch and intervene.
+
+```bash
+cd /home/mcwiz/Projects/AssemblyZero
+PYTHONUNBUFFERED=1 poetry run python tools/orchestrate.py \
+    --issue {NUMBER} --repo /home/mcwiz/Projects/{TARGET_REPO} \
+    > /home/mcwiz/Projects/{TARGET_REPO}/data/orchestrate-{NUMBER}.log 2>&1
+```
+
+- It writes no log file of its own. It prints its progress, so redirect it as Hard Rule 1 says.
+- Flags: `--dry-run` (show the planned stages), `--mock` (mock model providers, no branch cut, no PR), `--resume-from <stage>`, `--skip-lld` or `--no-skip-lld`, `--skip-spec` or `--no-skip-spec`, `--gate-pr` or `--no-gate-pr` (the human gate before the PR), `--ignore-capacity`, `--base-branch`, and `--models` and `--seat` (the model profile, and one seat's override).
+- The implementation stage needs the spec stage. It reads the implementation spec, and when none exists it stops with "No Implementation Spec found for issue #N", calls that a missing required input rather than a transient fault, and prints the `run_implementation_spec_workflow.py` command to run first (Step 2).
+- A real run (neither `--dry-run` nor `--mock`) refuses with exit 2, before it spends anything, when `AZ_MERGE_DRIVER` does not name the merge driver's file, or when a provider is recorded as exhausted (`--ignore-capacity` starts it anyway).
+- Resuming: a failed run's banner names the stage that failed and prints a resume command. `--resume-from <stage>` starts `orchestrate.py` at a named stage from `STAGE_ORDER`, as runbook 0923 documents.
+
 ### Step 1 — LLD
 ```bash
 cd /c/Users/mcwiz/Projects/AssemblyZero
