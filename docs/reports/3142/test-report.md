@@ -24,7 +24,7 @@ The new file, `tests/unit/test_reporting_tools_loud_failure_4128.py` whole (its 
 
 ## After #3161, `tests-after-3161.txt`
 
-AFTER_3161
+`tests/unit/test_factory_report.py`, `tests/unit/test_reporting_tools_loud_failure_4128.py`, the new file, `tests/unit/test_claude_usage_compute.py`, `tests/unit/test_path_constants_absolute.py` and `tests/unit/test_cwd_independence_4279.py`, all whole: 146 passed, 0 failed.
 
 ## Audits and ruff
 

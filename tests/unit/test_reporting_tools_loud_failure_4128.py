@@ -161,11 +161,11 @@ class TestViewAuditLoudFailure4128:
 
 
 class TestFactoryReportLoudFailure4048:
-    def test_88_missing_repo_errors_alerts_and_exits_1(
+    def test_88_missing_repo_errors_alerts_and_exits_2(
         self, tmp_path, operator_alerts, capsys,
     ):
         rc = factory_report_mod.main(["--repo", str(tmp_path / "missing-repo")])
-        assert rc == 1
+        assert rc == 2
         assert "ERROR" in capsys.readouterr().err
         assert len(operator_alerts) == 1
 

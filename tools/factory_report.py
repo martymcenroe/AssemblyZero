@@ -15,8 +15,10 @@ sat on disk.
 Read-only by construction: v1 adds no instrumentation and writes nothing
 except the optional saved copy under `docs/audits/`.
 
-Exit codes: 0 always, including "nothing recorded" -- an empty store is a
-fact about the pipeline, not an error in this tool.
+Exit codes: 0 a successful read, including "nothing recorded" -- an empty
+store is a fact about the pipeline, not an error in this tool; 2 a command
+line this tool cannot act on (a --repo that is not a directory, an
+unparseable --since); 1 the report could not be built or saved.
 """
 from __future__ import annotations
 
@@ -86,15 +88,15 @@ def main(argv: list[str] | None = None) -> int:
 
     repo = Path(args.repo)
     if not repo.is_dir():
-        cause = f"No such repository: {repo}"
+        cause = f"No such repository: {repo} (resolved: {repo.resolve()})"
         print(f"ERROR: {cause}", file=sys.stderr, flush=True)
         alert.alert_operator(
             what="factory report target repository missing",
             where="tools/factory_report.py:main",
             cause=cause,
-            consequence="factory report aborted with exit 1",
+            consequence="factory report aborted with exit 2",
         )
-        return 1
+        return 2
 
     try:
         since = parse_since(args.since)
