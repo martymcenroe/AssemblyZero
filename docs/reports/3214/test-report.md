@@ -34,4 +34,4 @@ The three audit tests (`test_fail_open_audit.py`, `test_gate_registry.py`, `test
 
 ## Full unit suite
 
-SUITE_PENDING
+After the rebase on `1dfdb956`, `full-suite.txt` (rootdir `/home/mcwiz/Projects/AssemblyZero-3214`): 18124 passed, 0 failed, 66 skipped, 7 deselected, 6 xfailed, 39 warnings in 753.18s (0:12:33); exit code 0.
