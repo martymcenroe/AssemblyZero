@@ -23,7 +23,9 @@ Both new files with `test_fleet_remove_claude_key.py` whole, `test_fleet_ops_lou
 
 ## Audits and ruff
 
-AUDITS_PENDING
+`audits.txt`: `test_fail_open_audit.py`, `test_gate_registry.py`, `test_audit_gate_hygiene_4248.py`: 108 passed, 0 failed.
+
+`ruff-after.txt`: the two tools, the 4051 file and the two new test files: all checks passed. The first run found 2 findings, both RUF100 on an unneeded `# noqa: E402` in the two new test files' tool imports; the comments were removed and the targeted tests rerun, `after-ruff-fix.txt`: 108 passed, 0 failed. `ruff-origin.txt`: origin/main's copies of the three existing files: all checks passed. The change adds no finding.
 
 ## Full unit suite
 

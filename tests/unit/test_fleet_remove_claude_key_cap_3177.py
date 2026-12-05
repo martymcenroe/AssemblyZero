@@ -19,7 +19,7 @@ TOOLS_DIR = REPO_ROOT / "tools"
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
-import fleet_remove_claude_key as frck  # noqa: E402
+import fleet_remove_claude_key as frck
 
 NAMES = ("repo-a", "repo-b", "repo-c")
 

@@ -21,7 +21,7 @@ TOOLS_DIR = REPO_ROOT / "tools"
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
-import fix_gemini_ack as fga  # noqa: E402
+import fix_gemini_ack as fga
 
 DOC = (
     "# GEMINI.md\n\nIntro.\n\n## Session Initialization (The Handshake)\n"
