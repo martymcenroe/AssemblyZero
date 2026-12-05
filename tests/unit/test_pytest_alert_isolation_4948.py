@@ -82,7 +82,7 @@ def _blocked_attempts() -> int:
     folder = os.environ.get(ALERT_DIR_ENV)
     if not folder:
         return 0
-    path = Path(folder) / "ses-blocked.jsonl"
+    path = Path(folder) / "ses-stand-in.jsonl"
     return path.read_text(encoding="utf-8").count("\n") if path.is_file() else 0
 
 
@@ -103,8 +103,10 @@ if os.path.realpath(str(log.parent)) == real_state:
 try:
     alert.alert_operator(what="isolation probe 4948", where="sitecustomize child",
                          cause="probe", consequence="none")
+    sys.stdout.write("DELIVERED-TO-STAND-IN\n")
 except alert.AlertDeliveryError as exc:
     sys.stdout.write("NOT-DELIVERED " + str(exc) + "\n")
+sys.stdout.write("BOTO3-LOADED " + str("boto3" in sys.modules) + "\n")
 sys.stdout.write("LOG " + str(log) + "\n")
 '''
 
@@ -158,9 +160,10 @@ def test_in_process_alert_log_is_not_the_real_one():
 
 
 def test_a_child_alert_sends_no_mail_and_writes_no_real_log():
-    """(a) A real child Python process calls ``alert_operator()``: SES is
-    blocked by the stub, the record lands in the redirected log, and the real
-    log is byte-for-byte unchanged."""
+    """(a) A real child Python process calls ``alert_operator()``: the email
+    goes to the stand-in SES client (no boto3 is even loaded), the record
+    lands in the redirected log, and the real log is byte-for-byte
+    unchanged."""
     before = _fingerprint(_real_log())
     attempts_before = _blocked_attempts()
     env = dict(os.environ, AZ_OPERATOR_EMAIL_FROM=STAND_IN_SENDER)
@@ -171,7 +174,8 @@ def test_a_child_alert_sends_no_mail_and_writes_no_real_log():
     )
 
     assert result.returncode == 0, (result.stdout, result.stderr)
-    assert "NOT-DELIVERED email: SesBlockedUnderPytest" in result.stdout, result.stdout
+    assert "DELIVERED-TO-STAND-IN" in result.stdout, result.stdout
+    assert "BOTO3-LOADED False" in result.stdout, "a real SES client was built"
     assert _blocked_attempts() == attempts_before + 1
     log = _log_line(result.stdout)
     assert "isolation probe 4948" in log.read_text(encoding="utf-8")
@@ -190,7 +194,8 @@ def test_an_isolated_child_is_protected_by_the_environment_alone():
     )
 
     assert result.returncode == 0, (result.stdout, result.stderr)
-    assert "NOT-DELIVERED email: NoCredentialsError" in result.stdout, result.stdout
+    assert "NOT-DELIVERED email:" in result.stdout, result.stdout
+    assert "NoCredentialsError" in result.stdout, result.stdout
     log = _log_line(result.stdout)
     assert "isolated probe 4948" in log.read_text(encoding="utf-8")
     assert _fingerprint(_real_log()) == before
