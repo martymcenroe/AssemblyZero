@@ -199,12 +199,18 @@ Examples:
 
     add_profile_arguments(parser)
     parser.add_argument("--resume-from", type=str, default=None, choices=STAGE_ORDER, help="Stage to resume from")
-    parser.add_argument("--skip-lld", action="store_true", help="Skip LLD stage if artifact exists")
-    parser.add_argument("--no-skip-lld", action="store_true", help="Force LLD regeneration")
-    parser.add_argument("--skip-spec", action="store_true", help="Skip spec stage if artifact exists")
-    parser.add_argument("--no-skip-spec", action="store_true", help="Force spec regeneration")
-    parser.add_argument("--gate-pr", action="store_true", default=None, help="Enable human gate before PR")
-    parser.add_argument("--no-gate-pr", action="store_true", help="Disable human gate before PR")
+    # #3214: each pair is mutually exclusive, so a contradictory invocation is
+    # refused by argparse (exit 2) before anything runs, and
+    # `--gate-pr --no-gate-pr` can no longer resolve silently to no human gate.
+    lld_pair = parser.add_mutually_exclusive_group()
+    lld_pair.add_argument("--skip-lld", action="store_true", help="Skip LLD stage if artifact exists")
+    lld_pair.add_argument("--no-skip-lld", action="store_true", help="Force LLD regeneration")
+    spec_pair = parser.add_mutually_exclusive_group()
+    spec_pair.add_argument("--skip-spec", action="store_true", help="Skip spec stage if artifact exists")
+    spec_pair.add_argument("--no-skip-spec", action="store_true", help="Force spec regeneration")
+    gate_pair = parser.add_mutually_exclusive_group()
+    gate_pair.add_argument("--gate-pr", action="store_true", default=None, help="Enable human gate before PR")
+    gate_pair.add_argument("--no-gate-pr", action="store_true", help="Disable human gate before PR")
     parser.add_argument(
         "--ignore-capacity",
         action="store_true",
