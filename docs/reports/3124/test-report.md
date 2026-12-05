@@ -37,4 +37,4 @@ Both sets together, rerun after the review's import was moved for ruff: 484 pass
 
 ## Full unit suite
 
-SUITE_PENDING
+Run by the lander after rebasing the branch onto origin/main `3fd60f07`, `full-suite.txt`, rootdir the worktree: 18026 passed, 0 failed, 66 skipped, 7 deselected, 6 xfailed, 39 warnings in 669.29s (0:11:09), exit 0.
