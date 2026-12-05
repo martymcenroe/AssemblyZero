@@ -23,15 +23,24 @@ New test file: `tests/unit/test_harvest_report_3105_3106_3107.py`, 12 tests. Eac
 
 ## After the change
 
-AFTER_COUNTS_PENDING
+12 passed, 0 failed in the new file. Step by step, run with the 4643 and 4774 files: after the #3105 change 8 failed, 63 passed (only `test_c` of the #3105 tests still failing, on the exit code); after the #3106 change 6 failed, 65 passed (both `test_d` passing; `test_c`, both `test_e` and `test_f` failing only on the exit code); after the #3107 change all pass.
 
 ## Existing tests run unchanged
 
-EXISTING_PENDING
+Run together with the new file after the last change: 128 passed, 0 failed.
+
+- `tests/unit/test_az_tools_loud_failure_4643.py` (its `test_446_empty_registry_children_alerts_and_exits_1` pins that a scan that could not run still exits 1)
+- `tests/unit/test_projects_roots_conversion_4774.py`
+- `tests/unit/test_janitor/test_probes.py`
+- `tests/unit/test_janitor_loud_failure_4583.py`
+- `tests/unit/test_harvest_interpreter_2947.py`
+
+No existing test was edited.
 
 ## Audits and lint
 
-AUDIT_PENDING
+- `tests/unit/test_fail_open_audit.py`, `tests/unit/test_gate_registry.py`, `tests/unit/test_audit_gate_hygiene_4248.py`: 108 passed, 0 failed. No new `except` and no new `error_message` site; no baseline edited.
+- `ruff check` on `tools/assemblyzero-harvest.py` and the new test file: all checks passed. origin/main's copy of the tool: all checks passed. The change adds no finding.
 
 ## Full unit suite
 
