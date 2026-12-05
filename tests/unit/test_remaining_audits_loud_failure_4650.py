@@ -685,6 +685,7 @@ _SAMPLE_INDEX = """\
 | Frequency | Audits |
 |-----------|--------|
 | **Weekly** | 0816 |
+- [0816 - Sample](0816-audit-sample.md)
 
 ### 5.2 Calendar View
 """
