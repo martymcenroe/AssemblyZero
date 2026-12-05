@@ -133,7 +133,7 @@ under each `if` are unchanged. `main` already turns the error into exit 1, an
 
 ## Verification
 
-Full unit suite: SUITE_PENDING.
+Full unit suite: 17999 passed, 66 skipped, 7 deselected, 6 xfailed, 0 failed, on head `f8e7174c` rebased onto origin/main `f5f381fd`, rootdir the worktree (`full-suite.txt`).
 
 Targeted tests (the four new files and every existing test the order names,
 whole files): 220 passed (`targeted.txt`); the two backfill test files rerun

@@ -4,7 +4,7 @@ Every new test drives real code over real files in `tmp_path`: the real
 `sweep` and `classify_line`, and the real backfill parsers and `main` in
 process. Logs are in `data/scratch-2026-12-04-d59/` in the primary checkout.
 
-Full unit suite: SUITE_PENDING.
+Full unit suite: 17999 passed, 66 skipped, 7 deselected, 6 xfailed, 0 failed, on head `f8e7174c` rebased onto origin/main `f5f381fd`, rootdir the worktree (`full-suite.txt`).
 
 ## Before the fix
 
