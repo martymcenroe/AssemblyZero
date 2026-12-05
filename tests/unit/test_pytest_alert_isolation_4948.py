@@ -21,6 +21,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -258,3 +259,44 @@ def test_the_named_offenders_leave_the_real_alerts_log_unchanged():
 
     assert result.returncode == 0, result.stdout[-2000:]
     assert _fingerprint(_real_log()) == before
+
+
+def _isolation_env() -> dict[str, str]:
+    """The variables the isolation sets or removes, as they stand now."""
+    names = {"HOME", "PYTHONPATH", REAL_HOME_ENV, ALERT_DIR_ENV}
+    return {k: v for k, v in os.environ.items() if k in names or k.startswith("AWS_")}
+
+
+# Taken when pytest imports this module, which is collection time.
+_PROBLEMS_AT_COLLECTION = _isolation_problems() if sys.platform != "win32" else []
+
+
+def test_the_isolation_is_there_at_collection_and_a_stand_in_session_leaves_it(
+    tmp_path, monkeypatch
+):
+    """The isolation was in place when this module was collected, and a second
+    ``pytest_sessionstart`` with a stand-in session, as test_drive_root_guard.py
+    makes, neither fails nor re-installs nor removes it; nor does the stand-in's
+    ``pytest_sessionfinish``. Nothing here alerts or starts a child."""
+    assert _PROBLEMS_AT_COLLECTION == []
+    assert _isolation_problems() == []
+    from tests import conftest, drive_root_guard
+
+    monkeypatch.setattr(drive_root_guard, "GUARDED_ROOTS", (tmp_path / "fake",))
+    reporter = SimpleNamespace(write_line=lambda line: None)
+    session = SimpleNamespace(
+        config=SimpleNamespace(
+            pluginmanager=SimpleNamespace(get_plugin=lambda name: reporter)
+        ),
+        exitstatus=0,
+    )
+    before = _isolation_env()
+
+    conftest.pytest_sessionstart(session)
+    after_start = _isolation_env()
+    conftest.pytest_sessionfinish(session, 0)
+
+    assert after_start == before
+    assert _isolation_env() == before
+    assert not hasattr(session.config, "_alert_isolation_restore")
+    assert _isolation_problems() == []

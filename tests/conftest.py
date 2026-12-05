@@ -68,12 +68,27 @@ def pytest_sessionstart(session):
     directory, the run and every process it starts are moved off the
     operator's alert channel (#4948, tests/alert_isolation.py): a stand-in
     home without the alerts log, no AWS credentials, and a sitecustomize
-    that blocks SES in every child Python process."""
+    that blocks SES in every child Python process.
+
+    Once per process tree: when an earlier session already installed it, here
+    or in the pytest run that started this one, it is inherited and left
+    alone. A second call with a stand-in session (test_drive_root_guard.py)
+    neither re-installs nor removes it, and a nested suite that set its own
+    HOME keeps it instead of getting a stand-in linked into the real home.
+    A first install that fails stops the run, naming #4948."""
     from tests import alert_isolation
 
-    session.config._alert_isolation_restore = alert_isolation.install(
-        session.config._tmp_path_factory.mktemp("alert-isolation")
-    )
+    if alert_isolation.ALERT_DIR_ENV not in os.environ:
+        try:
+            previous = alert_isolation.install(
+                session.config._tmp_path_factory.mktemp("alert-isolation")
+            )
+        except Exception as exc:
+            raise RuntimeError(
+                "#4948: the alert isolation could not be installed, so the run "
+                f"stops before a test can reach the operator's alert channel: {exc!r}"
+            ) from exc
+        session.config._alert_isolation_restore = previous
 
     from tests import drive_root_guard, fake_root_guard, home_state_guard
     from tests.checkout_telemetry_guard import GUARDED_FILES
