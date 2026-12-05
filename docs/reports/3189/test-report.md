@@ -6,7 +6,7 @@ written to pytest's `tmp_path`. Nothing is patched; no model, no live GitHub.
 Logs are kept in the batch's scratch folder (`data/scratch-2026-12-04-d52/` in
 the primary checkout).
 
-Full unit suite: SUITE_PENDING
+Full unit suite: 17813 passed, 0 failed, 66 skipped, 7 deselected, 6 xfailed in 822.59s, exit 0 (`full-suite.txt`, rootdir the worktree, run by the lander after rebasing onto origin/main `65688c31`)
 
 ## New test file, run against the untouched code
 

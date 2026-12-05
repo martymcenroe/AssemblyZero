@@ -7,7 +7,7 @@ new test file, `tests/unit/test_mine_verdict_patterns_3189_3190_3192.py`; no
 existing test edited. Built in the order's sequence: the tests first, then one
 commit per issue: 3189, 3190, 3192.
 
-Full unit suite: SUITE_PENDING
+Full unit suite: 17813 passed, 0 failed, 66 skipped, 7 deselected, 6 xfailed in 822.59s, exit 0 (`full-suite.txt`, rootdir the worktree, run by the lander after rebasing onto origin/main `65688c31`)
 
 ## Issue 3189: the uncategorized bucket is described by a constant label
 
