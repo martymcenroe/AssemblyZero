@@ -18,7 +18,9 @@ The new file, `tests/unit/test_reporting_tools_loud_failure_4128.py`, `tests/uni
 
 ## After #3144, `tests-after-3144.txt` and `tests-after-3144-integration.txt`
 
-AFTER_3144
+The new file, `tests/unit/test_reporting_tools_loud_failure_4128.py` whole (its #3161 assertion still at exit 1 for this step), `tests/unit/test_consolidate_logs_large_file.py`, `tests/unit/test_path_constants_absolute.py` and `tests/unit/test_cwd_independence_4279.py`: 57 passed, 6 xfailed (the large-file file's strict xfails, unchanged), 0 failed. The 4128 file's consolidation cleanup tests (each seeds a clean shard) pass unchanged.
+
+`tests/integration/test_audit_sharding.py` `TestTailSkipsLocked` and `TestConsolidation`, run with `-m integration` because the file is marked integration and the default options deselect it: 4 passed, 0 failed. They rely on `consolidate()` returning the shard count, which it still does.
 
 ## After #3161, `tests-after-3161.txt`
 

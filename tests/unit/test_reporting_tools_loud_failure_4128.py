@@ -290,11 +290,14 @@ class TestConsolidateLogsLoudFailure4036:
         shard.write_text(body, encoding="utf-8")
         return shard
 
-    def test_42_malformed_shard_raises_and_keeps_shard(self, tmp_path):
+    def test_42_malformed_shard_is_kept_aside_and_alerts(self, tmp_path, operator_alerts):
         shard = self._seed_shard(tmp_path, "{malformed json\n")
-        with pytest.raises(ValueError, match="shard_001.jsonl"):
+        with pytest.raises(consolidate_logs_mod._MalformedLinesKept, match="shard_001.jsonl"):
             consolidate_logs_mod.consolidate(tmp_path)
-        assert shard.exists(), "malformed shard must not be deleted"
+        assert not shard.exists()
+        aside = shard.with_name("shard_001.jsonl.bad")
+        assert aside.read_text(encoding="utf-8") == "{malformed json\n"
+        assert len(operator_alerts) == 1
 
     def test_148_cleanup_close_fd_oserror_logs_and_alerts(
         self, tmp_path, operator_alerts, capsys,
