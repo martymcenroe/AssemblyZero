@@ -48,26 +48,52 @@ from assemblyzero.core.projects_root import missing_roots, projects_roots
 # bounded scan can never wander into a cloud-mounted or oversized tree.
 SCAN_GLOBS = (".claude/commands/*.md", ".claude/skills/*.md")
 
-# Banned-command tokens, from the root CLAUDE.md "Banned commands (ALWAYS)"
-# table. Named so reports read in plain language.
+# Banned-command tokens, one entry per row of the banned-commands table as
+# #3125 listed it: the first nine, plus the rows that issue found with no
+# pattern. The law's full table now lives outside this repository, and
+# nothing here checks the two against each other yet. Named so reports read
+# in plain language.
 BANNED_PATTERNS: dict[str, re.Pattern] = {
     "git branch -D": re.compile(r"\bbranch\s+-D\b"),
     "force push": re.compile(r"\bpush\b[^\n]*--force"),
     "git reset --hard": re.compile(r"\breset\s+--hard\b"),
-    "git clean -fd": re.compile(r"\bclean\s+-fdx?\b"),
+    # A force flag in any order, joined or separate, or --force; never -n.
+    "git clean -fd": re.compile(
+        r"\bclean\s+(?:-[A-Za-z]+\s+)*(?:-[A-Za-z]*f[A-Za-z]*|--force)\b"
+    ),
     "checkout/merge --theirs": re.compile(r"--theirs\b"),
     "worktree remove --force": re.compile(r"\bworktree\s+remove\b[^\n]*--force"),
     "gh --admin": re.compile(r"--admin\b"),
     "--no-verify": re.compile(r"--no-verify\b"),
     "--no-gpg-sign": re.compile(r"--no-gpg-sign\b"),
+    "rm -rf / rm -f": re.compile(
+        r"\brm\s+(?:-[A-Za-z]+\s+)*(?:-[A-Za-z]*f[A-Za-z]*|--force)\b"
+    ),
+    "rmdir /s": re.compile(r"(?i)\brmdir\s+/s\b"),
+    # Discards working-tree edits; a branch switch or -b does not.
+    "git checkout -- <path> / .": re.compile(
+        r"\bgit\s+(?:-C\s+\S+\s+)?checkout\s+(?:\.(?![\w/])|(?:\S+\s+)?--\s+\S)"
+    ),
+    # Unstaging alone (--staged) discards nothing; --staged with --worktree does.
+    "git restore": re.compile(
+        r"\bgit\s+(?:-C\s+\S+\s+)?restore\s+"
+        r"(?:(?!--staged\s)\S|--staged\s+(?:\S+\s+)*?(?:--worktree|-W)\b)"
+    ),
+    "dd if=/of=": re.compile(r"\bdd\s+(?:if|of)="),
+    "mkfs": re.compile(r"\bmkfs(?:\.\w+)?\b"),
+    "shred": re.compile(r"\bshred\b"),
+    "format <drive>:": re.compile(r"(?i)\bformat\s+[a-z]:"),
+    "git clone over SSH": re.compile(r"\bclone\b[^\n]*?(?:\bgit@|ssh://)"),
+    "gh pr review --approve": re.compile(r"\bpr\s+review\b[^\n]*?--approve\b"),
+    "gh pr merge --auto": re.compile(r"\bpr\s+merge\b[^\n]*?--auto(?![\w-])"),
 }
 
 # A line that PROHIBITS the command is a guard, not a landmine. Marker set
 # from the wording used across CLAUDE.md, ADR-0217, and the 0901 audit.
 GUARD_MARKERS = re.compile(
     r"(?i)\b(never|banned|ban list|do not|don'?t|not use|must not|"
-    r"refus\w+|forbidden|prohibit\w*|instead of|rather than|"
-    r"escalat\w+ to|without|avoid)\b"
+    r"refus\w+|forbidden|prohibit\w*|rather than|"
+    r"escalat\w+ to)\b"
 )
 
 

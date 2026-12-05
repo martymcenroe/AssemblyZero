@@ -7,15 +7,15 @@ Parses:
 - AssemblyZero/logs/active/*.jsonl → workflow.* events
 
 Usage:
-    poetry run python tools/backfill_telemetry.py
-    poetry run python tools/backfill_telemetry.py --dry-run  # preview only
+    poetry run python tools/backfill_telemetry.py          # preview only (the default)
+    poetry run python tools/backfill_telemetry.py --apply  # write the events to DynamoDB
 """
 
 import argparse
+import hashlib
 import json
 import os
 import sys
-import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -28,6 +28,14 @@ from assemblyzero.telemetry.emitter import _build_event, _get_dynamo_client
 
 class _AlertedTelemetryBackfillError(RuntimeError):
     """Error already logged to stderr and alerted to the operator (#4665)."""
+
+
+def _stable_sk(timestamp: str, source: str, file_name: str, lineno: int, line: str) -> str:
+    """Sort key derived from the source record, so a re-run overwrites each item (#3127)."""
+    digest = hashlib.sha256(
+        "\n".join([source, file_name, str(lineno), line]).encode("utf-8")
+    ).hexdigest()[:12]
+    return f"EVENT#{timestamp}#{digest}"
 
 
 def parse_usage_log(path: Path) -> list[dict]:
@@ -62,7 +70,9 @@ def parse_usage_log(path: Path) -> list[dict]:
                     f"invalid timestamp {ts_str!r} in {path}:{lineno}: {exc}"
                 ) from exc
             event["timestamp"] = dt.astimezone(UTC).isoformat()
-            event["sk"] = f"EVENT#{event['timestamp']}#{uuid.uuid4().hex[:12]}"
+            event["sk"] = _stable_sk(
+                event["timestamp"], event["metadata"]["source"], path.name, lineno, line
+            )
             event["gsi1sk"] = event["timestamp"]
             event["gsi2sk"] = event["timestamp"]
             date_str = dt.strftime("%Y-%m-%d")
@@ -112,13 +122,17 @@ def parse_friction_logs(logs_dir: Path) -> list[dict]:
                             f"invalid timestamp {ts_str!r} in friction log {jsonl_file}:{lineno}: {exc}"
                         ) from exc
                     event["timestamp"] = dt.isoformat()
-                    event["sk"] = f"EVENT#{event['timestamp']}#{uuid.uuid4().hex[:12]}"
+                    event["sk"] = _stable_sk(
+                        event["timestamp"], event["metadata"]["source"], jsonl_file.name, lineno, line
+                    )
                     event["gsi1sk"] = event["timestamp"]
                     event["gsi2sk"] = event["timestamp"]
                     date_str = dt.strftime("%Y-%m-%d")
                     event["gsi3pk"] = f"DATE#{date_str}"
                     event["gsi3sk"] = f"REPO#unknown#EVENT#{event['timestamp']}"
                     event["ttl"] = int(dt.timestamp()) + (90 * 86400)
+                else:
+                    raise ValueError(f"missing timestamp in friction log {jsonl_file}:{lineno}")
 
                 event["actor"] = "claude"
                 event["gsi1pk"] = "ACTOR#claude"
@@ -173,13 +187,17 @@ def parse_workflow_logs(active_dir: Path) -> list[dict]:
                             f"invalid timestamp {ts_str!r} in workflow log {jsonl_file}:{lineno}: {exc}"
                         ) from exc
                     event["timestamp"] = dt.isoformat()
-                    event["sk"] = f"EVENT#{event['timestamp']}#{uuid.uuid4().hex[:12]}"
+                    event["sk"] = _stable_sk(
+                        event["timestamp"], event["metadata"]["source"], jsonl_file.name, lineno, line
+                    )
                     event["gsi1sk"] = event["timestamp"]
                     event["gsi2sk"] = event["timestamp"]
                     date_str = dt.strftime("%Y-%m-%d")
                     event["gsi3pk"] = f"DATE#{date_str}"
                     event["gsi3sk"] = f"REPO#AssemblyZero#EVENT#{event['timestamp']}"
                     event["ttl"] = int(dt.timestamp()) + (90 * 86400)
+                else:
+                    raise ValueError(f"missing timestamp in workflow log {jsonl_file}:{lineno}")
 
                 events.append(event)
 
@@ -269,10 +287,11 @@ def _run_backfill(args: argparse.Namespace) -> None:
 
     print(f"\nTotal events to backfill: {len(all_events)}")
 
-    if args.dry_run:
+    if not args.apply:
         print("\n[DRY RUN] Would write to DynamoDB. Sample events:")
         for event in all_events[:3]:
             print(f"  {event['event_type']} @ {event['timestamp'][:19]} repo={event['repo']}")
+        print("Nothing written. Re-run with --apply to write the events to DynamoDB.")
         return
 
     # Write to DynamoDB
@@ -312,7 +331,13 @@ def _run_backfill(args: argparse.Namespace) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Backfill historical logs into telemetry DynamoDB")
-    parser.add_argument("--dry-run", action="store_true", help="Preview only, don't write to DynamoDB")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--apply", action="store_true", help="Write the events to DynamoDB (default: preview only)"
+    )
+    mode.add_argument(
+        "--dry-run", action="store_true", help="Preview only, don't write to DynamoDB (the default)"
+    )
     parser.add_argument(
         "--friction-repo",
         default=None,
