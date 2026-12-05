@@ -126,7 +126,7 @@ The name difference is itself the signal — `--apply` reads as routine, `--exec
 approve forbidden <operation> for <target>
 ```
 
-verbatim, on stdin. Wrong input or EOF → exit code 2 + structured log line to `~/.cache/classic-pat-tools/gate-refusals.jsonl`. No retry loop. Gate placement in the tool's flow: after `--execute` parsed → after pre-flight `/user` check → after the dry-run preview is FULLY printed → visual divider → THEN gate prompt.
+verbatim, on stdin. Wrong input or EOF → exit code 2 + structured log line to `~/.cache/classic-pat-tools/gate-refusals.jsonl`; a typed match appends an `approved` record to the same file before the tool goes on (an approval that cannot be recorded is refused with exit code 2). No retry loop. Gate placement in the tool's flow: after `--execute` parsed → after pre-flight `/user` check → after the dry-run preview is FULLY printed → visual divider → THEN gate prompt.
 
 Modeled on GitHub Settings → Danger Zone (type the repo name to confirm deletion). See AZ #1231 for full v1 specification and design rationale.
 
