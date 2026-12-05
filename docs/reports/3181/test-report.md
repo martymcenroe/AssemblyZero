@@ -17,11 +17,13 @@ The new #3181 file, `tests/unit/test_protection_and_governance_loud_failure_4058
 
 ## After #3184, `tests-after-3184.txt`
 
-AFTER_3184_PENDING
+The new #3184 file, `tests/unit/test_lint_per_repo_claude_md.py`, `tests/unit/test_analytics_tools_loud_failure_4033.py`, `tests/unit/test_scaffolder_lint_integration.py`, `tests/unit/test_projects_roots_conversion_4774.py`, `tests/unit/test_path_constants_absolute.py` and `tests/unit/test_cwd_independence_4279.py`, all whole and unchanged except the new file: 114 passed, 0 failed.
 
 ## Audits and ruff
 
-AUDITS_PENDING
+`audit-tests.txt`: `tests/unit/test_fail_open_audit.py`, `tests/unit/test_gate_registry.py` and `tests/unit/test_audit_gate_hygiene_4248.py`: 108 passed, 0 failed.
+
+`ruff-branch.txt`: `ruff check` on the two tools and the two new test files: all checks passed. `ruff-main.txt`: the origin/main copy of each tool, written to the scratch folder and checked through `--stdin-filename`: all checks passed. The change adds no finding.
 
 ## Full unit suite
 
