@@ -6,7 +6,7 @@ Every new test calls the real generators (`generate_cli_doc`,
 GitHub. Logs are kept in the batch's scratch folder
 (`data/scratch-2026-12-04-d48/` in the primary checkout).
 
-Full unit suite: SUITE_PENDING
+Full unit suite: 17772 passed, 66 skipped, 7 deselected, 6 xfailed, 0 failed (exit 0), on the branch rebased onto origin/main `2ebc57b0`; log `data/scratch-2026-12-04-d48/full-suite.txt` in the primary checkout.
 
 ## New test file, run against the untouched code
 

@@ -6,7 +6,7 @@ Branch `3075-d48-n8-cp-docs-read-implementation-files`, cut from origin/main
 added, `tests/unit/test_cp_docs_read_implementation_3075.py`. No existing test
 was edited. No version bump (0.1.0).
 
-Full unit suite: SUITE_PENDING
+Full unit suite: 17772 passed, 66 skipped, 7 deselected, 6 xfailed, 0 failed (exit 0), on the branch rebased onto origin/main `2ebc57b0`; log `data/scratch-2026-12-04-d48/full-suite.txt` in the primary checkout.
 
 ## What issue 3075 found, re-checked at the base
 
