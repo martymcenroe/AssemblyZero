@@ -2,7 +2,14 @@
 """Fix branch protections on repos identified by the GitHub Protection Audit.
 
 Sets branch protection on repos with NO protection (A01 FAIL) and disables
-wikis on repos where it is an attack surface.  The protection payload
+wikis on repos whose wiki has content (A10 FAIL).  The targets are the A01
+and A10 FAIL lines of a saved report of ``tools/github_protection_audit.py``:
+``--from-audit <path>``, or by default the newest ``audit-*.md`` in
+``docs/audits/github-protection/`` whose ``**Mode(s):**`` line lists
+``audit`` (#3166).  Every run, dry runs included, prints that report's name,
+date and age before it acts, so the operator sees how old the findings are.
+A fresh report comes from an operator run of
+``tools/github_protection_audit.py --audit`` (classic PAT).  The protection payload
 (``PROTECTION_PAYLOAD``) matches the fleet standard, standard 0016 section 3:
 block force-push, block deletion, enforce_admins, require pr-sentinel /
 issue-reference status check, and require one approving review.
@@ -23,6 +30,7 @@ PAT is in scope.
 Usage:
     poetry run python tools/fix_branch_protections.py            # dry-run
     poetry run python tools/fix_branch_protections.py --apply    # mutate
+    poetry run python tools/fix_branch_protections.py --from-audit <path>   # a chosen report
 """
 
 from __future__ import annotations
@@ -52,27 +60,10 @@ GITHUB_USER = "martymcenroe"
 GH_API = "https://api.github.com"
 HTTP_TIMEOUT_S = 30
 
-# Repos with zero branch protection (A01 FAIL from audit-20260308-202639-classic.md)
-REPOS_NO_PROTECTION = [
-    "power-agent.github.io",
-    "nec2017-analyzer",
-    "github-readme-stats",
-    "GentlePersuader",
-    "CS512_link_predictor",
-    "Hermes",
-]
-
-# Repos with wikis that have content (A10 FAIL from same audit)
-REPOS_WIKI_CONTENT = [
-    "unleashed",
-    "RCA-PDF-extraction-pipeline",
-    "HermesWiki",
-    "gh-link-auditor",
-    "dotfiles",
-    "dont-stop-now",
-    "collectibricks",
-    "Hermes",
-]
+# Where github_protection_audit.py saves its reports, which this tool reads
+# its targets from, and where write_report saves this tool's fix reports.
+AUDIT_DIR: Path = Path(__file__).resolve().parent.parent / "docs" / "audits" / "github-protection"
+AUDIT_COMMAND = "tools/github_protection_audit.py --audit"
 
 # The protection body every PUT sends, and the read-back compares against.
 # Standard 0016 section 3 is the fleet's canonical configuration: every repo
@@ -111,6 +102,140 @@ class FixResult:
     success: bool
     detail: str
     http_status: int | None = None
+
+
+# ---------------------------------------------------------------------------
+# Targets — the FAIL lines of a saved audit report (#3166)
+# ---------------------------------------------------------------------------
+
+_DATE_LINE = "**Date:**"
+_MODES_LINE = "**Mode(s):**"
+_A01_LINE = "- **A01** ["  # Branch protection exists: FAIL -> Phase 1
+_A10_LINE = "- **A10** ["  # Wiki disabled or no content: FAIL -> Phase 2
+
+
+@dataclass
+class AuditTargets:
+    """The repos one saved audit report says to fix, and when it was taken."""
+
+    report: Path
+    date: datetime
+    no_protection: list[str]
+    wiki_content: list[str]
+
+
+def _report_modes(text: str) -> list[str] | None:
+    """The comma-separated modes of the first ``**Mode(s):**`` line, or None."""
+    for line in text.splitlines():
+        if line.startswith(_MODES_LINE):
+            return [mode.strip() for mode in line[len(_MODES_LINE):].split(",")]
+    return None
+
+
+def _read_report(report: Path) -> str:
+    try:
+        return report.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise RuntimeError(
+            f"audit report {report} cannot be read: {type(exc).__name__}: {exc}"
+        ) from exc
+
+
+def find_latest_audit_report(audit_dir: Path) -> Path:
+    """The newest ``audit-*.md`` in ``audit_dir`` whose modes list ``audit``.
+
+    Newest by file name, which carries the run's timestamp, never by mtime.
+    Probe-only and hooks-only reports hold no A01 or A10 results and are
+    skipped, as is every file not named ``audit-*.md`` (the fix reports this
+    tool writes into the same folder). None found raises ``RuntimeError``.
+    """
+    candidates = sorted(
+        (path for path in audit_dir.glob("audit-*.md") if path.is_file()),
+        key=lambda path: path.name,
+    )
+    for report in reversed(candidates):
+        modes = _report_modes(_read_report(report))
+        if modes is not None and "audit" in modes:
+            return report
+    raise RuntimeError(
+        f"no audit-mode report (an audit-*.md whose {_MODES_LINE} line lists audit) "
+        f"in {audit_dir}; an operator run of {AUDIT_COMMAND} (classic PAT) makes one"
+    )
+
+
+def read_audit_targets(report: Path) -> AuditTargets:
+    """Phase 1 and Phase 2 targets from the FAIL lines of a saved audit report.
+
+    Reads the ``**Date:**`` and ``**Mode(s):**`` header lines and the
+    ``### FAIL Items`` lines ``github_protection_audit.format_report`` writes,
+    ``- **<check>** [<owner>/<repo>] <setting>: <actual>``: each A01 line
+    gives a repo for Phase 1, each A10 line a repo for Phase 2, in report
+    order with duplicates dropped. Lines of other checks, the per-repo tables
+    and the hook section are not read. A report with no A01 or A10 FAIL line
+    gives empty lists.
+
+    Raises ``RuntimeError`` naming the report and the reason when the file
+    cannot be read, has no ``**Date:**`` line, or one that does not parse or
+    carries no UTC offset, when its modes do not list ``audit``, or when a
+    FAIL line's repo is malformed or not under ``GITHUB_USER``.
+    """
+    text = _read_report(report)
+    lines = text.splitlines()
+
+    date_text = next(
+        (line[len(_DATE_LINE):].strip() for line in lines if line.startswith(_DATE_LINE)),
+        None,
+    )
+    if date_text is None:
+        raise RuntimeError(f"audit report {report} has no {_DATE_LINE} line")
+    try:
+        date = datetime.fromisoformat(date_text)
+    except ValueError as exc:
+        raise RuntimeError(
+            f"audit report {report}: its {_DATE_LINE} {date_text!r} does not parse: {exc}"
+        ) from exc
+    if date.tzinfo is None:
+        raise RuntimeError(
+            f"audit report {report}: its {_DATE_LINE} {date_text!r} has no UTC offset, "
+            "so the findings' age cannot be told"
+        )
+
+    modes = _report_modes(text)
+    if modes is None or "audit" not in modes:
+        raise RuntimeError(
+            f"audit report {report}: its {_MODES_LINE} line ({', '.join(modes or [])}) "
+            "does not list audit, so it holds no A01 or A10 results"
+        )
+
+    owner_prefix = f"{GITHUB_USER}/"
+    no_protection: list[str] = []
+    wiki_content: list[str] = []
+    for line in lines:
+        if line.startswith(_A01_LINE):
+            head, into = _A01_LINE, no_protection
+        elif line.startswith(_A10_LINE):
+            head, into = _A10_LINE, wiki_content
+        else:
+            continue
+        full_repo, closed, _ = line[len(head):].partition("]")
+        if not closed:
+            raise RuntimeError(f"audit report {report}: FAIL line {line!r} has no closing ]")
+        if not full_repo.startswith(owner_prefix):
+            raise RuntimeError(
+                f"audit report {report}: FAIL line repo {full_repo!r} is not under {owner_prefix}"
+            )
+        name = full_repo[len(owner_prefix):]
+        if not name:
+            raise RuntimeError(f"audit report {report}: FAIL line {line!r} names no repo")
+        if name not in into:
+            into.append(name)
+
+    return AuditTargets(
+        report=report,
+        date=date,
+        no_protection=no_protection,
+        wiki_content=wiki_content,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -372,7 +497,7 @@ def write_report(results: list[FixResult], dry_run: bool) -> Path:
     """Write results to a markdown audit file."""
     now = datetime.now(UTC)
     timestamp = now.strftime("%Y%m%d-%H%M%S")
-    output_dir = Path(__file__).parent.parent / "docs" / "audits" / "github-protection"
+    output_dir = AUDIT_DIR
     output_dir.mkdir(parents=True, exist_ok=True)
     output_file = output_dir / f"fix-{timestamp}.md"
 
@@ -435,6 +560,14 @@ def main(argv: list[str] | None = None) -> int:
         "--apply", action="store_true",
         help="Actually apply branch-protection writes (default: dry-run preview).",
     )
+    parser.add_argument(
+        "--from-audit", type=Path, default=None, metavar="PATH",
+        help=(
+            "Saved github_protection_audit.py report to take the A01 and A10 FAIL "
+            "repos from (default: the newest audit-*.md in docs/audits/github-protection/ "
+            "whose modes include audit)."
+        ),
+    )
     args = parser.parse_args(argv)
 
     print("=" * 60)
@@ -447,12 +580,24 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         # -------------------------------------------------------------------
+        # Targets: the FAIL lines of a saved audit report, dated (#3166)
+        # -------------------------------------------------------------------
+        report = args.from_audit or find_latest_audit_report(AUDIT_DIR)
+        targets = read_audit_targets(report)
+        report_date = targets.date.astimezone(UTC)
+        age_days = (datetime.now(UTC) - report_date).days
+        print(
+            f"\nFindings from {report.name}, dated {report_date.strftime('%Y-%m-%d')} "
+            f"({age_days} days old)"
+        )
+
+        # -------------------------------------------------------------------
         # Phase 1: Branch protection on unprotected repos
         # -------------------------------------------------------------------
-        print(f"\nPhase 1: Branch protection on {len(REPOS_NO_PROTECTION)} repos...")
+        print(f"\nPhase 1: Branch protection on {len(targets.no_protection)} repos...")
 
         if not args.apply:
-            for repo in REPOS_NO_PROTECTION:
+            for repo in targets.no_protection:
                 branch = get_default_branch(repo)
                 full_repo = f"{GITHUB_USER}/{repo}"
                 print(f"\n  [{repo}]")
@@ -461,7 +606,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"    payload: {json.dumps(PROTECTION_PAYLOAD, sort_keys=True)}")
         else:
             with classic_pat_session() as pat:
-                for repo in REPOS_NO_PROTECTION:
+                for repo in targets.no_protection:
                     # Resolved once, for both the write and the read-back (#3164).
                     branch = get_default_branch(repo)
                     print(f"\n  [{repo}] default branch: {branch}")
@@ -492,15 +637,15 @@ def main(argv: list[str] | None = None) -> int:
         # -------------------------------------------------------------------
         # Phase 2: Disable wikis
         # -------------------------------------------------------------------
-        print(f"\nPhase 2: Wikis on {len(REPOS_WIKI_CONTENT)} repos...")
+        print(f"\nPhase 2: Wikis on {len(targets.wiki_content)} repos...")
 
         if not args.apply:
-            for repo in REPOS_WIKI_CONTENT:
+            for repo in targets.wiki_content:
                 full_repo = f"{GITHUB_USER}/{repo}"
                 print(f"  would PATCH /repos/{full_repo} {{has_wiki: false}}")
         else:
             with classic_pat_session() as pat:
-                for repo in REPOS_WIKI_CONTENT:
+                for repo in targets.wiki_content:
                     print(f"\n  [{repo}]")
                     result = disable_wiki(repo, pat)
                     results.append(result)
