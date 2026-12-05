@@ -28,4 +28,4 @@ Both new files with the files above, `test_audit_schedule_check.py` added and th
 
 ## Full unit suite
 
-SUITE_PENDING
+After rebasing onto origin/main `eabaa004` (batch D57), `PYTHONUNBUFFERED=1 poetry --directory <worktree> run pytest --rootdir <worktree> <worktree>/tests/unit/`, rootdir the worktree, log `full-suite.txt`: exit 0, 17896 passed, 66 skipped, 7 deselected, 6 xfailed, 0 failed, in 1342.99s.
