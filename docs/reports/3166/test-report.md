@@ -12,7 +12,9 @@ any credential or the real `docs/audits/github-protection/` folder. Neither
 the fix tool nor the audit tool was run. Logs are in
 `data/scratch-2026-12-04-d50/` in the primary checkout.
 
-Full unit suite: SUITE_PENDING
+Full unit suite: 17806 passed, 66 skipped, 7 deselected, 6 xfailed, 0 failed,
+exit 0, in 785.79s, run in the worktree after the rebase onto origin/main
+`698e7bd7` (`full-suite.txt`).
 
 ## New test file
 

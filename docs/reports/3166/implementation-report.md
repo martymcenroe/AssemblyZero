@@ -12,11 +12,14 @@ Base: origin/main `2ebc57b0`, which holds batch D49's merge `9627fa6f`
 (PR #5027). Worktree `../AssemblyZero-3166`, branch
 `3166-d50-fix-branch-protections-targets-from-audit-report`.
 
-Full unit suite: SUITE_PENDING
+Full unit suite: 17806 passed, 66 skipped, 7 deselected, 6 xfailed, 0 failed,
+exit 0, in 785.79s, run in the worktree after the rebase onto origin/main
+`698e7bd7` (`full-suite.txt`).
 
 ## Commits
 
-1. `e55197e7`: the new test file, the fix, and the setup edits of the two
+1. `9e5dd677` (`e55197e7` before the rebase onto `698e7bd7`): the new test
+   file, the fix, and the setup edits of the two
    existing test files that set the deleted lists.
 2. This commit: the two reports.
 
