@@ -12,6 +12,10 @@ Examples:
     poetry run python tools/assemblyzero-harvest.py                    # Scan all projects
     poetry run python tools/assemblyzero-harvest.py --project Talos    # Scan only Talos
     poetry run python tools/assemblyzero-harvest.py --format json      # Output as JSON
+
+Exit status:
+    0  the scan completed, whether or not it found candidates
+    1  the scan could not run; the ERROR line on stderr says why
 """
 
 from __future__ import annotations
@@ -31,6 +35,7 @@ for _p in (str(_REPO_ROOT), str(_TOOLS_DIR)):
 
 from assemblyzero.core import alert
 from assemblyzero.core.projects_root import locate_repo, projects_roots, spellings
+from assemblyzero.utils.shell import run_command
 
 
 class _AlertedHarvestError(RuntimeError):
@@ -59,7 +64,7 @@ class PromotionCandidate:
 class HarvestReport:
     """Full harvest report for one or more projects."""
     timestamp: str
-    assemblyzero_version: str
+    assemblyzero_commit: str
     projects_scanned: list
     candidates: list = field(default_factory=list)
     summary: dict = field(default_factory=dict)
@@ -123,6 +128,21 @@ def get_assemblyzero_templates() -> set:
     return {d.name for d in templates_dir.iterdir() if d.is_dir()}
 
 
+def read_assemblyzero_commit(root: Path) -> str:
+    """Return the commit the AssemblyZero checkout at ``root`` stands on (#3106).
+
+    The report stamps this so it says which AssemblyZero it compared against.
+    Raises RuntimeError when git cannot read the commit.
+    """
+    result = run_command(["git", "-C", str(root), "rev-parse", "HEAD"], timeout=30)
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"cannot read the AssemblyZero commit at {root}: git rev-parse HEAD "
+            f"exited {result.returncode}: {result.stderr.strip()}"
+        )
+    return result.stdout.strip()
+
+
 def scan_project_commands(project_path: Path, project_name: str, assemblyzero_commands: set) -> list:
     """Find commands in project that don't exist in AssemblyZero."""
     candidates = []
@@ -158,15 +178,15 @@ def scan_project_tools(project_path: Path, project_name: str, assemblyzero_tools
         if tool_file.is_file():
             tool_name = tool_file.name
             if tool_name not in assemblyzero_tools:
-                # Check if it looks generic (no hardcoded project names in significant places)
+                # Generic means the file names the project nowhere: a mention in a
+                # comment or docstring still marks a project-specific tool (#3105)
                 try:
                     content = tool_file.read_text(encoding="utf-8")
                 except UnicodeDecodeError as exc:
                     raise ValueError(
                         f"undecodable UTF-8 bytes in tool file {tool_file}: {exc}"
                     ) from exc
-                is_generic = project_name.lower() not in content.lower() or \
-                             f"for {project_name}" in content.lower()  # OK if just a comment
+                is_generic = project_name.lower() not in content.lower()
 
                 priority = "high" if is_generic else "medium"
                 reason = f"Tool '{tool_name}' exists in {project_name} but not in AssemblyZero"
@@ -414,7 +434,7 @@ def format_markdown(report: HarvestReport, candidates: list) -> str:
         "# AssemblyZero Harvest Report",
         "",
         f"**Generated:** {report.timestamp}",
-        f"**AssemblyZero Version:** {report.assemblyzero_version}",
+        f"**AssemblyZero Commit:** {report.assemblyzero_commit}",
         f"**Projects Scanned:** {', '.join(report.projects_scanned)}",
         "",
         "---",
@@ -484,7 +504,13 @@ def format_markdown(report: HarvestReport, candidates: list) -> str:
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Harvest promotion candidates from child projects"
+        description="Harvest promotion candidates from child projects",
+        epilog=(
+            "Exit status:\n"
+            "    0  the scan completed, whether or not it found candidates\n"
+            "    1  the scan could not run; the ERROR line on stderr says why"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument(
         "--project", "-p",
@@ -570,7 +596,7 @@ def main():
         # Build report
         report = HarvestReport(
             timestamp=datetime.now(UTC).isoformat(),
-            assemblyzero_version="2.2",  # From index.md
+            assemblyzero_commit=read_assemblyzero_commit(ASSEMBLYZERO_ROOT),
             projects_scanned=scanned_projects,
             candidates=[asdict(c) for c in all_candidates],
             summary=summary
@@ -591,8 +617,9 @@ def main():
         else:
             print(output)
 
-        # Exit with code indicating if candidates were found
-        sys.exit(0 if not all_candidates else 1)
+        # A completed scan exits 0 whether or not it found candidates (#3107);
+        # a scan that could not run exits 1 on the paths above and below.
+        sys.exit(0)
     except _AlertedHarvestError:
         sys.exit(1)
     except Exception as exc:  # noqa: BLE001
