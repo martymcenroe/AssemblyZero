@@ -1,6 +1,6 @@
 # Implementation report: batch D62 (#3142, #3144, #3161)
 
-Worktree `../AssemblyZero-3142`, branch `3142-d62-ledger-consolidate-factory-exit`, cut from origin/main `3fd60f07`. All three issues were open at the tip. Full unit suite: SUITE_PENDING.
+Worktree `../AssemblyZero-3142`, branch `3142-d62-ledger-consolidate-factory-exit`, cut from origin/main `3fd60f07`. All three issues were open at the tip. Full unit suite, run by the lander after the rebase onto `3d27434f`: 18054 passed, 66 skipped, 7 deselected, 6 xfailed, 0 failed.
 
 ## #3142: the usage ledger drops its TODO field
 

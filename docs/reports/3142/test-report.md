@@ -34,4 +34,4 @@ The new file, `tests/unit/test_reporting_tools_loud_failure_4128.py` whole (its 
 
 ## Full unit suite
 
-SUITE_PENDING
+`full-suite.txt`, run once by the lander in the worktree after rebasing the branch onto origin/main `3d27434f` (D60's merge), with rootdir `/home/mcwiz/Projects/AssemblyZero-3142`: 18054 passed, 66 skipped, 7 deselected, 6 xfailed, 0 failed, 39 warnings, in 630.47s (0:10:30).
