@@ -158,15 +158,15 @@ def scan_project_tools(project_path: Path, project_name: str, assemblyzero_tools
         if tool_file.is_file():
             tool_name = tool_file.name
             if tool_name not in assemblyzero_tools:
-                # Check if it looks generic (no hardcoded project names in significant places)
+                # Generic means the file names the project nowhere: a mention in a
+                # comment or docstring still marks a project-specific tool (#3105)
                 try:
                     content = tool_file.read_text(encoding="utf-8")
                 except UnicodeDecodeError as exc:
                     raise ValueError(
                         f"undecodable UTF-8 bytes in tool file {tool_file}: {exc}"
                     ) from exc
-                is_generic = project_name.lower() not in content.lower() or \
-                             f"for {project_name}" in content.lower()  # OK if just a comment
+                is_generic = project_name.lower() not in content.lower()
 
                 priority = "high" if is_generic else "medium"
                 reason = f"Tool '{tool_name}' exists in {project_name} but not in AssemblyZero"
