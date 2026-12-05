@@ -12,6 +12,10 @@ Examples:
     poetry run python tools/assemblyzero-harvest.py                    # Scan all projects
     poetry run python tools/assemblyzero-harvest.py --project Talos    # Scan only Talos
     poetry run python tools/assemblyzero-harvest.py --format json      # Output as JSON
+
+Exit status:
+    0  the scan completed, whether or not it found candidates
+    1  the scan could not run; the ERROR line on stderr says why
 """
 
 from __future__ import annotations
@@ -500,7 +504,13 @@ def format_markdown(report: HarvestReport, candidates: list) -> str:
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Harvest promotion candidates from child projects"
+        description="Harvest promotion candidates from child projects",
+        epilog=(
+            "Exit status:\n"
+            "    0  the scan completed, whether or not it found candidates\n"
+            "    1  the scan could not run; the ERROR line on stderr says why"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument(
         "--project", "-p",
@@ -607,8 +617,9 @@ def main():
         else:
             print(output)
 
-        # Exit with code indicating if candidates were found
-        sys.exit(0 if not all_candidates else 1)
+        # A completed scan exits 0 whether or not it found candidates (#3107);
+        # a scan that could not run exits 1 on the paths above and below.
+        sys.exit(0)
     except _AlertedHarvestError:
         sys.exit(1)
     except Exception as exc:  # noqa: BLE001
