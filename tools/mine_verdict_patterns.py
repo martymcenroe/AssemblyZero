@@ -34,6 +34,11 @@ from assemblyzero.core import alert
 #: the figure the report's distribution block always used.
 DEFAULT_COVERAGE_THRESHOLD = 95.0
 
+#: The uncategorized bucket's description (#3189): a fixed label, since its
+#: members share only that no classifier matched them; each member's own text
+#: stays in the pattern's examples.
+UNCATEGORIZED_DESCRIPTION = "Blocking issues no classifier matched"
+
 
 @dataclass
 class VerdictInfo:
@@ -226,7 +231,7 @@ def classify_issue(text: str) -> list[tuple[str, str]]:
         if re.search(regex, text_lower):
             matches.append((category, description))
     if not matches:
-        matches.append(("uncategorized", text[:80]))
+        matches.append(("uncategorized", UNCATEGORIZED_DESCRIPTION))
     return matches
 
 
