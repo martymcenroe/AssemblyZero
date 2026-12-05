@@ -12,7 +12,7 @@ graph LR
 
     subgraph Issue["ISSUE WORKFLOW"]
         Draft["Draft Issue"]
-        HistCheck["Historian Check<br/>(duplicate detection)"]
+        HistCheck["Historian Check<br/>(duplicate detection)<br/>(removed, #691)"]
         IssueReview["Gemini Review"]
         GHIssue["GitHub Issue"]
     end

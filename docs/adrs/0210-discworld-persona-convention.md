@@ -37,7 +37,7 @@ Every workflow or agent subsystem in AssemblyZero **should** be mapped to a Disc
 | Brutha | Vector database / RAG | `assemblyzero/rag/` (retired, deleted) | #113 |
 | The Librarian | Document retrieval | LibrarianNode (retired, deleted) | #88 |
 | Hex | Codebase intelligence | Codebase retrieval (retired, deleted) | #92 |
-| The Historian | Duplicate detection | Historian node | #91 |
+| The Historian | Duplicate detection | Historian node (removed, #691) | #91 |
 | Lu-Tze | Repository hygiene | Janitor workflow | #94 |
 | Lord Downey | Safe code deletion | (planned) | — |
 | DEATH | Documentation reconciliation | (this issue) | #114 |

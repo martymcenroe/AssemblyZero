@@ -4,6 +4,8 @@
 
 > **⚠ Retired 2026-07-06 (ADR-0223).** The Librarian, Hex and Brutha (the vector-RAG store, `assemblyzero/rag/`) were removed. LLD codebase-grounding is now **Tiphys** (deterministic interface-map, no embeddings). Their nodes, rows and paragraphs below are historical and kept for depth.
 
+> **Removed 2026-03-10 (#691, PR #725).** The Historian's module, `assemblyzero/workflows/issue/nodes/historian.py`, was removed with the dead issue workflow (`assemblyzero/workflows/issue/` and `tools/run_issue_workflow.py`). It is not part of the ADR-0223 retirement. Its node, edges, row and sentence below are kept for depth.
+
 ## The Discworld Agent Architecture
 
 AssemblyZero's autonomous agents are organized into functional layers, each named after a Discworld character whose personality defines the agent's operational philosophy.
@@ -25,7 +27,7 @@ graph TB
     subgraph Intelligence["INTELLIGENCE LAYER"]
         Librarian["The Librarian (retired)<br/><i>Document Retrieval</i><br/>#88"]
         Hex["Hex (retired)<br/><i>Codebase Intelligence</i><br/>#92"]
-        Historian["The Historian<br/><i>Duplicate Detection</i><br/>#91"]
+        Historian["The Historian (removed)<br/><i>Duplicate Detection</i><br/>#91"]
         Angua["Captain Angua<br/><i>External Scout</i><br/>#93"]
     end
 
@@ -74,7 +76,7 @@ graph TB
 | Brutha | Foundation | Retired (ADR-0223) | #113 | `assemblyzero/rag/` (deleted) |
 | The Librarian | Intelligence | Retired (ADR-0223) | #88 | `assemblyzero/rag/librarian.py` (deleted) |
 | Hex | Intelligence | Retired (ADR-0223) | #92 | `assemblyzero/rag/codebase_retrieval.py` (deleted) |
-| The Historian | Intelligence | Implemented | #91 | `assemblyzero/workflows/issue/nodes/historian.py` |
+| The Historian | Intelligence | Removed (#691, PR #725) | #91 | `assemblyzero/workflows/issue/nodes/historian.py` (deleted) |
 | Captain Angua | Intelligence | Implemented | #93 | `assemblyzero/workflows/scout/` |
 | Lu-Tze | Maintenance | Implemented | #94 | `assemblyzero/workflows/janitor/` |
 | DEATH | Maintenance | Manual | #114 | Documentation process |
@@ -92,7 +94,7 @@ graph TB
 Four LangGraph state machines with SQLite checkpointing. Each workflow is retryable, resumable, and gated by Gemini verification.
 
 ### Intelligence Layer
-**Librarian, Hex, Historian, Angua** — These personas provide context to the core workflows. The Librarian (retired) retrieved governance docs, Hex (retired) understood the codebase, the Historian checks for duplicates, and Angua scouts external repositories.
+**Librarian, Hex, Historian, Angua** — These personas provide context to the core workflows. The Librarian (retired) retrieved governance docs, Hex (retired) understood the codebase, the Historian (removed with the issue workflow) checked for duplicates, and Angua scouts external repositories.
 
 ### Foundation Layer
 **Brutha** — *Retired (ADR-0223).* The shared RAG infrastructure (ChromaDB + local embeddings) that the intelligence personas once built upon; it was removed with `assemblyzero/rag/`.

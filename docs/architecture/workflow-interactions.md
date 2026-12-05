@@ -60,7 +60,7 @@ graph LR
 graph TB
     subgraph IssueWF["Issue Workflow"]
         I_Load["Load Brief"]
-        I_Hist["Historian Node"]
+        I_Hist["Historian Node<br/>(removed, #691)"]
         I_Draft["Draft Issue"]
         I_Review["Gemini Review"]
         I_Gate["Human Gate"]
