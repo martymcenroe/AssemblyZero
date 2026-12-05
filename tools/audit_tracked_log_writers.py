@@ -30,7 +30,7 @@ Run from the AssemblyZero checkout root. Usage:
 
     poetry run python tools/audit_tracked_log_writers.py
     poetry run python tools/audit_tracked_log_writers.py --root /c/Users/.../AssemblyZero
-    poetry run python tools/audit_tracked_log_writers.py --output /tmp/writers.tsv
+    poetry run python tools/audit_tracked_log_writers.py --output data/scratch-YYYY-MM-DD-writers/writers.tsv
 
 Issue: #1151 | Pattern: #1134 (first instance)
 """
@@ -42,6 +42,7 @@ import re
 import subprocess
 import sys
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -50,7 +51,14 @@ if str(REPO_ROOT) not in sys.path:
 
 from assemblyzero.core import alert
 
-DEFAULT_OUTPUT = Path("audit_tracked_log_writers_results.tsv")
+
+def default_output() -> Path:
+    """The TSV's default home: this checkout's data/scratch-<today>-tracked-log-writers/ (#3121)."""
+    return (
+        REPO_ROOT / "data" / f"scratch-{date.today().isoformat()}-tracked-log-writers"
+        / "audit_tracked_log_writers_results.tsv"
+    )
+
 
 # Captures things like:
 #   NAME = "rel/path.ext"
@@ -224,8 +232,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.strip().split("\n")[0])
     parser.add_argument("--root", type=Path, default=Path.cwd(),
                         help="Repo root to audit (default: cwd)")
-    parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT,
-                        help=f"TSV output path (default: {DEFAULT_OUTPUT})")
+    parser.add_argument("--output", type=Path, default=None,
+                        help="TSV output path (default: data/scratch-<date>-tracked-log-writers/"
+                             " under this checkout; its folder is created)")
     args = parser.parse_args(argv)
 
     root = args.root.resolve()
@@ -245,11 +254,13 @@ def main(argv: list[str] | None = None) -> int:
         findings = audit(root)
         print(f"Scanned {len(findings)} path-like constants.\n")
 
-        args.output.write_text(
+        output = args.output or default_output()
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(
             TSV_HEADER + "\n" + "\n".join(f.tsv_row() for f in findings) + "\n",
             encoding="utf-8",
         )
-        print(f"TSV written: {args.output.resolve()}")
+        print(f"TSV written: {output.resolve()}")
 
         bugs = [f for f in findings if f.is_bug_shape]
         print("\n" + "=" * 60)

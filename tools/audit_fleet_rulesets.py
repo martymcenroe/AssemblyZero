@@ -37,7 +37,7 @@ Usage (from any AssemblyZero checkout):
 
     poetry run python tools/audit_fleet_rulesets.py
     poetry run python tools/audit_fleet_rulesets.py --limit 10
-    poetry run python tools/audit_fleet_rulesets.py --output /tmp/rulesets.tsv
+    poetry run python tools/audit_fleet_rulesets.py --output data/scratch-YYYY-MM-DD-rulesets/rulesets.tsv
     poetry run python tools/audit_fleet_rulesets.py --repos boostgauge,gh-galaxy-quest
 
 Issue: #905 | Companion: tools/audit_fleet_branch_protection.py
@@ -50,6 +50,7 @@ import json
 import subprocess
 import sys
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -60,7 +61,6 @@ from assemblyzero.core import alert
 
 GITHUB_USER = "martymcenroe"
 HTTP_TIMEOUT_S = 30
-DEFAULT_OUTPUT = Path("audit_fleet_rulesets_results.tsv")
 REPO_ADMIN_ROLE_ID = 5  # GitHub repository admin role (the ruleset bypass actor id)
 
 # Rule types that, when present in a ruleset targeting the default branch,
@@ -74,6 +74,14 @@ BLOCKING_RULE_TYPES = frozenset({
     "creation",
     "update",
 })
+
+
+def default_output() -> Path:
+    """The TSV's default home: this checkout's data/scratch-<today>-fleet-rulesets/ (#3121)."""
+    return (
+        _REPO_ROOT / "data" / f"scratch-{date.today().isoformat()}-fleet-rulesets"
+        / "audit_fleet_rulesets_results.tsv"
+    )
 
 
 @dataclass
@@ -310,8 +318,9 @@ def audit_one(repo_obj: dict) -> RepoVerdict:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.strip().split("\n")[0])
-    parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT,
-                        help=f"TSV output path (default: {DEFAULT_OUTPUT})")
+    parser.add_argument("--output", type=Path, default=None,
+                        help="TSV output path (default: data/scratch-<date>-fleet-rulesets/"
+                             " under this checkout; its folder is created)")
     parser.add_argument("--limit", type=int, default=None,
                         help="Audit only first N repos (smoke test)")
     parser.add_argument("--repos", default=None,
@@ -345,11 +354,13 @@ def main(argv: list[str] | None = None) -> int:
                 )
             print(f"  [{i}/{len(repos)}] {v.name}: {tag}")
 
-        args.output.write_text(
+        output = args.output or default_output()
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(
             TSV_HEADER + "\n" + "\n".join(v.tsv_row() for v in verdicts) + "\n",
             encoding="utf-8",
         )
-        print(f"\nTSV written: {args.output.resolve()}")
+        print(f"\nTSV written: {output.resolve()}")
 
         errored = [v for v in verdicts if v.error]
         blocking = [v for v in verdicts if not v.error and v.blocks_direct_push]
