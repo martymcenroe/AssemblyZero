@@ -131,6 +131,8 @@ def parse_friction_logs(logs_dir: Path) -> list[dict]:
                     event["gsi3pk"] = f"DATE#{date_str}"
                     event["gsi3sk"] = f"REPO#unknown#EVENT#{event['timestamp']}"
                     event["ttl"] = int(dt.timestamp()) + (90 * 86400)
+                else:
+                    raise ValueError(f"missing timestamp in friction log {jsonl_file}:{lineno}")
 
                 event["actor"] = "claude"
                 event["gsi1pk"] = "ACTOR#claude"
@@ -194,6 +196,8 @@ def parse_workflow_logs(active_dir: Path) -> list[dict]:
                     event["gsi3pk"] = f"DATE#{date_str}"
                     event["gsi3sk"] = f"REPO#AssemblyZero#EVENT#{event['timestamp']}"
                     event["ttl"] = int(dt.timestamp()) + (90 * 86400)
+                else:
+                    raise ValueError(f"missing timestamp in workflow log {jsonl_file}:{lineno}")
 
                 events.append(event)
 
