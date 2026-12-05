@@ -44,4 +44,4 @@ No existing test was edited.
 
 ## Full unit suite
 
-SUITE_PENDING
+Run once by the lander on the branch rebased onto origin/main `07910eae`, rootdir `/home/mcwiz/Projects/AssemblyZero-3105`: 17825 passed, 0 failed, 66 skipped, 7 deselected, 6 xfailed, 39 warnings in 967.14s (0:16:07). Exit code 0.
