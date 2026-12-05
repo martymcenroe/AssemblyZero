@@ -11,7 +11,11 @@ the new helper. No live GitHub, no other repository. Logs are kept in the
 batch's scratch folder (`data/scratch-2026-12-04-d51/` in the primary
 checkout).
 
-Full unit suite: SUITE_PENDING
+Full unit suite (after the rebase onto origin/main `be76b903`, run once by
+the lander in the worktree, rootdir the worktree, `full-suite.txt`):
+17779 passed, 0 failed, 66 skipped, 7 deselected, 6 xfailed, 39 warnings,
+in 751.80s. No existing test relied on a source `test_*.py` under a folder
+named `tests` being counted as a test: none failed.
 
 ## New test file, run against the untouched code
 
