@@ -14,8 +14,10 @@ so it works for both AssemblyZero (0xxx) and Aletheia (10xxx).
 Reference: Issue #250, #407
 """
 
+import argparse
 import re
 import sys
+from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
 
@@ -76,13 +78,39 @@ def parse_frequency_matrix(content: str) -> dict[str, str]:
     """
     result = {}
 
+    for freq_raw, audit_nums in _matrix_rows(content):
+        # Normalize frequency to our enforced categories
+        if "weekly" in freq_raw:
+            freq = "weekly"
+        elif "monthly" in freq_raw:
+            freq = "monthly"
+        elif "quarterly" in freq_raw:
+            freq = "quarterly"
+        else:
+            # Skip: per pr, continuous, on event, on demand, ultimate
+            continue
+
+        for audit_num in audit_nums:
+            result[audit_num] = freq
+
+    return result
+
+
+def _matrix_rows(content: str) -> Iterator[tuple[str, list[str]]]:
+    """
+    Yield (frequency label, base audit numbers) for every parsed row of the
+    Section 5.1 "By Frequency" table, whatever its frequency (#3122).
+
+    The label is lower-cased and unnormalized; the header row yields
+    ("frequency", []). A row the row pattern does not match yields nothing.
+    """
     # Find Section 5.1 content
     section_match = re.search(r"### 5\.1\s+By Frequency", content)
     if not section_match:
         # Try without subsection numbering
         section_match = re.search(r"## 5\.\s*Frequency", content)
     if not section_match:
-        return result
+        return
 
     section_content = content[section_match.end():]
 
@@ -109,23 +137,43 @@ def parse_frequency_matrix(content: str) -> dict[str, str]:
         freq_raw = row_match.group(1).strip().lower()
         audits_raw = row_match.group(2).strip()
 
-        # Normalize frequency to our enforced categories
-        if "weekly" in freq_raw:
-            freq = "weekly"
-        elif "monthly" in freq_raw:
-            freq = "monthly"
-        elif "quarterly" in freq_raw:
-            freq = "quarterly"
-        else:
-            # Skip: per pr, continuous, on event, on demand, ultimate
-            continue
-
         # Extract audit numbers (e.g., "0816, 0828*, 0834")
-        for num_match in re.finditer(r"(\d{3,5})\*?", audits_raw):
-            audit_num = num_match.group(1)
-            result[audit_num] = freq
+        audit_nums = [m.group(1) for m in re.finditer(r"(\d{3,5})\*?", audits_raw)]
+        yield freq_raw, audit_nums
 
-    return result
+
+def matrix_audit_numbers(content: str) -> set[str]:
+    """Every base audit number in every parsed row of the frequency matrix, enforced or not (#3122)."""
+    return {num for _freq, audit_nums in _matrix_rows(content) for num in audit_nums}
+
+
+def linked_audit_numbers(content: str, index_number: str) -> set[str]:
+    """
+    The audit numbers the index links to as files in its own folder (#3122).
+
+    A Markdown link target (the text between "](" and the next ")") counts
+    when it holds no "/", ends ".md" and its part before the first "-" is all
+    digits; that number is kept unless it is the index's own.
+    """
+    found: set[str] = set()
+    pos = content.find("](")
+    while pos != -1:
+        start = pos + 2
+        end = content.find(")", start)
+        if end == -1:
+            break
+        target = content[start:end]
+        number = target.split("-", 1)[0]
+        if (
+            "/" not in target
+            and target.endswith(".md")
+            and number.isascii()
+            and number.isdigit()
+            and number != index_number
+        ):
+            found.add(number)
+        pos = content.find("](", end + 1)
+    return found
 
 
 def to_project_number(base_num: str, index_base: int, pad_len: int) -> str:
@@ -264,14 +312,20 @@ def check_audit_schedule(
         }
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     """Run audit schedule compliance check."""
+    parser = argparse.ArgumentParser(description="Audit schedule compliance check")
+    parser.add_argument("--root", type=Path, default=Path.cwd(),
+                        help="Repository root holding docs/ (default: the working directory)")
+    args = parser.parse_args([] if argv is None else argv)
+    root = args.root.absolute()
+
     print("=== Audit Schedule Compliance Check ===")
 
     try:
-        docs_dir = Path("docs")
+        docs_dir = root / "docs"
         if not docs_dir.exists():
-            cause = f"docs/ directory missing in {Path.cwd()}"
+            cause = f"docs/ directory missing in {root}"
             print(f"ERROR: {cause}", file=sys.stderr)
             alert.alert_operator(
                 what="audit schedule check missing docs/ directory",
@@ -311,6 +365,31 @@ def main() -> int:
             )
             return 1
 
+        # #3122: the matrix's audits, every row enforced or not, must be the
+        # audit files the index links to, so a row the parse drops fails here
+        # instead of leaving its audits unchecked.
+        matrix_nums = {
+            to_project_number(n, index_base, pad_len) for n in matrix_audit_numbers(content)
+        }
+        linked_nums = linked_audit_numbers(content, index_path.stem.split("-")[0])
+        if matrix_nums != linked_nums:
+            only_matrix = ", ".join(sorted(matrix_nums - linked_nums)) or "none"
+            only_linked = ", ".join(sorted(linked_nums - matrix_nums)) or "none"
+            cause = (
+                f"frequency matrix and audit links disagree in {index_path}: "
+                f"{len(matrix_nums)} audit(s) in the matrix, {len(linked_nums)} linked; "
+                f"in the matrix only: {only_matrix}; linked only: {only_linked}"
+            )
+            print(f"ERROR: {cause}", file=sys.stderr)
+            alert.alert_operator(
+                what="audit schedule check matrix and index links disagree",
+                where="tools/audit_schedule_check.py:main",
+                cause=cause,
+                consequence="schedule check did not run; exited 1",
+            )
+            return 1
+
+        print(f"  Matrix audits: {len(matrix_nums)} (all linked from the index)")
         print(f"  Scheduled audits: {len(freq_map)}")
 
         today = datetime.now()
@@ -426,4 +505,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))
