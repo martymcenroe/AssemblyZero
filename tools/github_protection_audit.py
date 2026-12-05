@@ -27,6 +27,7 @@ import atexit
 import json
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -75,155 +76,188 @@ class AuditCheck:
 # GitHub API helpers
 # ---------------------------------------------------------------------------
 
+# #3181: a rate-limited answer is retried, never read as a permission answer.
+RATE_LIMIT_RETRIES = 3
+RATE_LIMIT_DEFAULT_WAIT_S = 60
+RATE_LIMIT_MAX_WAIT_S = 900
+
+
+def _rate_limited(status: int, headers: dict[str, str]) -> bool:
+    """True for a 429, and for a 403 that carries a rate-limit header (#3181).
+
+    A 403 with ``X-RateLimit-Remaining: 0`` (the primary limit) or with a
+    ``Retry-After`` header (a secondary limit) says the token was throttled,
+    not that it lacks permission. ``headers`` are keyed lower-case.
+    """
+    if status == 429:
+        return True
+    if status == 403:
+        return headers.get("x-ratelimit-remaining") == "0" or "retry-after" in headers
+    return False
+
+
+def _header_seconds(headers: dict[str, str], name: str) -> int | None:
+    """The header's value as a whole number of seconds, or None if absent or unparseable."""
+    value = headers.get(name, "")
+    return int(value) if value.isascii() and value.isdigit() else None
+
+
+def _rate_limit_wait(headers: dict[str, str]) -> int:
+    """Seconds to wait before retrying a rate-limited answer (#3181).
+
+    ``Retry-After`` when present; else ``X-RateLimit-Reset`` less now, at
+    least 1; a missing or unparseable value gives RATE_LIMIT_DEFAULT_WAIT_S.
+    The result is capped at RATE_LIMIT_MAX_WAIT_S.
+    """
+    retry_after = _header_seconds(headers, "retry-after")
+    reset = _header_seconds(headers, "x-ratelimit-reset")
+    if retry_after is not None:
+        wait = retry_after
+    elif reset is not None:
+        wait = max(1, reset - int(time.time()))
+    else:
+        wait = RATE_LIMIT_DEFAULT_WAIT_S
+    return min(wait, RATE_LIMIT_MAX_WAIT_S)
+
+
 def gh_api(method: str, endpoint: str, body: dict | None = None,
            timeout: int = 30) -> tuple[int, dict | str]:
     """Call GitHub API via `gh api` and return (status_code, response).
 
     Returns the HTTP status code and parsed JSON (or raw string on failure).
     Never raises — all errors are captured as status codes.
+
+    The status comes only from the status line `--include` prints; with
+    none, a zero exit is 200 and any other exit is 999 (#3181). A
+    rate-limited answer (a 429, or a 403 carrying a rate-limit header) is
+    retried up to RATE_LIMIT_RETRIES times after the wait its headers give;
+    when the limit persists it returns 0, which classify_verdict makes ERROR
+    (#3181).
     """
     cmd = ["gh", "api", "-X", method, endpoint,
            "--include"]  # --include gives us headers + status
     if body is not None:
         cmd.extend(["-f", json.dumps(body)])
 
-    try:
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
-        )
-    except subprocess.TimeoutExpired as exc:
-        msg = f"gh api {method} {endpoint} timed out after {timeout}s: {exc}"
-        print(f"ERROR: {msg}", file=sys.stderr)
-        return 0, msg
-    except FileNotFoundError as exc:
-        msg = f"gh CLI not found running {method} {endpoint}: {exc}"
-        print(f"ERROR: {msg}", file=sys.stderr)
-        return 0, msg
+    for attempt in range(RATE_LIMIT_RETRIES + 1):
+        try:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            msg = f"gh api {method} {endpoint} timed out after {timeout}s: {exc}"
+            print(f"ERROR: {msg}", file=sys.stderr)
+            return 0, msg
+        except FileNotFoundError as exc:
+            msg = f"gh CLI not found running {method} {endpoint}: {exc}"
+            print(f"ERROR: {msg}", file=sys.stderr)
+            return 0, msg
 
-    # Parse status from --include output (first line: HTTP/2 200)
-    output = proc.stdout
-    status_code = 0
-    body_text = ""
+        # Parse status and headers from --include output (first line: HTTP/2 200)
+        output = proc.stdout
+        status_code = 0
+        seen_status = False
+        headers: dict[str, str] = {}
+        body_text = ""
 
-    lines = output.split("\n")
-    for i, line in enumerate(lines):
-        if line.startswith("HTTP/"):
-            parts = line.split()
-            if len(parts) < 2:
-                msg = f"malformed HTTP status line from gh api {method} {endpoint}: {line!r}"
-                print(f"ERROR: {msg}", file=sys.stderr)
-                alert.alert_operator(
-                    what=f"parse HTTP status line for {method} {endpoint}",
-                    where="tools/github_protection_audit.py gh_api",
-                    cause=msg,
-                    consequence="raising ValueError instead of inferring HTTP status",
-                )
-                raise ValueError(msg)
-            try:
-                status_code = int(parts[1])
-            except ValueError as exc:
-                msg = f"unparseable HTTP status line from gh api {method} {endpoint}: {line!r}"
-                print(f"ERROR: {msg}", file=sys.stderr)
-                alert.alert_operator(
-                    what=f"parse HTTP status line for {method} {endpoint}",
-                    where="tools/github_protection_audit.py gh_api",
-                    cause=msg,
-                    consequence="raising ValueError instead of inferring HTTP status",
-                )
-                raise ValueError(msg) from exc
-        elif line.strip() == "" and i > 0:
-            # Empty line separates headers from body
-            body_text = "\n".join(lines[i + 1:])
+        lines = output.split("\n")
+        for i, line in enumerate(lines):
+            if line.startswith("HTTP/"):
+                parts = line.split()
+                if len(parts) < 2:
+                    msg = f"malformed HTTP status line from gh api {method} {endpoint}: {line!r}"
+                    print(f"ERROR: {msg}", file=sys.stderr)
+                    alert.alert_operator(
+                        what=f"parse HTTP status line for {method} {endpoint}",
+                        where="tools/github_protection_audit.py gh_api",
+                        cause=msg,
+                        consequence="raising ValueError instead of inferring HTTP status",
+                    )
+                    raise ValueError(msg)
+                try:
+                    status_code = int(parts[1])
+                except ValueError as exc:
+                    msg = f"unparseable HTTP status line from gh api {method} {endpoint}: {line!r}"
+                    print(f"ERROR: {msg}", file=sys.stderr)
+                    alert.alert_operator(
+                        what=f"parse HTTP status line for {method} {endpoint}",
+                        where="tools/github_protection_audit.py gh_api",
+                        cause=msg,
+                        consequence="raising ValueError instead of inferring HTTP status",
+                    )
+                    raise ValueError(msg) from exc
+                seen_status = True
+            elif line.strip() == "" and i > 0:
+                # Empty line separates headers from body
+                body_text = "\n".join(lines[i + 1:])
+                break
+            elif seen_status and ":" in line:
+                name, _, value = line.partition(":")
+                headers[name.strip().lower()] = value.strip()
+
+        if not seen_status and not body_text:
+            # No status line, so no headers: the whole stdout is the body.
+            body_text = output
+
+        if not body_text and proc.stderr:
+            body_text = proc.stderr.strip()
+
+        # Try to parse JSON
+        try:
+            parsed = json.loads(body_text) if body_text.strip() else {}
+        except json.JSONDecodeError:
+            parsed = body_text
+
+        if not _rate_limited(status_code, headers):
             break
+        if attempt < RATE_LIMIT_RETRIES:
+            wait = _rate_limit_wait(headers)
+            print(
+                f"rate limited (HTTP {status_code}) on {method} {endpoint}; "
+                f"waiting {wait}s",
+                file=sys.stderr,
+            )
+            time.sleep(wait)
+            continue
+        msg = (
+            f"gh api {method} {endpoint} still rate limited after "
+            f"{RATE_LIMIT_RETRIES} retries (HTTP {status_code})"
+        )
+        print(f"ERROR: {msg}", file=sys.stderr)
+        return 0, msg
 
-    if not body_text and proc.stderr:
-        body_text = proc.stderr.strip()
-
-    # Try to parse JSON
-    try:
-        parsed = json.loads(body_text) if body_text.strip() else {}
-    except json.JSONDecodeError:
-        parsed = body_text
-
-    # Fallback: if we didn't get a status from --include, infer from returncode
+    # Fallback: no status line from --include. The status comes only from
+    # that line, never from stderr text (#3181): a zero exit is 200, any
+    # other exit is unclassified.
     if status_code == 0:
         if proc.returncode == 0:
             status_code = 200
         else:
-            # Try to extract from stderr
-            stderr = proc.stderr
-            if "404" in stderr:
-                status_code = 404
-            elif "403" in stderr or "Resource not accessible" in stderr:
-                status_code = 403
-            elif "422" in stderr:
-                status_code = 422
-            else:
-                status_code = 999  # unknown error
-                print(
-                    f"ERROR: unclassified gh api failure for {method} {endpoint} "
-                    f"(rc={proc.returncode}): {stderr.strip()}",
-                    file=sys.stderr,
-                )
+            status_code = 999  # unknown error
+            print(
+                f"ERROR: unclassified gh api failure for {method} {endpoint} "
+                f"(rc={proc.returncode}): {proc.stderr.strip()}",
+                file=sys.stderr,
+            )
 
     return status_code, parsed
 
 
 def gh_api_silent(method: str, endpoint: str,
                   timeout: int = 30) -> tuple[int, dict | str]:
-    """Call GitHub API without --include, returning parsed JSON.
+    """Call the GitHub API and return (status_code, parsed JSON).
 
-    Used for read operations where we want the full response body.
+    Used for read operations where we want the full response body. Every
+    probe and audit call now reads the status line and headers through
+    `gh_api` (#3181): it passes `--include`, retries a rate-limited 403 or
+    429 and returns 0 when the limit persists, and takes no status from
+    stderr text.
     """
-    cmd = ["gh", "api", "-X", method, endpoint]
-
-    try:
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
-        )
-    except subprocess.TimeoutExpired as exc:
-        msg = f"gh api {method} {endpoint} timed out after {timeout}s: {exc}"
-        print(f"ERROR: {msg}", file=sys.stderr)
-        return 0, msg
-    except FileNotFoundError as exc:
-        msg = f"gh CLI not found running {method} {endpoint}: {exc}"
-        print(f"ERROR: {msg}", file=sys.stderr)
-        return 0, msg
-
-    if proc.returncode != 0:
-        stderr = proc.stderr
-        if "404" in stderr or "Not Found" in stderr:
-            status_code = 404
-        elif "403" in stderr or "Resource not accessible" in stderr:
-            status_code = 403
-        elif "422" in stderr:
-            status_code = 422
-        else:
-            status_code = 999
-            print(
-                f"ERROR: unclassified gh api failure for {method} {endpoint} "
-                f"(rc={proc.returncode}): {stderr.strip()}",
-                file=sys.stderr,
-            )
-        try:
-            parsed = json.loads(proc.stderr) if proc.stderr.strip() else stderr
-        except json.JSONDecodeError:
-            parsed = stderr
-        return status_code, parsed
-
-    try:
-        parsed = json.loads(proc.stdout) if proc.stdout.strip() else {}
-    except json.JSONDecodeError:
-        parsed = proc.stdout
-    return 200, parsed
+    return gh_api(method, endpoint, timeout=timeout)
 
 
 def detect_token_type() -> str:
@@ -477,7 +511,12 @@ BEHAVIORAL_PROBES: list[tuple[str, str, str, str]] = [
 
 def classify_verdict(probe_id: str, method: str, http_status: int,
                      notes: str) -> str:
-    """Classify probe result as PROTECTED, VULNERABLE, INFORMATIONAL, or N/A."""
+    """Classify probe result as PROTECTED, VULNERABLE, INFORMATIONAL, or N/A.
+
+    A 403 reaching this function is a permission answer: `gh_api` retries a
+    rate-limited 403 or 429 and returns 0 (ERROR) when the limit persists
+    (#3181).
+    """
     if http_status == 0:
         return "ERROR"
     if http_status == 404:
@@ -609,10 +648,29 @@ def run_probes(repos: list[str]) -> list[ProbeResult]:
         # Check if wiki is enabled via API response we already have
         # (repos that returned 200 on P07 have .has_wiki in response)
         wiki_enabled = False
+        p07_row: ProbeResult | None = None
         for existing in results:
             if existing.probe_id == "P07" and existing.repo == repo:
+                p07_row = existing
                 wiki_enabled = existing.http_status == 200
                 break
+
+        # #3181: a P07 that did not answer cannot decide P43 either way.
+        if p07_row is not None and p07_row.verdict == "ERROR":
+            results.append(ProbeResult(
+                probe_id="P43", repo=repo,
+                endpoint=f"{repo}.wiki.git",
+                method="CONFIG",
+                http_status=0,
+                verdict="ERROR",
+                attack_category="Wiki Attack Surface",
+                attack_technique="T1213",
+                detail=(
+                    f"P07 (GET /repos/{repo}) did not answer, so whether the "
+                    "wiki is enabled is unknown"
+                ),
+            ))
+            continue
 
         if not wiki_enabled and not has_wiki_content:
             continue
@@ -727,6 +785,20 @@ AUDIT_CHECKS: list[tuple[str, str]] = [
 ]
 
 
+def _blocked_setting(protection: dict, key: str) -> tuple[str, str]:
+    """Return (actual, status) for a protection setting that must be off (#3181).
+
+    PASS when ``protection[key]["enabled"]`` is False, FAIL when it is True,
+    and WARN when the key is absent or not a dict with a bool ``enabled``:
+    an unreadable setting is never the secure answer.
+    """
+    value = protection.get(key)
+    enabled = value.get("enabled") if isinstance(value, dict) else None
+    if isinstance(enabled, bool):
+        return f"{key}.enabled = {enabled}", "FAIL" if enabled else "PASS"
+    return f"{key} absent or malformed in the protection response: {value!r}", "WARN"
+
+
 def run_audit(repos: list[str]) -> list[AuditCheck]:
     """Run audit checks against all repos (requires classic token)."""
     results = []
@@ -781,25 +853,23 @@ def run_audit(repos: list[str]) -> list[AuditCheck]:
             ))
 
             # A02: Force push blocked
-            force_push = protection.get("allow_force_pushes", {})
-            fp_enabled = force_push.get("enabled", False) if isinstance(force_push, dict) else False
+            fp_actual, fp_status = _blocked_setting(protection, "allow_force_pushes")
             results.append(AuditCheck(
                 check_id="A02", repo=repo,
                 setting="Force push blocked",
                 expected="allow_force_pushes.enabled = false",
-                actual=f"allow_force_pushes.enabled = {fp_enabled}",
-                status="PASS" if not fp_enabled else "FAIL",
+                actual=fp_actual,
+                status=fp_status,
             ))
 
             # A03: Deletion blocked
-            deletions = protection.get("allow_deletions", {})
-            del_enabled = deletions.get("enabled", False) if isinstance(deletions, dict) else False
+            del_actual, del_status = _blocked_setting(protection, "allow_deletions")
             results.append(AuditCheck(
                 check_id="A03", repo=repo,
                 setting="Deletion blocked",
                 expected="allow_deletions.enabled = false",
-                actual=f"allow_deletions.enabled = {del_enabled}",
-                status="PASS" if not del_enabled else "FAIL",
+                actual=del_actual,
+                status=del_status,
             ))
 
             # A04: PR reviews required
@@ -1200,6 +1270,17 @@ def format_report(
         f"**Repos scanned:** {len(repos)}",
         "",
     ]
+
+    # #3181: an audit holding an ERROR says so before anything else.
+    probe_errors = sum(1 for pr in probe_results or [] if pr.verdict == "ERROR")
+    audit_errors = sum(1 for ac in audit_results or [] if ac.status == "ERROR")
+    if probe_errors or audit_errors:
+        lines.append(
+            f"**INCOMPLETE: {probe_errors} probe ERROR(s), {audit_errors} audit "
+            "ERROR(s). This audit could not complete; it is not a clean result "
+            "(#3181).**"
+        )
+        lines.append("")
 
     # List repos
     lines.append("**Repositories:**")
