@@ -31,4 +31,4 @@ New file: `tests/unit/test_assemblyzero_permissions_apply_3108_3110.py`, 13 test
 
 ## Full unit suite
 
-SUITE_PENDING
+`full-suite.txt`, run by the lander on the branch rebased onto origin/main `443ecb27`, rootdir `/home/mcwiz/Projects/AssemblyZero-3108`: 17874 passed, 66 skipped, 7 deselected, 6 xfailed, 39 warnings in 996.77s (0:16:36), exit code 0.
