@@ -10,7 +10,7 @@ Usage:
 Options:
     --lineage-dir PATH   Lineage root (default: docs/lineage/active)
     --min-occurrences N  Minimum times a pattern must appear (default: 2)
-    --dry-run            Print report without writing files
+    --dry-run            Print the report to stdout and write no file, even with --output
     --output PATH        Write report to file (default: stdout)
 """
 
@@ -461,7 +461,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Print report to stdout (default behavior)",
+        help="Print the report to stdout and write no file, even with --output",
     )
     parser.add_argument(
         "--output",
@@ -521,11 +521,14 @@ def main(argv: list[str] | None = None) -> int:
         verdicts, patterns, coverage_threshold=args.coverage_threshold
     )
 
-    if args.output:
+    # --dry-run stops the --output write (#3190)
+    if args.output and not args.dry_run:
         Path(args.output).write_text(report, encoding="utf-8")
         print(f"Report written to {args.output}")
     else:
         print(report)
+        if args.output:
+            print(f"Dry run: report not written to {args.output}")
 
     return 0
 
