@@ -70,13 +70,12 @@ def test_a_windows_path_off_windows_is_left_alone_and_not_called_an_attack(
     assert caplog.records == []
 
 
-def test_a_windows_traversal_off_windows_is_still_stripped_and_warned(
-    tmp_path, monkeypatch, caplog
-):
+def test_a_windows_traversal_off_windows_is_refused_not_stripped(tmp_path, monkeypatch):
+    """It was rewritten to `C:\\Users\\Windows`, a place nobody chose (#3102)."""
     config = _config_off_windows(tmp_path, monkeypatch)
-    with caplog.at_level(logging.WARNING, logger="assemblyzero_config"):
-        assert config._sanitize_path("C:\\Users\\..\\..\\Windows") == "C:\\Users\\Windows"
-    assert any("potential traversal" in r.getMessage() for r in caplog.records)
+    with pytest.raises(assemblyzero_config.ConfigError) as e:
+        config._sanitize_path("C:\\Users\\..\\..\\Windows")
+    assert "holds a '..' part" in str(e.value)
 
 
 def test_windows_format_off_windows_is_the_windows_spelling(tmp_path, monkeypatch):

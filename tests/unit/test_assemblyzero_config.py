@@ -325,27 +325,27 @@ class TestValidateSchema:
 class TestSanitizePath:
     """Tests for the _sanitize_path method."""
 
-    def test_removes_forward_slash_traversal(self, tmp_path):
-        """Removes ../ patterns."""
+    def test_refuses_forward_slash_traversal(self, tmp_path):
+        """Refuses a ../ path; never rewrites it (#3102)."""
         with patch('assemblyzero_config.CONFIG_PATH', tmp_path / 'nonexistent.json'):
             import importlib
             import assemblyzero_config
             importlib.reload(assemblyzero_config)
 
             config_instance = assemblyzero_config.AssemblyZeroConfig()
-            result = config_instance._sanitize_path("/foo/../bar/../baz")
-            assert ".." not in result
+            with pytest.raises(assemblyzero_config.ConfigError):
+                config_instance._sanitize_path("/foo/../bar/../baz")
 
-    def test_removes_backslash_traversal(self, tmp_path):
-        """Removes ..\\ patterns."""
+    def test_refuses_backslash_traversal(self, tmp_path):
+        """Refuses a ..\\ path; never rewrites it (#3102)."""
         with patch('assemblyzero_config.CONFIG_PATH', tmp_path / 'nonexistent.json'):
             import importlib
             import assemblyzero_config
             importlib.reload(assemblyzero_config)
 
             config_instance = assemblyzero_config.AssemblyZeroConfig()
-            result = config_instance._sanitize_path(r"C:\foo\..\bar\..\baz")
-            assert ".." not in result
+            with pytest.raises(assemblyzero_config.ConfigError):
+                config_instance._sanitize_path(r"C:\foo\..\bar\..\baz")
 
     def test_clean_path_unchanged(self, tmp_path):
         """Clean paths are not modified."""
@@ -361,10 +361,10 @@ class TestSanitizePath:
 
     def test_bypass_attempt_blocked(self, tmp_path):
         """
-        Bypass attempts like '....//'' are blocked.
+        Bypass attempts like '....//'' are refused.
 
-        Security fix: Single-pass regex can be bypassed because
-        '....//'' -> '../' after one pass. Loop-until-stable prevents this.
+        Each is relative or holds a '..' part, so the parsed-parts check
+        refuses it whatever its spelling (#3102).
         """
         with patch('assemblyzero_config.CONFIG_PATH', tmp_path / 'nonexistent.json'):
             import importlib
@@ -383,11 +383,11 @@ class TestSanitizePath:
             ]
 
             for attempt in bypass_attempts:
-                result = config_instance._sanitize_path(attempt)
-                assert ".." not in result, f"Bypass succeeded for: {attempt} -> {result}"
+                with pytest.raises(assemblyzero_config.ConfigError):
+                    config_instance._sanitize_path(attempt)
 
     def test_multiple_traversal_layers(self, tmp_path):
-        """Multiple layers of traversal are all removed."""
+        """Multiple layers of traversal are refused, never removed (#3102)."""
         with patch('assemblyzero_config.CONFIG_PATH', tmp_path / 'nonexistent.json'):
             import importlib
             import assemblyzero_config
@@ -395,8 +395,8 @@ class TestSanitizePath:
 
             config_instance = assemblyzero_config.AssemblyZeroConfig()
             # Deeply nested traversal
-            result = config_instance._sanitize_path("a/../b/../c/../d/../e")
-            assert ".." not in result
+            with pytest.raises(assemblyzero_config.ConfigError):
+                config_instance._sanitize_path("a/../b/../c/../d/../e")
 
 
 class TestModelIdVerification:

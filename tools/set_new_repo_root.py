@@ -31,7 +31,7 @@ other key in the file. Each step prints one line.
 
   1. Refuses to run as root.
   2. Checks that --root is an absolute path to an existing directory, with no `..` in
-     it (the loader blanks any path holding `..`).
+     it.
   3. Reads the config file. An absent file starts from
      `{"version": "1.0", "paths": {}}`. A present one must parse as JSON and must pass
      the loader: a fresh `AssemblyZeroConfig()` must report no `load_error`.
@@ -108,7 +108,7 @@ def _check_root(given: str) -> str:
     if not path.is_absolute():
         raise Refused("check --root", f"{given} is not an absolute path")
     if ".." in str(path):
-        raise Refused("check --root", f"{given} holds '..', which the config loader blanks")
+        raise Refused("check --root", f"{given} holds '..'")
     if not path.is_dir():
         raise Refused("check --root", f"{given} is not an existing directory")
     return str(path)

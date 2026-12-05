@@ -17,7 +17,8 @@ Usage:
     root = config.assemblyzero_root(fmt='auto')  # Detect from OS
 
 Security Features:
-    - Path traversal sanitization (removes ../ patterns)
+    - Path check on load: a relative path, or one with a '..' part, is
+      refused and never rewritten (#3101, #3102)
     - Schema validation on load
     - Generic error messages (no info leakage)
 
@@ -27,7 +28,6 @@ See: docs/reports/15/lld-path-parameterization.md
 import json
 import logging
 import platform
-import re
 from pathlib import Path, PureWindowsPath
 from typing import Literal, Optional
 
@@ -65,6 +65,22 @@ def _spellings(path: Path) -> dict:
         rest = posix[6:] or "/"
         return {"windows": posix[5].upper() + ":" + rest.replace("/", "\\"), "unix": posix}
     return {"windows": posix, "unix": posix}
+
+
+def _path_problem(value: str) -> str | None:
+    """Why a configured path is refused, or None (#3101, #3102).
+
+    One parser reads both formats: PureWindowsPath takes `/` and `\\` as
+    separators, so `C:\\...`, `\\\\server\\share\\...`, `/c/...` and `/home/...`
+    are read by their parts, never by their spelling. A path is refused, never
+    rewritten, when a part is `..`, or when it is not absolute: neither led by
+    `/` nor a drive-and-root or UNC path. The reason does not repeat the value.
+    """
+    if ".." in PureWindowsPath(value).parts:
+        return "holds a '..' part"
+    if not value.startswith("/") and not PureWindowsPath(value).is_absolute():
+        return "is not an absolute path"
+    return None
 
 
 # Default paths (SINGLE SOURCE OF TRUTH), derived from where this checkout sits
@@ -159,79 +175,35 @@ class AssemblyZeroConfig:
             for fmt in carried:
                 if not isinstance(value[fmt], str):
                     errors.append(f"Path '{key}' format '{fmt}' must be a string")
+                    continue
+                problem = _path_problem(value[fmt])
+                if problem:
+                    errors.append(f"Path '{key}' format '{fmt}' {problem}")
 
         return errors
 
     def _sanitize_path(self, path: str) -> str:
         """
-        Sanitize path to prevent path traversal attacks.
+        Check a configured path: return it unchanged, or refuse it (#3101, #3102).
 
-        Security fix: Use loop-until-stable approach to prevent bypass.
-        Single-pass regex can be bypassed (e.g., '....//'' -> '../').
+        `_validate_schema` runs the same check on every value in the file, so a
+        value the getters read has already passed it. A path is never
+        rewritten: no text is stripped, nothing is resolved against the
+        current directory, and a refused path never becomes the empty string.
 
         Args:
             path: The path string from config
 
         Returns:
-            Sanitized path string, or default path if suspicious
+            `path`, unchanged, when it is absolute with no '..' part
+
+        Raises:
+            ConfigError: when it holds a '..' part or is not absolute
         """
-        original = path
-        sanitized = path
-
-        # Loop until no more traversal patterns found (prevents bypass)
-        # Example bypass without loop: '....//'' -> '../' after one pass
-        max_iterations = 10  # Safety limit
-        for _ in range(max_iterations):
-            prev = sanitized
-
-            # Remove ../ and ..\ patterns (standard traversal)
-            sanitized = re.sub(r'\.\.[\\/]', '', sanitized)
-
-            # Remove standalone .. at end
-            sanitized = re.sub(r'\.\.$', '', sanitized)
-
-            # Remove .. at start of path (e.g., '..secret' from '..../secret')
-            sanitized = re.sub(r'^\.\.', '', sanitized)
-
-            # Remove .. after path separator (e.g., '/..foo' patterns)
-            sanitized = re.sub(r'([\\/])\.\.(?=[^\\/.]|$)', r'\1', sanitized)
-
-            if sanitized == prev:
-                break  # No more patterns found
-
-        # Additional check: normalize path using pathlib for Windows paths
-        # This catches cases like 'C:\foo\..\bar' -> 'C:\bar'
-        if sanitized and not sanitized.startswith('/'):
-            if PureWindowsPath(sanitized).drive and self._get_os_format() != 'windows':
-                # Off Windows, a 'C:\...' path names a place on the Windows side,
-                # so it is normalized as a Windows path. resolve() would read it
-                # as a relative file name and join it to this side's current
-                # directory (#4180).
-                sanitized = str(PureWindowsPath(sanitized))
-            else:
-                # Looks like Windows path - use pathlib normalization
-                try:
-                    normalized = str(Path(sanitized).resolve())
-                    # Only use normalized if it doesn't escape (sanity check)
-                    if '..' not in normalized:
-                        sanitized = normalized
-                except (ValueError, OSError):
-                    pass  # Keep the regex-sanitized version
-
-        # Final safety check: if '..' still present anywhere, path is suspicious
-        if '..' in sanitized:
-            logger.warning(
-                "Path still contains '..' after sanitization, using empty string"
-            )
-            sanitized = ""
-
-        # Log if we modified the path (potential attack indicator)
-        if sanitized != original:
-            logger.warning(
-                "Path sanitization modified config path (potential traversal attempt)"
-            )
-
-        return sanitized
+        problem = _path_problem(path)
+        if problem:
+            raise ConfigError(f"configured path {problem}")
+        return path
 
     def _load_config(self) -> dict:
         """
@@ -288,7 +260,7 @@ class AssemblyZeroConfig:
             fmt: Path format ('windows', 'unix', or 'auto')
 
         Returns:
-            The path string, sanitized for security
+            The path string as the file holds it, checked at load (#3102)
         """
         # Get path dict, falling back to defaults
         paths = self._config.get("paths", DEFAULTS).get(key, DEFAULTS.get(key, {}))
@@ -300,8 +272,9 @@ class AssemblyZeroConfig:
         # Get the path, with fallback to windows format
         raw_path = paths.get(fmt, paths.get('windows', ''))
 
-        # Sanitize for security
-        return self._sanitize_path(raw_path)
+        # Every value here passed _validate_schema's path check or is a
+        # DEFAULTS value, so it is returned as written, never respelled (#3102).
+        return raw_path
 
     def assemblyzero_root(self, fmt: PathFormat = 'windows') -> str:
         """
@@ -359,7 +332,8 @@ class AssemblyZeroConfig:
         entry = self._config.get("paths", {}).get(PROJECTS_ROOTS_FILE_KEY)
         if not isinstance(entry, dict) or fmt not in entry:
             return None
-        return self._sanitize_path(entry[fmt])
+        # Checked at load by _validate_schema (#3102).
+        return entry[fmt]
 
     def user_claude_dir(self, fmt: PathFormat = 'windows') -> str:
         """
