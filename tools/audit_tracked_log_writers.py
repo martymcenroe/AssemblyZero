@@ -42,7 +42,7 @@ import re
 import subprocess
 import sys
 from dataclasses import dataclass
-from datetime import date
+from datetime import UTC, datetime
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -55,7 +55,8 @@ from assemblyzero.core import alert
 def default_output() -> Path:
     """The TSV's default home: this checkout's data/scratch-<today>-tracked-log-writers/ (#3121)."""
     return (
-        REPO_ROOT / "data" / f"scratch-{date.today().isoformat()}-tracked-log-writers"
+        REPO_ROOT / "data"
+        / f"scratch-{datetime.now(UTC).astimezone().date().isoformat()}-tracked-log-writers"
         / "audit_tracked_log_writers_results.tsv"
     )
 

@@ -50,7 +50,7 @@ import json
 import subprocess
 import sys
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import UTC, datetime
 from pathlib import Path
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -79,7 +79,8 @@ BLOCKING_RULE_TYPES = frozenset({
 def default_output() -> Path:
     """The TSV's default home: this checkout's data/scratch-<today>-fleet-rulesets/ (#3121)."""
     return (
-        _REPO_ROOT / "data" / f"scratch-{date.today().isoformat()}-fleet-rulesets"
+        _REPO_ROOT / "data"
+        / f"scratch-{datetime.now(UTC).astimezone().date().isoformat()}-fleet-rulesets"
         / "audit_fleet_rulesets_results.tsv"
     )
 

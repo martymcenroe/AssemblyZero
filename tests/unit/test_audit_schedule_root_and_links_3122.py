@@ -16,7 +16,7 @@ this file, never the working directory.
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import UTC, datetime
 from pathlib import Path
 
 import tools.audit_schedule_check as sched_mod
@@ -49,7 +49,7 @@ def _write_tree(
     (audits / f"{index_number}-audit-index.md").write_text(index, encoding="utf-8")
     record = (
         "# Audit\n\n## 5. Audit Record\n\n| Date | Auditor |\n|------|--------|\n"
-        f"| {date.today().isoformat()} | bot |\n"
+        f"| {datetime.now(UTC).astimezone().date().isoformat()} | bot |\n"
     )
     for n in audit_numbers:
         (audits / f"{n}-audit-sample.md").write_text(record, encoding="utf-8")

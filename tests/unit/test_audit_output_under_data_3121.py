@@ -18,7 +18,7 @@ from __future__ import annotations
 import importlib.util
 import subprocess
 import sys
-from datetime import date
+from datetime import UTC, datetime
 from pathlib import Path
 
 import tools.audit_fleet_rulesets as rulesets_mod
@@ -49,7 +49,7 @@ def _output_usage_targets(doc: str) -> list[str]:
 
 
 def _scratch_folder(topic: str) -> str:
-    return f"scratch-{date.today().isoformat()}-{topic}"
+    return f"scratch-{datetime.now(UTC).astimezone().date().isoformat()}-{topic}"
 
 
 def _git_repo_with_one_plain_module(path: Path) -> Path:
