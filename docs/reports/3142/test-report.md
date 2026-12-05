@@ -28,7 +28,9 @@ The new file, `tests/unit/test_reporting_tools_loud_failure_4128.py` whole (its 
 
 ## Audits and ruff
 
-AUDITS_RUFF
+`audits.txt`: `tests/unit/test_fail_open_audit.py`, `tests/unit/test_gate_registry.py` and `tests/unit/test_audit_gate_hygiene_4248.py`: 108 passed, 0 failed.
+
+`ruff-after.txt` and `ruff-after-concise.txt`: the three tools, the new test file and the three changed test files: 22 findings, all in `tests/unit/test_factory_report.py` (8 DTZ001, 1 DTZ005, 3 FLY002, 2 I001, 7 RUF100) and `tools/factory_report.py` (1 DTZ005, `datetime.now()` in `default_save_path`). `ruff-origin-*.txt`: origin/main's copy of each file, linted under its real path with `--stdin-filename` so the per-file config applies: the same 22 findings by rule in the same two files (the tool's DTZ005 moves from line 54 to 56 with the two added docstring lines); every other file passes on both sides. The change adds no finding and fixes none of the old ones.
 
 ## Full unit suite
 
