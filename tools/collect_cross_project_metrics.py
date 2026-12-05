@@ -54,6 +54,13 @@ def main(
     Returns:
         Exit code: 0 for success, 1 for partial failure, 2 for total failure.
     """
+    # #1493, #3140: before anything logs. The per-repo line carries a check
+    # mark, which a cp1252 console cannot encode. Called here, not at import,
+    # so importing the module never reconfigures the importer's streams.
+    from assemblyzero.core.utf8_console import install as _install_utf8_console
+
+    _install_utf8_console()
+
     # Configure logging
     log_level = logging.DEBUG if verbose else logging.INFO
     logging.basicConfig(

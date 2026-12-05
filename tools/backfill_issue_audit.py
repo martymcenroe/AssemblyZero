@@ -58,6 +58,9 @@ MANAGED_FILES = ("001-", "002-", "003-")
 # Default rate limit delay (seconds between API calls)
 DEFAULT_DELAY = 0.5
 
+# Issues asked for with no --limit; a list that reaches it may be truncated, so it is refused (#3133)
+ISSUE_FETCH_CEILING = 100_000
+
 # Exponential backoff settings
 MAX_RETRIES = 3
 INITIAL_BACKOFF = 1.0
@@ -167,13 +170,16 @@ def fetch_issues(
     Args:
         repo: Repository in owner/name format.
         state: Issue state filter ("open", "closed", "all").
-        limit: Maximum number of issues to fetch.
+        limit: Maximum number of issues to fetch. None fetches every issue,
+            up to ISSUE_FETCH_CEILING, and refuses a list that reaches the
+            ceiling, since it may be truncated (#3133).
 
     Returns:
         List of Issue objects.
 
     Raises:
-        RuntimeError: If API call fails.
+        RuntimeError: If API call fails, or if no limit was given and the
+            list reached ISSUE_FETCH_CEILING.
     """
     args = [
         "issue", "list",
@@ -185,14 +191,20 @@ def fetch_issues(
     if limit:
         args.extend(["--limit", str(limit)])
     else:
-        args.extend(["--limit", "1000"])  # Fetch up to 1000
+        args.extend(["--limit", str(ISSUE_FETCH_CEILING)])
 
-    result = run_gh_command(args, timeout=60)
+    result = run_gh_command(args, timeout=600)
 
     if result.returncode != 0:
         raise RuntimeError(f"Failed to fetch issues: {result.stderr}")
 
     data = json.loads(result.stdout)
+    if not limit and len(data) >= ISSUE_FETCH_CEILING:
+        raise RuntimeError(
+            f"Failed to fetch issues: {repo} returned {len(data)} issues, "
+            f"reaching the fetch ceiling of {ISSUE_FETCH_CEILING}; the list may "
+            f"be truncated, so the backfill is refused"
+        )
     issues = []
 
     for item in data:
@@ -550,8 +562,10 @@ def backfill_issue(
     slug = generate_issue_slug(issue.title)
     audit_dir = get_audit_dir(issue, repo_root)
 
-    # Check existing
-    if audit_dir.exists():
+    # Check existing: read once, before the mkdir below, so a dry run and a
+    # real run report the same status (#3131)
+    existed = audit_dir.exists()
+    if existed:
         if skip_existing:
             return BackfillResult(
                 issue_number=issue.number,
@@ -621,7 +635,7 @@ def backfill_issue(
             message="No files needed updating",
         )
 
-    status = "created" if not audit_dir.exists() or dry_run else "updated"
+    status = "updated" if existed else "created"
     return BackfillResult(
         issue_number=issue.number,
         slug=slug,
@@ -677,7 +691,13 @@ def backfill_repo(
         raise _AlertedBackfillError(cause) from e
 
     if not quiet:
-        print(f"Found {len(issues)} issues")
+        if limit and len(issues) == limit:
+            print(
+                f"Found {len(issues)} issues (stopped at --limit {limit}; "
+                f"the repository may hold more)"
+            )
+        else:
+            print(f"Found {len(issues)} issues")
         if dry_run:
             print("DRY RUN: No files will be written")
         print()
