@@ -47,12 +47,12 @@ from assemblyzero.workflows.testing.circuit_breaker import record_iteration_cost
 from assemblyzero.workflows.testing.framework_detector import TestFramework
 from assemblyzero.workflows.testing.framework_ownership import (
     TestFileOwnershipError,
-    is_test_file,
     owner_of,
     run_frameworks,
 )
 from assemblyzero.workflows.testing.state import TestingWorkflowState
 from assemblyzero.workflows.testing.test_locations import (
+    ProjectTestMatcher,
     TestLocationError,
     build_test_matcher,
 )
@@ -1273,8 +1273,7 @@ def implement_code(state: TestingWorkflowState) -> dict[str, Any]:
     # under test is the planned source those tests import, and #2851's skip
     # must not keep it from the edit.
     if attributed_paths and all(
-        test_matcher.is_protected_test_file(p) or is_test_path(p)
-        for p in attributed_paths
+        _is_test_file(p, repo_root, test_matcher) for p in attributed_paths
     ):
         exercised = exercised_sources(attributed_paths, loop_paths, repo_root) - attributed_paths
         if exercised:
@@ -1719,7 +1718,13 @@ def implement_code(state: TestingWorkflowState) -> dict[str, Any]:
             # run-issue4-131639 the plan file's copy of test_req_13 asserted
             # OSError against the spec's NotImplementedError; held as the
             # contract, the copy walled the loop at the cap raising neither.
-            spec_suite = repo_root / "tests" / f"test_issue_{state.get('issue_number', 0)}.py"
+            # #3059: where N2 writes it, by the one function that says.
+            # Imported here: the nodes package imports this module while it loads.
+            from assemblyzero.workflows.testing.nodes.scaffold_tests import (
+                scaffold_path_for,
+            )
+
+            spec_suite = scaffold_path_for(state.get("issue_number", 0), repo_root)
             if spec_suite.is_file() and target_path.resolve() != spec_suite.resolve():
                 spec_source = _read_or_stop(
                     spec_suite, "the spec suite, which decides the contract (#2910)"
@@ -1788,7 +1793,8 @@ def implement_code(state: TestingWorkflowState) -> dict[str, Any]:
     # stays (#2709). One helper decides, so the rule has one home.
     # #4245: every test file N4 wrote, of every framework of the run, by the
     # ownership rule the phases use; it used to be Python tests alone.
-    real_test_files = [p for p in written_paths if is_test_file(p)]
+    # #3059: by the one rule `_is_test_file` keeps, on the repo-relative path.
+    real_test_files = [p for p in written_paths if _is_test_file(p, repo_root, test_matcher)]
     try:
         test_files_after = registered_test_files(state, real_test_files, repo_root)
     except TestFileOwnershipError as e:
@@ -1903,6 +1909,26 @@ def _report_unrequested_changes(
             details=found,
         )
     return found
+
+
+def _is_test_file(path: str, repo_root: Path, test_matcher: ProjectTestMatcher) -> bool:
+    """Whether a file N4 wrote, or a path it was shown, is a test file (#3059).
+
+    One rule for every place `implement_code` asks: a test file of the run's
+    frameworks' configured locations or the spec's own list (#4697's
+    matcher), or one by the ownership rule the phases split the run's files
+    with (`is_test_path`: a `test_*.py` under a `tests/` directory, or a
+    JavaScript test suffix, #4245). It is judged on the repo-relative path,
+    so the checkout's own location cannot change the answer: a repository
+    checked out under a folder named `tests` writes no source file that
+    counts as a test. An absolute path outside `repo_root`, or a relative
+    one, is judged as given.
+    """
+    relative = path
+    candidate = Path(path)
+    if candidate.is_absolute() and candidate.is_relative_to(repo_root):
+        relative = candidate.relative_to(repo_root).as_posix()
+    return test_matcher.is_protected_test_file(path) or is_test_path(relative)
 
 
 def merge_test_files(
