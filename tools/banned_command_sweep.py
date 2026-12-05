@@ -92,8 +92,8 @@ BANNED_PATTERNS: dict[str, re.Pattern] = {
 # from the wording used across CLAUDE.md, ADR-0217, and the 0901 audit.
 GUARD_MARKERS = re.compile(
     r"(?i)\b(never|banned|ban list|do not|don'?t|not use|must not|"
-    r"refus\w+|forbidden|prohibit\w*|instead of|rather than|"
-    r"escalat\w+ to|without|avoid)\b"
+    r"refus\w+|forbidden|prohibit\w*|rather than|"
+    r"escalat\w+ to)\b"
 )
 
 
