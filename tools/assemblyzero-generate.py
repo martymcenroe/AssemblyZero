@@ -202,15 +202,33 @@ def find_unsubstituted(content: str) -> list:
     return re.findall(r'\{\{[A-Z_]+\}\}', content)
 
 
-def setup_ideas_folder(project_path: Path, encrypt: bool = True) -> None:
+def setup_ideas_folder(project_path: Path, encrypt: bool = True, dry_run: bool = False) -> None:
     """
     Create ideas folder with optional encryption setup.
 
     Args:
         project_path: Root of the project
         encrypt: Whether to set up git-crypt encryption
+        dry_run: Write nothing; print what would be written (#3103)
     """
     ideas_path = project_path / "ideas"
+    gitattributes = project_path / ".gitattributes"
+    if dry_run:
+        print("DRY RUN - --ideas would write:")
+        if not ideas_path.exists():
+            print("  ideas/ (create the folder)")
+        print("  ideas/README.md (write it, replacing any copy)")
+        print("  ideas/someday/.gitkeep (create it and its folder, or touch it)")
+        if encrypt:
+            if not gitattributes.exists():
+                action = "create it holding the git-crypt rules"
+            elif "ideas/**" in gitattributes.read_text(encoding='utf-8'):
+                action = "already holds ideas/** rules; unchanged"
+            else:
+                action = "append the git-crypt rules"
+            print(f"  .gitattributes ({action})")
+        return
+
     ideas_path.mkdir(exist_ok=True)
 
     # Create README placeholder
@@ -243,7 +261,6 @@ Use clipboard methods or save directly from your password manager.
 
     if encrypt:
         # Add encryption rules to root .gitattributes
-        gitattributes = project_path / ".gitattributes"
         rules = """
 # Encrypt ideas folder (git-crypt)
 ideas/** filter=git-crypt diff=git-crypt
@@ -371,7 +388,7 @@ Examples:
         # Handle --ideas standalone (no project.json required)
         if args.ideas:
             print(f"Project: {project_path}")
-            setup_ideas_folder(project_path, encrypt=not args.no_encrypt)
+            setup_ideas_folder(project_path, encrypt=not args.no_encrypt, dry_run=args.dry_run)
             if not (project_path / ".claude" / "project.json").exists():
                 # No project.json, just created ideas folder, we're done
                 return
