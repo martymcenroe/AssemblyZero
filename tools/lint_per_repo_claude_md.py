@@ -70,6 +70,7 @@ import re
 import subprocess
 import sys
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -182,6 +183,10 @@ class RepoResult:
     unleashed_assemblyzero: bool | None = None  # from .unleashed.json
     # #1343: when SKIPPED, names why (allowlisted | not-a-git-repo | worktree | wiki-sidecar)
     skipped_reason: str | None = None
+    # #3184: for a verdict read from origin/main, when the clone last fetched
+    # (None with fetch_read true means never: the clone has no FETCH_HEAD).
+    last_fetch: datetime | None = None
+    fetch_read: bool = False
 
 
 # ────────────────────────────────────────────────────────────────────
@@ -270,6 +275,8 @@ def read_claude_md_text(
 
     Note: `origin-main` does NOT fetch — it reads whatever the last
     `git fetch` saw. Run `git fetch --all` first if you want fresh data.
+    A scan from origin/main records and prints each clone's last fetch
+    (`last_fetch_time`), so the output says how fresh each verdict is (#3184).
     """
     if source == "working-tree":
         if not claude_md.exists():
@@ -318,6 +325,52 @@ def read_claude_md_text(
         return result.stdout
 
     raise ValueError(f"Unknown source: {source!r}")
+
+
+def last_fetch_time(repo_root: Path) -> datetime | None:
+    """When the clone at ``repo_root`` last fetched, from its FETCH_HEAD (#3184).
+
+    Returns the modification time of ``<git dir>/FETCH_HEAD`` in UTC, or None
+    when the clone has never fetched (no FETCH_HEAD). Alerts the operator and
+    raises RuntimeError when git cannot name the clone's git directory.
+    """
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(repo_root), "rev-parse", "--absolute-git-dir"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        alert.alert_operator(
+            what=f"read the last fetch time for {repo_root.name}",
+            where="tools/lint_per_repo_claude_md.py last_fetch_time",
+            cause=f"{type(exc).__name__}: {exc}",
+            consequence="cannot say how fresh origin/main is; linting aborted",
+            repo=repo_root.name,
+        )
+        raise RuntimeError(
+            f"git rev-parse --absolute-git-dir failed for {repo_root}: {exc}"
+        ) from exc
+    if result.returncode != 0:
+        stderr_text = (result.stderr or "").strip() or "(no stderr)"
+        alert.alert_operator(
+            what=f"read the last fetch time for {repo_root.name}",
+            where="tools/lint_per_repo_claude_md.py last_fetch_time",
+            cause=f"git rev-parse --absolute-git-dir exited {result.returncode}: {stderr_text}",
+            consequence="cannot say how fresh origin/main is; linting aborted",
+            repo=repo_root.name,
+        )
+        raise RuntimeError(
+            f"git rev-parse --absolute-git-dir failed for {repo_root} "
+            f"(rc={result.returncode}): {stderr_text}"
+        )
+    fetch_head = Path(result.stdout.strip()) / "FETCH_HEAD"
+    if not fetch_head.exists():
+        return None
+    return datetime.fromtimestamp(fetch_head.stat().st_mtime, tz=UTC)
 
 
 def detect_drift(
@@ -571,8 +624,40 @@ def scan_fleet(
             continue
 
         claude_md = repo_dir / "CLAUDE.md"
-        results.append(detect_drift(claude_md, repo_dir, source=source))
+        result = detect_drift(claude_md, repo_dir, source=source)
+        if source == "origin-main":
+            # #3184: say how fresh the origin/main ref behind this verdict is.
+            result.last_fetch = last_fetch_time(repo_dir)
+            result.fetch_read = True
+        results.append(result)
     return results
+
+
+def _fetch_when(r: RepoResult) -> str:
+    """When the row's clone last fetched, for the text output (#3184)."""
+    if r.last_fetch is None:
+        return "never (no FETCH_HEAD)"
+    return r.last_fetch.strftime("%Y-%m-%d %H:%M UTC")
+
+
+def _oldest_fetch_line(results: list[RepoResult]) -> str | None:
+    """Name the row whose origin/main was fetched longest ago (#3184).
+
+    A never-fetched clone is the oldest; a tie goes to the first in results.
+    None when no row read its fetch time.
+    """
+    read = [r for r in results if r.fetch_read]
+    if not read:
+        return None
+    never = [r for r in read if r.last_fetch is None]
+    if never:
+        return f"Oldest origin/main fetch: {never[0].repo_name}, {_fetch_when(never[0])}"
+    oldest = min(read, key=lambda r: r.last_fetch)
+    days = (datetime.now(UTC) - oldest.last_fetch).days
+    return (
+        f"Oldest origin/main fetch: {oldest.repo_name}, {_fetch_when(oldest)}, "
+        f"{days} days ago"
+    )
 
 
 def format_text(results: list[RepoResult]) -> str:
@@ -597,7 +682,8 @@ def format_text(results: list[RepoResult]) -> str:
             tag = f"DUPLICATE ({r.skipped_reason})"
         else:
             tag = r.status
-        lines.append(f"{r.repo_name}: {tag}")
+        suffix = f" [origin/main fetched {_fetch_when(r)}]" if r.fetch_read else ""
+        lines.append(f"{r.repo_name}: {tag}{suffix}")
     # Summary
     counts: dict[str, int] = {}
     for r in results:
@@ -611,6 +697,9 @@ def format_text(results: list[RepoResult]) -> str:
         f"{counts.get('SKIPPED', 0)} skipped "
         f"(total {len(results)})"
     )
+    oldest_line = _oldest_fetch_line(results)
+    if oldest_line is not None:
+        lines.append(oldest_line)
     # Marker totals
     marker_totals: dict[int, int] = {}
     for r in results:
@@ -633,6 +722,11 @@ def format_json(results: list[RepoResult]) -> str:
             "line_count": r.line_count,
             "unleashed_assemblyzero": r.unleashed_assemblyzero,
             "skipped_reason": r.skipped_reason,
+            "origin_main_fetched": (
+                None if not r.fetch_read
+                else "never" if r.last_fetch is None
+                else r.last_fetch.isoformat()
+            ),
             "findings": [
                 {
                     "marker": f.marker,
@@ -693,6 +787,7 @@ def main(argv: list[str] | None = None) -> int:
              "so lint reflects the canonical branch regardless of which local "
              "branch is checked out. Does NOT fetch — reads whatever the last "
              "`git fetch` saw. "
+             "The scan prints when each clone last fetched (#3184). "
              "'working-tree': read from disk (legacy behavior; useful when "
              "linting an in-progress edit before push).",
     )
