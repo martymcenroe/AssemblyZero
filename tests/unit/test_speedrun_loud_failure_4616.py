@@ -87,7 +87,6 @@ class TestAnswerKeyLoudFailure:
             tests=(),
             lld="docs/missing-lld.md",
         )
-        monkeypatch.setattr(answer_key, "BOOSTGAUGE_ARC", (feature,))
         monkeypatch.setattr(cli, "audit", lambda repo: answer_key.audit(repo, (feature,)))
 
         rc = cli.main(["--repo", str(tmp_path)])
