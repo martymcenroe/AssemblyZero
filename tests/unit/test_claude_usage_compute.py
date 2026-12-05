@@ -381,12 +381,29 @@ class TestBuildPayload:
         assert payload["by_family_week"] == {}
         assert payload["current_session"] is None
 
-    def test_divergence_placeholder_present(self):
-        """The divergence field is a placeholder per the #1111 plan -- it
-        documents the intent until calibration data exists."""
+    def test_payload_carries_no_divergence_placeholder(self):
+        """#3142: divergence detection is not built, so the payload carries
+        no field standing in for it, and no value is a TODO sentence."""
         now = datetime(2026, 4, 15, tzinfo=UTC)
-        payload = ledger.build_payload([], caps={}, now=now)
-        assert "divergence_placeholder" in payload
+        records = [_mk_record(family="opus", tokens=400,
+                              ts=datetime(2026, 4, 14, tzinfo=UTC))]
+        payload = ledger.build_payload(records, caps={"opus": 1000}, now=now)
+        assert "divergence_placeholder" not in payload
+
+        def strings(value):
+            if isinstance(value, dict):
+                for inner in value.values():
+                    yield from strings(inner)
+            elif isinstance(value, list):
+                for inner in value:
+                    yield from strings(inner)
+            elif isinstance(value, str):
+                yield value
+
+        assert not [s for s in strings(payload) if "TODO" in s]
+
+    def test_docstring_says_divergence_detection_is_not_built(self):
+        assert "divergence detection is not built" in ledger.__doc__
 
 
 # ---- main() integration ----
@@ -415,6 +432,25 @@ class TestMainIntegration:
         assert len(lines) == 1
         parsed = json.loads(lines[0])
         assert parsed["total_records"] == 1
+
+    def test_main_output_row_has_no_divergence_key(self, tmp_path, capsys):
+        """#3142: the ledger row written by --output carries no divergence
+        field, since no divergence is computed."""
+        projects = tmp_path / "projects"
+        proj = projects / "test-proj"
+        proj.mkdir(parents=True)
+        (proj / "session.jsonl").write_text(
+            json.dumps(_assistant_event()) + "\n",
+            encoding="utf-8",
+        )
+        out_file = tmp_path / "ledger.jsonl"
+        rc = ledger.main([
+            "--projects-root", str(projects),
+            "--output", str(out_file),
+        ])
+        assert rc == 0
+        row = json.loads(out_file.read_text(encoding="utf-8").strip())
+        assert [key for key in row if key.startswith("divergence")] == []
 
     def test_main_prints_to_stdout_when_no_output(self, tmp_path, capsys):
         projects = tmp_path / "projects"
