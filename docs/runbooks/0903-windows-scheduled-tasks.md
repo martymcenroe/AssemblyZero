@@ -1,8 +1,8 @@
 # 0903 - Windows Scheduled Tasks
 
 **Category:** Runbook / Operational Procedure
-**Version:** 1.2
-**Last Updated:** 2026-05-25
+**Version:** 1.3
+**Last Updated:** 2026-12-04
 
 ---
 
@@ -38,6 +38,8 @@ When registering ANY new task — agent or operator:
 | Claude-UniversalClaudeMdBackup | Daily 5:55 AM | Nightly versioned snapshot of `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\CLAUDE.md` into a private repository's canonical copy. Opens a PR on drift and merges it once checks pass. (#1262, #4226) |
 | Claude-DependabotFleet | Daily 6:00 AM | Fleet-wide dependabot PR review + merge (#1091, #1092) |
 
+**Paths in this runbook.** Every path below names the Ubuntu Projects root (`\\wsl.localhost\Ubuntu\home\mcwiz\Projects\` from Windows, `/home/mcwiz/Projects/` from bash), because the Windows Projects folder is no longer used. On 2026-12-04 the scripts, state file and logs of the daily audit, the heartbeat and the universal CLAUDE.md backup, and the agy rules task's JSONL log, were not found there by `ls -l`, so confirm each path before relying on it (see #4958).
+
 ---
 
 ## Claude-DailyAudit
@@ -47,7 +49,7 @@ When registering ANY new task — agent or operator:
 | Property | Value |
 |----------|-------|
 | **Trigger** | Daily at 4:30 AM |
-| **Script** | `C:\Users\mcwiz\Projects\claude-daily-audit.ps1` |
+| **Script** | `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\claude-daily-audit.ps1` |
 | **Model** | Sonnet |
 | **Max Turns** | 15 |
 
@@ -75,7 +77,7 @@ Weekly usage < 75%  → RUN next repo in rotation
 
 | File | Purpose |
 |------|---------|
-| `C:\Users\mcwiz\Projects\claude-audit-state.json` | Tracks last repo index and run time |
+| `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\claude-audit-state.json` | Tracks last repo index and run time |
 
 State file format:
 ```json
@@ -91,7 +93,7 @@ State file format:
 | Output | Location |
 |--------|----------|
 | **Audit results** | `{project}/docs/audit-results/YYYY-MM-DD.md` |
-| **Execution log** | `C:\Users\mcwiz\Projects\claude-daily-audit.log` |
+| **Execution log** | `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\claude-daily-audit.log` |
 
 Log format:
 ```
@@ -109,7 +111,7 @@ YYYY-MM-DD HH:MM:SS | ERROR | RepoName | error details
 | Property | Value |
 |----------|-------|
 | **Trigger** | Hourly (on the :01) |
-| **Script** | `C:\Users\mcwiz\Projects\claude-heartbeat.ps1` |
+| **Script** | `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\claude-heartbeat.ps1` |
 | **Model** | Sonnet |
 
 ### What It Tracks
@@ -126,7 +128,7 @@ YYYY-MM-DD HH:MM:SS | ERROR | RepoName | error details
 
 | Output | Location |
 |--------|----------|
-| **Heartbeat log** | `C:\Users\mcwiz\Projects\claude-heartbeat.log` |
+| **Heartbeat log** | `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\claude-heartbeat.log` |
 
 Log format:
 ```
@@ -170,8 +172,8 @@ The operator does not review PRs, and a PR an agent or a scheduled task opens is
 
 | Output | Location |
 |--------|----------|
-| **Python script log (JSONL)** | `C:\Users\mcwiz\Projects\.universal-claude-md-backup.jsonl` |
-| **Wrapper log** | `C:\Users\mcwiz\Projects\.universal-claude-md-backup-wrapper.log` |
+| **Python script log (JSONL)** | `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\.universal-claude-md-backup.jsonl` |
+| **Wrapper log** | `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\.universal-claude-md-backup-wrapper.log` |
 
 Statuses logged include `no_drift`, `pr_opened`, `mergeable`, `pr_merged`, `merge_timeout`, `merge_failed` and `error`.
 
@@ -194,7 +196,7 @@ Every night, for every repository of the owner that is neither a fork nor archiv
 |----------|-------|
 | **Trigger** | Daily at 5:45 AM local (Central), ten minutes before the universal CLAUDE.md backup |
 | **Wrapper, script and registration script** | In a private repository |
-| **Log (JSONL, one line per repository)** | `C:\Users\mcwiz\Projects\.agy-rules-nightly.jsonl` |
+| **Log (JSONL, one line per repository)** | `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\.agy-rules-nightly.jsonl` |
 | **Wrapper log** | `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\.agy-rules-nightly-wrapper.log` |
 
 Statuses logged: `ok`, `landed`, `skipped` (with the reason) and `error`. A failure on one repository is logged and the run continues to the next. Registration follows the same rules as above.
@@ -235,16 +237,16 @@ Get-ScheduledTask -TaskName 'Claude-DailyAudit' | Select-Object -ExpandProperty 
 
 ```bash
 # Last 20 daily audit entries
-tail -20 /c/Users/mcwiz/Projects/claude-daily-audit.log
+tail -20 /home/mcwiz/Projects/claude-daily-audit.log
 
 # Last 20 heartbeat entries
-tail -20 /c/Users/mcwiz/Projects/claude-heartbeat.log
+tail -20 /home/mcwiz/Projects/claude-heartbeat.log
 ```
 
 ### Check Current State
 
 ```bash
-cat /c/Users/mcwiz/Projects/claude-audit-state.json
+cat /home/mcwiz/Projects/claude-audit-state.json
 ```
 
 ---
@@ -258,7 +260,7 @@ cat /c/Users/mcwiz/Projects/claude-audit-state.json
 Start-ScheduledTask -TaskName 'Claude-DailyAudit'
 
 # Or run the script directly
-powershell -ExecutionPolicy Bypass -File C:\Users\mcwiz\Projects\claude-daily-audit.ps1
+powershell -ExecutionPolicy Bypass -File \\wsl.localhost\Ubuntu\home\mcwiz\Projects\claude-daily-audit.ps1
 ```
 
 ### Run Heartbeat Immediately
@@ -332,7 +334,7 @@ Set-ScheduledTask -TaskName 'Claude-DailyAudit' -Trigger $trigger
 
 ### Change Quota Threshold
 
-Edit `C:\Users\mcwiz\Projects\claude-daily-audit.ps1`:
+Edit `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\claude-daily-audit.ps1`:
 ```powershell
 $quotaThreshold = 75  # Change this value
 ```
@@ -366,12 +368,12 @@ For setting up on a new machine:
 
 ```powershell
 # Daily Audit
-$action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-WindowStyle Hidden -NoProfile -ExecutionPolicy Bypass -File C:\Users\mcwiz\Projects\claude-daily-audit.ps1'
+$action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-WindowStyle Hidden -NoProfile -ExecutionPolicy Bypass -File \\wsl.localhost\Ubuntu\home\mcwiz\Projects\claude-daily-audit.ps1'
 $trigger = New-ScheduledTaskTrigger -Daily -At 4:30AM
 Register-ScheduledTask -TaskName 'Claude-DailyAudit' -Action $action -Trigger $trigger -Description 'Daily rotating audit of Claude projects'
 
 # Heartbeat
-$action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-WindowStyle Hidden -NoProfile -ExecutionPolicy Bypass -File C:\Users\mcwiz\Projects\claude-heartbeat.ps1'
+$action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-WindowStyle Hidden -NoProfile -ExecutionPolicy Bypass -File \\wsl.localhost\Ubuntu\home\mcwiz\Projects\claude-heartbeat.ps1'
 $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Hours 1)
 Register-ScheduledTask -TaskName 'Claude-Heartbeat' -Action $action -Trigger $trigger -Description 'Hourly Claude health and usage monitoring'
 ```
@@ -390,11 +392,11 @@ Register-ScheduledTask -TaskName 'Claude-Heartbeat' -Action $action -Trigger $tr
 
 | File | Purpose |
 |------|---------|
-| `C:\Users\mcwiz\Projects\claude-daily-audit.ps1` | Daily audit script |
-| `C:\Users\mcwiz\Projects\claude-heartbeat.ps1` | Heartbeat script |
-| `C:\Users\mcwiz\Projects\claude-daily-audit.log` | Daily audit log |
-| `C:\Users\mcwiz\Projects\claude-heartbeat.log` | Heartbeat log |
-| `C:\Users\mcwiz\Projects\claude-audit-state.json` | Rotation state |
+| `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\claude-daily-audit.ps1` | Daily audit script |
+| `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\claude-heartbeat.ps1` | Heartbeat script |
+| `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\claude-daily-audit.log` | Daily audit log |
+| `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\claude-heartbeat.log` | Heartbeat log |
+| `\\wsl.localhost\Ubuntu\home\mcwiz\Projects\claude-audit-state.json` | Rotation state |
 
 ---
 
