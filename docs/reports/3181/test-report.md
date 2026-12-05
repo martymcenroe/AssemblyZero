@@ -27,4 +27,4 @@ The new #3184 file, `tests/unit/test_lint_per_repo_claude_md.py`, `tests/unit/te
 
 ## Full unit suite
 
-SUITE_PENDING
+`full-suite.txt`, run by the lander after the branch was rebased onto origin/main `d1bbc68c`, rootdir `/home/mcwiz/Projects/AssemblyZero-3181`: 18109 passed, 0 failed, 66 skipped, 7 deselected, 6 xfailed, 39 warnings in 654.48s (0:10:54); exit code 0.
