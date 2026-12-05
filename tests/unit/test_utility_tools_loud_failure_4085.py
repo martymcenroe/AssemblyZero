@@ -37,6 +37,36 @@ def _load_tool(module_name: str, filename: str) -> ModuleType:
     return mod
 
 
+def _saved_audit_dir(
+    tmp_path: Path, no_protection: list[str], wiki_content: list[str]
+) -> Path:
+    """A folder holding one saved audit-mode report whose A01 and A10 FAIL
+    lines name these repos, for fix_branch_protections to read (#3166)."""
+    folder = tmp_path / "audits"
+    folder.mkdir()
+    lines = [
+        "# GitHub Protection Audit Report",
+        "",
+        "**Date:** 2026-01-01T00:00:00+00:00",
+        "**Token type:** classic",
+        "**Mode(s):** probe, audit",
+        "",
+        "### FAIL Items (Require Attention)",
+        "",
+    ]
+    lines += [
+        f"- **A01** [martymcenroe/{name}] Branch protection exists: No protection on main branch"
+        for name in no_protection
+    ]
+    lines += [
+        f"- **A10** [martymcenroe/{name}] Wiki disabled or no content: Wiki enabled with content"
+        for name in wiki_content
+    ]
+    report = folder / "audit-20260101-000000-classic.md"
+    report.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return folder
+
+
 class TestPatSmokeTest4085:
     """#4085: tools/pat_smoke_test.py (2 sites)."""
 
@@ -612,8 +642,7 @@ class TestFixBranchProtections4050:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         mod = _load_tool("fix_branch_protections_4050", "fix_branch_protections.py")
-        monkeypatch.setattr(mod, "REPOS_NO_PROTECTION", ["repo-a"])
-        monkeypatch.setattr(mod, "REPOS_WIKI_CONTENT", [])
+        monkeypatch.setattr(mod, "AUDIT_DIR", _saved_audit_dir(tmp_path, ["repo-a"], []))
         fail_res = mod.FixResult(
             repo="martymcenroe/repo-a",
             action="set_branch_protection",
@@ -641,8 +670,7 @@ class TestFixBranchProtections4050:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         mod = _load_tool("fix_branch_protections_4050", "fix_branch_protections.py")
-        monkeypatch.setattr(mod, "REPOS_NO_PROTECTION", [])
-        monkeypatch.setattr(mod, "REPOS_WIKI_CONTENT", ["repo-b"])
+        monkeypatch.setattr(mod, "AUDIT_DIR", _saved_audit_dir(tmp_path, [], ["repo-b"]))
         fail_res = mod.FixResult(
             repo="martymcenroe/repo-b",
             action="disable_wiki",
@@ -669,8 +697,7 @@ class TestFixBranchProtections4050:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         mod = _load_tool("fix_branch_protections_4050", "fix_branch_protections.py")
-        monkeypatch.setattr(mod, "REPOS_NO_PROTECTION", ["repo-a", "repo-b"])
-        monkeypatch.setattr(mod, "REPOS_WIKI_CONTENT", [])
+        monkeypatch.setattr(mod, "AUDIT_DIR", _saved_audit_dir(tmp_path, ["repo-a", "repo-b"], []))
         ok_res = mod.FixResult(
             repo="martymcenroe/repo-a",
             action="set_branch_protection",
