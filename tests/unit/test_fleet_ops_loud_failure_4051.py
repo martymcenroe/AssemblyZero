@@ -147,7 +147,7 @@ class TestFixGeminiAckLoudFailure:
 
         monkeypatch.setattr(fga, "_run", fake_run)
         monkeypatch.setattr(fga, "_wait_mergeable", lambda _r, _n, _t: "dirty")
-        rc = fga.main(["--repo", "demo-repo", "--apply"])
+        rc = fga.main(["--repo", "demo-repo", "--apply", "--merge"])
         assert rc == 1
         assert "ERROR:" in capsys.readouterr().err
         assert len(operator_alerts) >= 2
