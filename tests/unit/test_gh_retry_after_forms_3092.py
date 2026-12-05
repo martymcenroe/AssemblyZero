@@ -15,7 +15,7 @@ from __future__ import annotations
 import sys
 import threading
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -27,7 +27,7 @@ TOOLS_DIR = Path(__file__).resolve().parents[2] / "tools"
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
-import _gh_retry  # noqa: E402
+import _gh_retry
 
 
 class _ScriptedGitHub(ThreadingHTTPServer):
@@ -112,7 +112,7 @@ def serve(monkeypatch):
 
 
 def _http_date(offset_s: int) -> str:
-    return format_datetime(datetime.now(timezone.utc) + timedelta(seconds=offset_s), usegmt=True)
+    return format_datetime(datetime.now(UTC) + timedelta(seconds=offset_s), usegmt=True)
 
 
 def test_http_date_retry_after_is_honoured(serve, clock, operator_alerts):

@@ -169,9 +169,8 @@ class TestCerberusPemMissingFile:
         """see #3093: the docstring forbids ~/Downloads/ for the plaintext PEM;
         the message names the file and the runbook, and gives no command."""
         missing = tmp_path / "cerberus-pem.gpg"
-        with pytest.raises(FileNotFoundError) as excinfo:
-            with _pat_session.cerberus_pem_session(missing):
-                pass
+        with pytest.raises(FileNotFoundError) as excinfo, _pat_session.cerberus_pem_session(missing):
+            pass
         msg = str(excinfo.value)
         assert str(missing) in msg
         assert "0939-cerberus-key-rotation.md" in msg

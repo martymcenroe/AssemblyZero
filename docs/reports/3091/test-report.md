@@ -16,11 +16,13 @@ The four `_decrypt_once(...)` calls replaced by `_run_gpg(<path>, b"")`: 4 faile
 
 ## After the fix, `tests-after.txt`
 
-The same files plus `test_gh_retry.py`, `test_gh_actions_secret.py`, `test_batch_hook_tools_dry_run_default_3135.py`, `test_security_hooks_cleanup_verifies_global_3136.py`, `test_speedrun_launch_gates.py` and `test_speedrun_reset_safety.py`: AFTER_PENDING.
+The same files plus `test_gh_retry.py`, `test_gh_actions_secret.py`, `test_batch_hook_tools_dry_run_default_3135.py`, `test_security_hooks_cleanup_verifies_global_3136.py`, `test_speedrun_launch_gates.py` and `test_speedrun_reset_safety.py`: 208 passed. After the ruff fixes, `tests-after-ruff.txt` (the #3092 file, `tests/unit/tools/test_pat_session.py`, `test_gh_retry.py`, the 4637 file): 63 passed.
 
 ## Audits and ruff
 
-AUDIT_PENDING
+`audits.txt`: `test_fail_open_audit.py`, `test_gate_registry.py`, `test_audit_gate_hygiene_4248.py`: 108 passed.
+
+`ruff-after.txt`: 6 findings across the nine touched Python files, all in `tests/unit/tools/test_pat_session.py` (one RUF100, four SIM117) and `tests/unit/test_speedrun_reset_verify.py` (one RUF100). `ruff-origin.txt`: origin/main's copies of those two files give the same 6. The other seven files give none. The change adds no finding.
 
 ## Full unit suite
 
