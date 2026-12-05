@@ -31,6 +31,7 @@ for _p in (str(_REPO_ROOT), str(_TOOLS_DIR)):
 
 from assemblyzero.core import alert
 from assemblyzero.core.projects_root import locate_repo, projects_roots, spellings
+from assemblyzero.utils.shell import run_command
 
 
 class _AlertedHarvestError(RuntimeError):
@@ -59,7 +60,7 @@ class PromotionCandidate:
 class HarvestReport:
     """Full harvest report for one or more projects."""
     timestamp: str
-    assemblyzero_version: str
+    assemblyzero_commit: str
     projects_scanned: list
     candidates: list = field(default_factory=list)
     summary: dict = field(default_factory=dict)
@@ -121,6 +122,21 @@ def get_assemblyzero_templates() -> set:
         raise FileNotFoundError(f"AssemblyZero templates baseline directory missing: {templates_dir}")
     # Get subdirectory names (e.g., gemini-prompts)
     return {d.name for d in templates_dir.iterdir() if d.is_dir()}
+
+
+def read_assemblyzero_commit(root: Path) -> str:
+    """Return the commit the AssemblyZero checkout at ``root`` stands on (#3106).
+
+    The report stamps this so it says which AssemblyZero it compared against.
+    Raises RuntimeError when git cannot read the commit.
+    """
+    result = run_command(["git", "-C", str(root), "rev-parse", "HEAD"], timeout=30)
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"cannot read the AssemblyZero commit at {root}: git rev-parse HEAD "
+            f"exited {result.returncode}: {result.stderr.strip()}"
+        )
+    return result.stdout.strip()
 
 
 def scan_project_commands(project_path: Path, project_name: str, assemblyzero_commands: set) -> list:
@@ -414,7 +430,7 @@ def format_markdown(report: HarvestReport, candidates: list) -> str:
         "# AssemblyZero Harvest Report",
         "",
         f"**Generated:** {report.timestamp}",
-        f"**AssemblyZero Version:** {report.assemblyzero_version}",
+        f"**AssemblyZero Commit:** {report.assemblyzero_commit}",
         f"**Projects Scanned:** {', '.join(report.projects_scanned)}",
         "",
         "---",
@@ -570,7 +586,7 @@ def main():
         # Build report
         report = HarvestReport(
             timestamp=datetime.now(UTC).isoformat(),
-            assemblyzero_version="2.2",  # From index.md
+            assemblyzero_commit=read_assemblyzero_commit(ASSEMBLYZERO_ROOT),
             projects_scanned=scanned_projects,
             candidates=[asdict(c) for c in all_candidates],
             summary=summary
