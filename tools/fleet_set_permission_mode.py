@@ -33,6 +33,11 @@ Usage:
 `--dry-run` lists what would happen, takes no action.
 `--repos` overrides code-search discovery with an explicit comma-
 separated list of owner-less repo names.
+
+The closing "=== Summary ===" line counts each repository by the outcome
+process_repo returns with its line (merged, skipped, would, errored),
+never by the line's words, and its parts sum to its total; a line that
+carries no outcome is counted as errored (#3176).
 """
 
 from __future__ import annotations
@@ -324,20 +329,49 @@ def merge_pr(repo: str, pr_number: int, pat: str) -> str:
     return r.json().get("sha", "")
 
 
-def process_repo(repo: str, pat: str, dry_run: bool) -> str:
+# The outcomes a repository can end a run in (#3176). The summary counts
+# these, never the words of the printed line.
+MERGED = "merged"
+SKIPPED = "skipped"
+WOULD = "would"
+ERRORED = "errored"
+OUTCOMES = (MERGED, SKIPPED, WOULD, ERRORED)
+
+
+class RepoLine(str):
+    """One repository's printed status line, carrying the outcome it is counted under (#3176).
+
+    A str, so a caller that prints or searches the line keeps working;
+    main counts `outcome`, never the text.
+    """
+
+    outcome: str
+
+    def __new__(cls, outcome: str, text: str) -> RepoLine:
+        if outcome not in OUTCOMES:
+            raise ValueError(f"unknown outcome {outcome!r}; expected one of {OUTCOMES}")
+        line = super().__new__(cls, text)
+        line.outcome = outcome
+        return line
+
+
+def process_repo(repo: str, pat: str, dry_run: bool) -> RepoLine:
     file_info = get_file_info(repo, TARGET_PATH, pat)
     if file_info is None:
-        return f"{repo}: {TARGET_PATH} not present, skipping"
+        return RepoLine(SKIPPED, f"{repo}: {TARGET_PATH} not present, skipping")
 
     if already_set(file_info["content"]):
-        return f"{repo}: {TARGET_BLOCK}.{TARGET_KEY} already '{TARGET_VALUE}', skipping"
+        return RepoLine(SKIPPED, f"{repo}: {TARGET_BLOCK}.{TARGET_KEY} already '{TARGET_VALUE}', skipping")
 
     existing_pr = find_existing_pr(repo, pat)
     if existing_pr is not None:
-        return f"{repo}: open PR already exists (#{existing_pr}), skipping"
+        return RepoLine(SKIPPED, f"{repo}: open PR already exists (#{existing_pr}), skipping")
 
     if dry_run:
-        return f"{repo}: WOULD set {TARGET_BLOCK}.{TARGET_KEY}={TARGET_VALUE} (file sha={file_info['sha'][:8]})"
+        return RepoLine(
+            WOULD,
+            f"{repo}: WOULD set {TARGET_BLOCK}.{TARGET_KEY}={TARGET_VALUE} (file sha={file_info['sha'][:8]})",
+        )
 
     try:
         new_content_b64 = compute_new_content(file_info["content"])
@@ -351,7 +385,7 @@ def process_repo(repo: str, pat: str, dry_run: bool) -> str:
             consequence="repo counted as error; run will exit 1",
             repo=repo,
         )
-        return msg
+        return RepoLine(ERRORED, msg)
 
     issue_number = create_issue(
         repo,
@@ -398,7 +432,7 @@ def process_repo(repo: str, pat: str, dry_run: bool) -> str:
             consequence="PR left unmerged; repo counted as error",
             repo=repo,
         )
-        return msg
+        return RepoLine(ERRORED, msg)
 
     try:
         merge_sha = merge_pr(repo, pr_number, pat)
@@ -412,9 +446,9 @@ def process_repo(repo: str, pat: str, dry_run: bool) -> str:
             consequence="PR merge failed; repo counted as error",
             repo=repo,
         )
-        return msg
+        return RepoLine(ERRORED, msg)
 
-    return f"{repo}: PR #{pr_number} merged at {merge_sha[:8]}  OK"
+    return RepoLine(MERGED, f"{repo}: PR #{pr_number} merged at {merge_sha[:8]}  OK")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -452,12 +486,12 @@ def main(argv: list[str] | None = None) -> int:
             return 1
 
         print(f"Processing {len(repos)} repo(s){' (DRY-RUN)' if args.dry_run else ''}:")
-        results: list[str] = []
+        results: list[RepoLine] = []
         for repo in repos:
             try:
                 line = process_repo(repo, pat, args.dry_run)
             except requests.HTTPError as e:
-                line = f"{repo}: ERROR -- {e} {getattr(e.response, 'text', '')[:200]}"
+                line = RepoLine(ERRORED, f"{repo}: ERROR -- {e} {getattr(e.response, 'text', '')[:200]}")
                 print(f"ERROR: {line}", file=sys.stderr)
                 alert.alert_operator(
                     what=f"set permissionMode=auto in {repo}",
@@ -467,7 +501,7 @@ def main(argv: list[str] | None = None) -> int:
                     repo=repo,
                 )
             except Exception as e:  # noqa: BLE001
-                line = f"{repo}: UNEXPECTED ERROR -- {type(e).__name__}: {e}"
+                line = RepoLine(ERRORED, f"{repo}: UNEXPECTED ERROR -- {type(e).__name__}: {e}")
                 print(f"ERROR: {line}", file=sys.stderr)
                 alert.alert_operator(
                     what=f"set permissionMode=auto in {repo}",
@@ -476,15 +510,27 @@ def main(argv: list[str] | None = None) -> int:
                     consequence="repo failed unexpectedly; run will exit 1",
                     repo=repo,
                 )
+            if not isinstance(line, RepoLine):
+                # Fail closed (#3176): a line that names no outcome is counted
+                # as errored; the end-of-run alert below covers it.
+                line = RepoLine(ERRORED, f"{repo}: ERROR -- process_repo returned a line with no outcome: {line}")
+                print(f"ERROR: {line}", file=sys.stderr)
             print(line)
             results.append(line)
 
-        merged = sum(1 for r in results if "merged at" in r)
-        skipped = sum(1 for r in results if "skipping" in r)
-        errors = sum(1 for r in results if "ERROR" in r)
-        would = sum(1 for r in results if "WOULD" in r)
+        counts = dict.fromkeys(OUTCOMES, 0)
+        for line in results:
+            counts[line.outcome] += 1
+        if sum(counts.values()) != len(repos):
+            raise RuntimeError(
+                f"summary counts {sum(counts.values())} outcomes for {len(repos)} repos: {counts}"
+            )
+        errors = counts[ERRORED]
         print()
-        print(f"=== Summary === merged: {merged}  skipped: {skipped}  errored: {errors}  would: {would}")
+        print(
+            f"=== Summary === merged: {counts[MERGED]}  skipped: {counts[SKIPPED]}  "
+            f"errored: {errors}  would: {counts[WOULD]}  total: {len(repos)}"
+        )
 
         if errors > 0:
             print(
