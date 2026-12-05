@@ -6,15 +6,17 @@ Commit 8f64a99e (#4847, see #4637) made `tools/_gate.py` import `assemblyzero.co
 
 ## Fix
 
-FIX_PENDING
+The cause is removed where it is: `assemblyzero/core/__init__.py` no longer imports its modules. Its eighteen exported names are unchanged and load on first use through a module `__getattr__` (PEP 562) from a map of each name to its module; the old import lines stay under `if TYPE_CHECKING:` for type checkers. Any other name raises `AttributeError`, so `from assemblyzero.core import alert` goes on to import the submodule alone. An `ImportError` from a module is raised as it is, where the name is first used; nothing falls back. `tools/_gate.py` and `assemblyzero/core/alert.py` are not changed. The gate's import chain under the system interpreter is now `assemblyzero`, `assemblyzero.core`, `alert` and `operator_notify`, all stdlib only.
 
 ## Other tools
 
-OTHERS_PENDING
+The four tools that call `require_confirmation`, `tools/batch_deploy_hooks.py`, `tools/batch_cleanup_quality_hooks.py`, `tools/batch_cleanup_security_hooks.py` and `tools/speedrun_reset.py`, also import `assemblyzero.core.alert` at their top, three of them `assemblyzero.core.projects_root` as well, and stopped at the same import. They are mended by the same change, and a test now imports each under the system interpreter. In all, 103 files under `tools/` import the alert module; no file in this repository names a tool that the system interpreter runs, so the other 98 are not checked here.
+
+Found while testing, not changed: under the system interpreter `boto3` is not installed, so on a real refusal `alert_operator` writes its stderr line and its log record, then raises `AlertDeliveryError` for the email step (`No module named 'boto3'`), and the tool stops with exit 1 and a traceback instead of exit 2. The refusal holds and nothing is changed. A probe, `probe-no-boto3-refusal.txt`, showed it: a wrong phrase under `env -i` and `/usr/bin/python3 -I -B`, with a stand-in home, exited 1, printed `ERROR [ALERT] NOT DELIVERED to the operator: email: ModuleNotFoundError: No module named 'boto3'`, and wrote one record to the stand-in alerts log. That is the alert module's designed loud failure, not this issue's cause.
 
 ## Version
 
-VERSION_PENDING
+The package's exported names, and the objects they name, are unchanged; only what importing `assemblyzero.core` loads at once has changed. The version stays 0.1.0, as earlier batches left it.
 
 ## Full suite
 

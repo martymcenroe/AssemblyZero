@@ -41,7 +41,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 TOOLS_DIR = REPO_ROOT / "tools"
 SYSTEM_PYTHON = Path("/usr/bin/python3")
 
-pytestmark = pytest.mark.skipif(
+needs_system_python = pytest.mark.skipif(
     not SYSTEM_PYTHON.is_file(),
     reason=(
         "SKIPPED_NO_SYSTEM_PYTHON: /usr/bin/python3 does not exist on this host, "
@@ -157,6 +157,7 @@ def _assert_clean_stdlib_load(result, report) -> None:
     assert Path(report["alert_file"]) == REPO_ROOT / "assemblyzero" / "core" / "alert.py"
 
 
+@needs_system_python
 def test_the_gate_imports_under_the_system_interpreter(tmp_path):
     """R1 and R3: the import exits 0 and loads stdlib and assemblyzero only."""
     result, report, _home = _run_child(tmp_path, "_gate", "import")
@@ -165,6 +166,7 @@ def test_the_gate_imports_under_the_system_interpreter(tmp_path):
     _assert_clean_stdlib_load(result, report)
 
 
+@needs_system_python
 def test_a_refusal_exits_2_and_reaches_the_alert(tmp_path):
     """R2: a wrong phrase exits 2, and alert_operator ran every step."""
     result, report, home = _run_child(tmp_path, "_gate", "refuse", stdin="approve nothing\n")
@@ -191,6 +193,21 @@ def test_a_refusal_exits_2_and_reaches_the_alert(tmp_path):
     assert outcome["got"] == "approve nothing"
 
 
+def test_every_name_the_core_package_exports_loads_from_its_module():
+    """The lazy package still exports each name it did, as the same object."""
+    import importlib
+
+    from assemblyzero import core
+
+    assert sorted(core.__all__) == sorted(core._EXPORTS)
+    for name in core.__all__:
+        home = importlib.import_module(core._EXPORTS[name])
+        assert getattr(core, name) is getattr(home, name), name
+    with pytest.raises(AttributeError):
+        core.no_such_export_5022  # noqa: B018
+
+
+@needs_system_python
 @pytest.mark.parametrize(
     "tool",
     [
