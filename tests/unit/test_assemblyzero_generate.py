@@ -247,9 +247,10 @@ def two_roots(tmp_path, monkeypatch):
     return first, second, az
 
 
-def _run_generator(project: str, capsys) -> tuple[object, str]:
-    """(the exit code, or None when main returns; stdout and stderr together)."""
-    with patch("sys.argv", ["assemblyzero-generate.py", "--project", project]):
+def _run_generator(project: str, capsys, *extra: str) -> tuple[object, str]:
+    """(the exit code, or None when main returns; stdout and stderr together).
+    `extra` arguments follow `--project <project>`."""
+    with patch("sys.argv", ["assemblyzero-generate.py", "--project", project, *extra]):
         try:
             generate.main()
             code = None
@@ -316,6 +317,85 @@ class TestProjectNameUnderEveryRoot:
         assert _generated(outside).read_text(encoding="utf-8") == "Hello Twin\n"
         assert not _generated(first / "Twin").exists()
         assert not _generated(second / "Twin").exists()
+
+
+# ===========================================================================
+# #3103: --ideas --dry-run writes nothing and says what it would write
+# ===========================================================================
+
+
+def _snapshot(root: Path) -> dict[str, bytes | None]:
+    """Every file and directory under `root`: its relative path, and its bytes
+    (None for a directory)."""
+    return {
+        p.relative_to(root).as_posix(): (None if p.is_dir() else p.read_bytes())
+        for p in sorted(root.rglob("*"))
+    }
+
+
+def _bare_project(tmp_path: Path) -> Path:
+    """A project with no project.json and a .gitattributes holding one line."""
+    project = tmp_path / "Foo"
+    project.mkdir()
+    (project / ".gitattributes").write_text("*.png binary\n", encoding="utf-8")
+    return project
+
+
+class TestIdeasDryRun:
+
+    def test_ideas_dry_run_writes_nothing_and_names_each_write(self, tmp_path, capsys):
+        project = _bare_project(tmp_path)
+        before = _snapshot(tmp_path)
+
+        code, out = _run_generator(str(project), capsys, "--ideas", "--dry-run")
+
+        assert code is None, out
+        assert _snapshot(tmp_path) == before
+        assert "DRY RUN" in out
+        for name in ("ideas/README.md", ".gitkeep", ".gitattributes"):
+            assert name in out, (name, out)
+
+    def test_ideas_dry_run_without_encryption_writes_nothing(self, tmp_path, capsys):
+        project = _bare_project(tmp_path)
+        before = _snapshot(tmp_path)
+
+        code, out = _run_generator(str(project), capsys, "--ideas", "--dry-run", "--no-encrypt")
+
+        assert code is None, out
+        assert _snapshot(tmp_path) == before
+        assert "DRY RUN" in out
+        assert "ideas/README.md" in out
+        assert ".gitattributes" not in out
+
+    def test_ideas_dry_run_with_a_project_json_lists_both(self, tmp_path, capsys):
+        az = tmp_path / "elsewhere" / "AssemblyZero"
+        commands = az / ".claude" / "templates" / "commands"
+        commands.mkdir(parents=True)
+        (commands / "hello.md.template").write_text("Hello {{PROJECT_NAME}}\n", encoding="utf-8")
+        project = tmp_path / "Foo"
+        _write_project(project, az.as_posix())
+        before = _snapshot(tmp_path)
+
+        code, out = _run_generator(str(project), capsys, "--ideas", "--dry-run")
+
+        assert code is None, out
+        assert _snapshot(tmp_path) == before
+        assert "ideas/README.md" in out
+        assert "DRY RUN - would generate:" in out
+        assert "hello.md" in out
+
+    def test_ideas_without_dry_run_still_writes(self, tmp_path, capsys):
+        project = _bare_project(tmp_path)
+
+        code, out = _run_generator(str(project), capsys, "--ideas")
+
+        assert code is None, out
+        assert (project / "ideas" / "README.md").is_file()
+        assert (project / "ideas" / "someday" / ".gitkeep").is_file()
+        lines = (project / ".gitattributes").read_text(encoding="utf-8").splitlines()
+        assert "*.png binary" in lines
+        assert "ideas/** filter=git-crypt diff=git-crypt" in lines
+        assert "ideas/**/* filter=git-crypt diff=git-crypt" in lines
 
 
 def _tracked_claude_files() -> list[Path]:
