@@ -1,6 +1,6 @@
 # Test Report: batch D46, docs only (#5040, #4958, #5041)
 
-No code changed, so every requirement is checked by a fixed-string `grep -F -c`, one call per check, run on the untouched tree and again after the edits. Base: origin/main `8e4d6ced`. Full unit suite: SUITE_PENDING.
+No code changed, so every requirement is checked by a fixed-string `grep -F -c`, one call per check, run on the untouched tree and again after the edits. Base: origin/main `8e4d6ced`. Full unit suite: docs-only, no suite run; `tests/unit/test_solo_runbook.py` 18 passed again after the rebase onto origin/main `b7ce704e`.
 
 ## Existing test
 

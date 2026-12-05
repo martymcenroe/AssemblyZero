@@ -1,6 +1,6 @@
 # Implementation Report: batch D46, docs only (#5040, #4958, #5041)
 
-Lead issue for the branch and worktree: parent: #1364. The batch also serves parent: #1692. Both parents stay open. Base: origin/main `8e4d6ced`. Every changed path is under `docs/`. Suite figure: SUITE_PENDING.
+Lead issue for the branch and worktree: parent: #1364. The batch also serves parent: #1692. Both parents stay open. Base: origin/main `8e4d6ced`. Every changed path is under `docs/`. Suite figure: docs-only, no suite run; `tests/unit/test_solo_runbook.py` 18 passed again after the rebase onto origin/main `b7ce704e`.
 
 ## #5040: the babysit protocol names `tools/orchestrate.py` (parent: #1364)
 
