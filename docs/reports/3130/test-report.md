@@ -39,4 +39,4 @@ The three new files and every existing file named above, in one run: 187 passed,
 
 ## Full unit suite
 
-SUITE_PENDING
+`full-suite.txt`, run by the lander after rebasing the branch onto origin/main `121f5962`, rootdir `/home/mcwiz/Projects/AssemblyZero-3130`: 18042 passed, 66 skipped, 7 deselected, 6 xfailed, 0 failed, 39 warnings in 640.20s; exit 0.
