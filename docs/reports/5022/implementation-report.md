@@ -20,4 +20,6 @@ The package's exported names, and the objects they name, are unchanged; only wha
 
 ## Full suite
 
-SUITE_PENDING
+18138 passed, 0 failed, 66 skipped, 7 deselected, 6 xfailed, 39 warnings, in 1102.18s (0:18:22), exit code 0, with no firing of the home-state guard or the drive-root guard. The real `~/.assemblyzero/alerts.jsonl` was 8605 lines, 3935022 bytes, SHA-256 `6e2edfa4bd2ddf98e17a683a9cb2ce3a96ef07ae330cce6652a61abab2529be1` before and after the run; the test report gives the other three files' figures.
+
+Follow-ups: #5093 for the exit code of a real refusal under the system interpreter, and #5094 for the other tools that import the alert module.

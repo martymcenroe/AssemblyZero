@@ -24,4 +24,13 @@ Real `~/.assemblyzero/alerts.jsonl` before the first run and after the last: 860
 
 ## Full suite
 
-SUITE_PENDING
+18138 passed, 0 failed, 66 skipped, 7 deselected, 6 xfailed, 39 warnings, in 1102.18s (0:18:22), exit code 0. One run, in the background, of `tests/unit/` in this worktree, whose rootdir line names the worktree; log `full-suite.txt`. The log holds no firing of the home-state guard or the drive-root guard.
+
+Measured by `wc -l`, `wc -c` and `sha256sum` only, at 01:17:00 CST before the run and at 01:35:42 CST after it, each figure the same both times:
+
+- `~/.assemblyzero/alerts.jsonl`: 8605 lines, 3935022 bytes, SHA-256 `6e2edfa4bd2ddf98e17a683a9cb2ce3a96ef07ae330cce6652a61abab2529be1`.
+- `~/.assemblyzero/telemetry-buffer/2026-11-11.jsonl`: 237201 bytes, SHA-256 `1e12cd1f0161ce4886ff39cef335a8dbc5b9a0f46bc07e1b0dec77ff0e8d6104`.
+- `~/.claude/assemblyzero/hourglass/history.json`: 191598 bytes, SHA-256 `7881620a667d40c6e5c053b27d10581f777f5f135163fe637379fee9b693c9ef`.
+- `~/.assemblyzero/workflow_state/testing-1.json`: 2 bytes, SHA-256 `44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a`.
+
+Follow-ups: #5093 (a real refusal under the system interpreter exits 1, not 2) and #5094 (the other tools that import the alert module, unchecked under the system interpreter).
