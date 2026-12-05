@@ -17,15 +17,17 @@ New file: `tests/unit/test_assemblyzero_permissions_apply_3108_3110.py`, 13 test
 
 ## After #3110, `test-3108-3110-after.txt`
 
-AFTER_PENDING
+13 passed, 0 failed.
 
-## Existing tests, `test-existing-after.txt`
+## Existing tests, `test-existing-after-3108.txt` and `test-existing-after.txt`
 
-`tests/unit/test_az_tools_loud_failure_4643.py`, `tests/unit/test_projects_roots_conversion_4774.py` and `tests/unit/test_assemblyzero_generate.py`, unchanged: EXISTING_PENDING.
+`tests/unit/test_az_tools_loud_failure_4643.py`, `tests/unit/test_projects_roots_conversion_4774.py` and `tests/unit/test_assemblyzero_generate.py`, unchanged: 94 passed after #3108 and 94 passed after #3110.
 
 ## Audits and ruff
 
-AUDIT_PENDING
+`audits.txt`: `test_fail_open_audit.py`, `test_gate_registry.py`, `test_audit_gate_hygiene_4248.py`: 108 passed.
+
+`ruff-after.txt`: `tools/assemblyzero-permissions.py` and the new test file: all checks passed. `ruff-origin.txt`: origin/main's copy of the tool: all checks passed. The change adds no finding.
 
 ## Full unit suite
 

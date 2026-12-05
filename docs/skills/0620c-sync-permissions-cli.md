@@ -123,6 +123,8 @@ poetry run python tools/assemblyzero-permissions.py --merge-up --all-projects --
 2. Merge unique patterns to master
 3. Sync master to Projects level (`~/Projects/.claude/settings.local.json`)
 
+A permission that is neither a session vend nor a recognised reusable pattern is listed under `Not merged, unclassified (promote by hand)` and is not merged; promote it into master by hand if it belongs there.
+
 ### --restore
 
 Restores from backup created by --clean or --merge-up.

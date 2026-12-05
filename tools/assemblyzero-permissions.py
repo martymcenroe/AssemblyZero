@@ -724,7 +724,10 @@ def merge_up(projects: list[str], dry_run: bool = True) -> dict:
     Only merges patterns that are:
     - NOT already in master
     - NOT session vends
-    - Ideally reusable patterns (wildcards, Skills, etc.)
+    - Recognised by is_reusable_pattern (wildcards, Skills, etc.)
+
+    A permission that is neither a vend nor a recognised reusable pattern is
+    listed for the operator to promote by hand, never merged (#3110).
 
     Returns dict with merge statistics.
     """
@@ -741,6 +744,7 @@ def merge_up(projects: list[str], dry_run: bool = True) -> dict:
     to_merge_allow = {}  # permission -> (source_project, category)
     to_merge_deny = {}
     skipped_vends = []
+    held_unclear = []  # (permission, source_project): listed, never merged (#3110)
 
     for project in projects:
         settings_path = get_project_settings_path(project)
@@ -764,7 +768,7 @@ def merge_up(projects: list[str], dry_run: bool = True) -> dict:
         for perm in project_allow:
             if perm in master_allow:
                 continue  # Already in master
-            if perm in to_merge_allow:
+            if perm in to_merge_allow or any(perm == held for held, _ in held_unclear):
                 continue  # Already collected from another project
 
             # Check if it's a vend (skip vends)
@@ -778,9 +782,9 @@ def merge_up(projects: list[str], dry_run: bool = True) -> dict:
             if is_reuse:
                 to_merge_allow[perm] = (project, category)
             else:
-                # Not clearly reusable, but not a vend either
-                # Include with "unclear" category - user can review
-                to_merge_allow[perm] = (project, "unclear")
+                # Not clearly reusable, but not a vend either: keep it local and
+                # list it for the operator to promote by hand (#3110)
+                held_unclear.append((perm, project))
 
         # Check deny list (simpler - just merge unique entries)
         for perm in project_deny:
@@ -830,6 +834,14 @@ def merge_up(projects: list[str], dry_run: bool = True) -> dict:
             print(f"  ... and {len(skipped_vends) - 3} more")
     print()
 
+    print(f"### Not merged, unclassified (promote by hand): {len(held_unclear)}")
+    if held_unclear:
+        for perm, proj in held_unclear:
+            print(f"  [{proj}] {perm}")
+    else:
+        print("  (none)")
+    print()
+
     if dry_run:
         # Preview what clean/dedupe would do
         preview_allow = list(master_allow) + list(to_merge_allow.keys())
@@ -847,6 +859,7 @@ def merge_up(projects: list[str], dry_run: bool = True) -> dict:
             "merged_allow": len(to_merge_allow),
             "merged_deny": len(to_merge_deny),
             "skipped_vends": len(skipped_vends),
+            "held_unclear": len(held_unclear),
             "dry_run": True
         }
 
@@ -856,6 +869,7 @@ def merge_up(projects: list[str], dry_run: bool = True) -> dict:
             "merged_allow": 0,
             "merged_deny": 0,
             "skipped_vends": len(skipped_vends),
+            "held_unclear": len(held_unclear),
             "dry_run": False
         }
 
@@ -923,6 +937,7 @@ def merge_up(projects: list[str], dry_run: bool = True) -> dict:
         "merged_allow": len(to_merge_allow),
         "merged_deny": len(to_merge_deny),
         "skipped_vends": len(skipped_vends),
+        "held_unclear": len(held_unclear),
         "cleaned_vends": len(removed_vends),
         "cleaned_from_deny": len(removed_from_deny),
         "duplicates_removed": duplicates_removed,
