@@ -31,8 +31,8 @@ poetry run python tools/assemblyzero-permissions.py --audit --project Aletheia
 # Clean a project (dry-run first)
 poetry run python tools/assemblyzero-permissions.py --clean --project Aletheia --dry-run
 
-# Clean all projects
-poetry run python tools/assemblyzero-permissions.py --clean --all-projects
+# Clean all projects (--apply writes; without it the command only previews)
+poetry run python tools/assemblyzero-permissions.py --clean --all-projects --apply
 ```
 
 ---
@@ -42,7 +42,7 @@ poetry run python tools/assemblyzero-permissions.py --clean --all-projects
 ```
 usage: assemblyzero-permissions.py [-h] (--audit | --clean | --quick-check |
                               --merge-up | --restore | --repair) [--project PROJECT]
-                              [--all-projects] [--dry-run]
+                              [--all-projects] [--dry-run | --apply]
 
 options:
   -h, --help            show this help message and exit
@@ -54,7 +54,9 @@ options:
   --repair              Fix invalid JSON by deleting broken files (inheritance kicks in)
   --project, -p PROJECT Project name (e.g., Aletheia)
   --all-projects        Apply to all projects
-  --dry-run, -n         Show what would be done without modifying files
+  --dry-run, -n         Preview only (the default)
+  --apply               Write the changes; without it --clean, --merge-up,
+                        --restore and --repair only preview
 ```
 
 ---
@@ -84,7 +86,7 @@ Removes session vends from project settings. Always creates a backup first.
 poetry run python tools/assemblyzero-permissions.py --clean --project Aletheia --dry-run
 
 # Then clean for real
-poetry run python tools/assemblyzero-permissions.py --clean --project Aletheia
+poetry run python tools/assemblyzero-permissions.py --clean --project Aletheia --apply
 ```
 
 **Safety features:**
@@ -113,7 +115,7 @@ Collects unique reusable patterns from all projects and merges into master (`~/.
 poetry run python tools/assemblyzero-permissions.py --merge-up --all-projects --dry-run
 
 # Then merge
-poetry run python tools/assemblyzero-permissions.py --merge-up --all-projects
+poetry run python tools/assemblyzero-permissions.py --merge-up --all-projects --apply
 ```
 
 **Locked steps:**
@@ -126,7 +128,7 @@ poetry run python tools/assemblyzero-permissions.py --merge-up --all-projects
 Restores from backup created by --clean or --merge-up.
 
 ```bash
-poetry run python tools/assemblyzero-permissions.py --restore --project Aletheia
+poetry run python tools/assemblyzero-permissions.py --restore --project Aletheia --apply
 ```
 
 ### --repair
@@ -141,7 +143,7 @@ Found 1 invalid settings file · /doctor for details
 poetry run python tools/assemblyzero-permissions.py --repair --dry-run
 
 # Actually repair
-poetry run python tools/assemblyzero-permissions.py --repair
+poetry run python tools/assemblyzero-permissions.py --repair --apply
 ```
 
 **How it works:**
@@ -299,7 +301,7 @@ This means a settings.local.json file has corrupted JSON. **Use --repair:**
 poetry run python tools/assemblyzero-permissions.py --repair --dry-run
 
 # Fix it (deletes broken file, inheritance kicks in)
-poetry run python tools/assemblyzero-permissions.py --repair
+poetry run python tools/assemblyzero-permissions.py --repair --apply
 ```
 
 **Common causes:**
@@ -314,9 +316,9 @@ poetry run python tools/assemblyzero-permissions.py --repair
 If --audit or --clean fails with invalid JSON, use --repair first:
 
 ```bash
-poetry run python tools/assemblyzero-permissions.py --repair
+poetry run python tools/assemblyzero-permissions.py --repair --apply
 # Then retry your original command
-poetry run python tools/assemblyzero-permissions.py --clean --project Aletheia
+poetry run python tools/assemblyzero-permissions.py --clean --project Aletheia --apply
 ```
 
 ### Restore from Backup
@@ -331,7 +333,7 @@ cp ~/.claude/settings.local.json.bak ~/.claude/settings.local.json
 
 Or use the tool:
 ```bash
-poetry run python tools/assemblyzero-permissions.py --restore --project Aletheia
+poetry run python tools/assemblyzero-permissions.py --restore --project Aletheia --apply
 ```
 
 ### Settings Not Taking Effect
