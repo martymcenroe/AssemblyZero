@@ -16,4 +16,20 @@
 
 ## Full suite (R2)
 
-SUITE_PENDING
+One full unit suite on branch head 4f776639, 2026-12-05 00:48 to 01:00 CST, `full-suite-2.txt` (rootdir `/home/mcwiz/Projects/AssemblyZero-4948`): 18131 passed, 0 failed, 66 skipped, 7 deselected, 6 xfailed, 39 warnings in 721.84s. The log holds no home-state guard failure and no drive-root guard failure.
+
+| Real file (Ubuntu) | Before, 00:47 CST | After, 01:00 CST |
+|---|---|---|
+| `/home/mcwiz/.assemblyzero/alerts.jsonl` | 8605 lines, 3935022 bytes, SHA-256 `6e2edfa4bd2ddf98e17a683a9cb2ce3a96ef07ae330cce6652a61abab2529be1` | 8605 lines, 3935022 bytes, SHA-256 `6e2edfa4bd2ddf98e17a683a9cb2ce3a96ef07ae330cce6652a61abab2529be1` |
+| `/home/mcwiz/.assemblyzero/telemetry-buffer/2026-11-11.jsonl` | 237201 bytes, SHA-256 `1e12cd1f0161ce4886ff39cef335a8dbc5b9a0f46bc07e1b0dec77ff0e8d6104` | 237201 bytes, SHA-256 `1e12cd1f0161ce4886ff39cef335a8dbc5b9a0f46bc07e1b0dec77ff0e8d6104` |
+| `/home/mcwiz/.claude/assemblyzero/hourglass/history.json` | 191598 bytes, SHA-256 `7881620a667d40c6e5c053b27d10581f777f5f135163fe637379fee9b693c9ef` | 191598 bytes, SHA-256 `7881620a667d40c6e5c053b27d10581f777f5f135163fe637379fee9b693c9ef` |
+| `/home/mcwiz/.assemblyzero/workflow_state/testing-1.json` | 2 bytes, SHA-256 `44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a` | 2 bytes, SHA-256 `44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a` |
+
+Every figure is identical, and the three home files kept their modification times (00:29:17 and 00:29:18 CST): the real alerts log took no new line. The bytes in the three home files are from two earlier runs on this branch, before the mend: the targeted run whose log finished at 00:17:50 (`tests-after-fix-targeted.txt`) and the first full suite (`full-suite.txt`). Each added 3 bytes to each of the first two files, and the targeted run created the third. Whether to remove them is #5091's question for the operator; no agent has changed them.
+
+## Follow-ups
+
+- #5089: Windows pytest runs keep the real home (departure 4).
+- #5090: a pytest child whose environment lacks the isolation, built from nothing or under an inherited `ASSEMBLYZERO_TEST_ALERT_DIR` marker.
+- #5091: Operator ruling required, whether the bytes two 2026-12-05 test runs added to three home files are to be removed.
+- Left open: see #4898 (departure 5).
