@@ -6,7 +6,7 @@ New files:
 - `tests/unit/test_orchestrate_flag_pairs_3214.py`, 7 tests: (a) parametrized `lld`, `spec`, `gate-pr`: both flags of the pair exit 2, stderr holds `not allowed with argument` and not `ERROR [preflight]`, and no `.assemblyzero/alerts.jsonl` is written; (b) `--no-gate-pr --gate-pr` exits 2 with `not allowed with argument`; (c) parametrized `skip-lld`, `no-skip-spec`, `no-gate-pr`: one flag alone exits 1 with `ERROR [preflight] tools/orchestrate.py`.
 - `tests/unit/test_remediate_required_check_3224.py`, 8 tests: (e) `summarize_protection` gives `required_contexts` `["build"]` (with `has_status_checks` true) for a `build`-only blob, `["pr-sentinel / issue-reference"]` for the canonical check under `checks` alone, and `[]` for `None`; (f) parametrized `wrong-check`, `fleet-form`, `bare-form`, `key-missing` over a summary otherwise at target: one delta beginning `required_status_checks: ['build'] -> [pr-sentinel / issue-reference]` and holding `'issue-reference'`, then `[]`, `[]`, then one delta beginning `required_status_checks: None ->`; (g) `main(["--apply", "--confirm-yes"])` with repo-a requiring only `build`, repo-b at target and repo-c's protection read answering 403: exit 2, exactly one PUT, to repo-a's protection path, repo-a's block names `required_status_checks: ['build'] ->`, `no-op (already strict): repo-b`, `FAILURES: repo-c`, `HTTP 403` on stderr, an alert with `repo` `repo-c`; the same fleet without flags exits 2 with no PUT; (h) `ast` finds `CANONICAL["context_must_contain"]` in `tools/test_governance_system.py` is the name `REQUIRED_CHECK_CONTEXT_FRAGMENT` and the remediator imports that name from `_branch_protection`, and the imported audit's value is `issue-reference`.
 
-Changed: `tests/unit/test_remediate_fleet_branch_protection.py`, one added line in `test_diff_strict_repo_returns_empty`: `"required_contexts": ["pr-sentinel / issue-reference"],`.
+Changed: `tests/unit/test_remediate_fleet_branch_protection.py`, one added line in `test_diff_strict_repo_returns_empty`: `"required_contexts": ["pr-sentinel / issue-reference"],`. `tests/unit/test_governance_canonical_strict_4939.py`, one added line allowed by the coordinator (implementation report, departure 9): `stand_in.REQUIRED_CHECK_CONTEXT_FRAGMENT = "issue-reference"` on the stand-in module of `test_requirement_1_canonical_strict_follows_the_shared_module`; no assertion changed.
 
 ## Before the fix (untouched code), `tests-before-fix.txt`
 
@@ -18,11 +18,19 @@ The two new files: 9 failed, 6 passed. (a) and (b) each returned 1 for 2: the pa
 
 ## After #3224, `tests-3224-after-fix.txt`
 
-RESULT_3224_PENDING
+`test_remediate_required_check_3224.py` with every existing test file a fixed-string grep for `_branch_protection`, `remediate_fleet_branch_protection` or `test_governance_system` finds under `tests/` (18 files): 518 passed, 1 failed. The failure is `tests/unit/test_governance_canonical_strict_4939.py::test_requirement_1_canonical_strict_follows_the_shared_module`: it puts a stand-in `_branch_protection` module holding only `REQUIRED_STATUS_CHECKS_STRICT` in `sys.modules` (40-42) and loads the audit (44), whose import now also names `REQUIRED_CHECK_CONTEXT_FRAGMENT`, so the load raises before its assertion (46) runs. The order makes a failing existing test a stop, so the first builder left the #3224 change staged, not committed, and handed back. The test's own line 46 still holds for the change; what it lacks is the new name on its stand-in.
+
+## After the stand-in line, `tests-3224-final.txt`
+
+With the one line the coordinator allowed added to that test's stand-in (implementation report, departure 9), the same command over `test_remediate_required_check_3224.py` and the 18 existing files: 519 passed, 0 failed.
 
 ## Audits and ruff
 
-AUDIT_RUFF_PENDING
+`ruff-after-fix.txt`: the four tools, the changed remediator test and the two new test files: all checks passed. The first run, `ruff-after.txt`, found 2 findings, both I001 on the one-line import of both constants at 52 of the audit and the remediator; each became a parenthesized import. `ruff-origin.txt`: origin/main's copies of the five existing files: all checks passed. The change adds no finding.
+
+`ruff-final.txt`: the same seven files and `tests/unit/test_governance_canonical_strict_4939.py`: all checks passed. `ruff-origin-4939.txt`: origin/main's copy of that test: all checks passed.
+
+The three audit tests (`test_fail_open_audit.py`, `test_gate_registry.py`, `test_audit_gate_hygiene_4248.py`), `audits.txt`: 108 passed, 0 failed.
 
 ## Full unit suite
 
