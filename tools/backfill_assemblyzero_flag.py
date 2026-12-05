@@ -44,6 +44,7 @@ import json
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -289,8 +290,32 @@ def poll_mergeable(repo_full: str, pr_number: int) -> bool:
     return False
 
 
+def _raised_in(exc: BaseException, func: Callable[..., object]) -> bool:
+    """True iff exc's traceback passes through a frame running func's code."""
+    tb = exc.__traceback__
+    while tb is not None:
+        if tb.tb_frame.f_code is func.__code__:
+            return True
+        tb = tb.tb_next
+    return False
+
+
 def process_repo(repo_path: Path, dry_run: bool) -> RepoResult:
     """Classify a repo; if --apply and NEEDS_FLIP, run the per-repo PR flow."""
+    try:
+        return _classify_and_flip(repo_path, dry_run)
+    except ValueError as exc:
+        # needs_flip raises ValueError for a flag config file it cannot read
+        # or parse (#4662): that repository gets its own status and the run
+        # goes on to the next one (#3130). A ValueError from anywhere else
+        # in the flow still propagates.
+        if not _raised_in(exc, needs_flip):
+            raise
+        return RepoResult(repo_path.name, "ERROR_UNREADABLE_CONFIG", str(exc))
+
+
+def _classify_and_flip(repo_path: Path, dry_run: bool) -> RepoResult:
+    """process_repo's body; process_repo catches needs_flip's ValueError."""
     name = repo_path.name
     unleashed = repo_path / ".unleashed.json"
     if not unleashed.exists():
