@@ -12,6 +12,12 @@ Worktree `../AssemblyZero-3167`, branch `3167-d63-gemini-preview-key-cap`, cut f
 - Without `merge` the apply path returns `<repo>: opened <url>; not merged (review it, then re-run with --apply --merge)`, or `<repo>: PR already open at <url>; not merged` for a reused PR. With `merge` it waits for the PR, refuses a stuck state and squash-merges, as before.
 - `main` gains `--merge`; `--merge` without `--apply` stops with exit 2 and `--merge requires --apply` before the token is read. The closing line of a dry run says `Re-run with --apply to open N PR(s); nothing is merged without --merge.`; of an `--apply` run without `--merge`, `PRs opened, none merged. Review one diff, then re-run with --apply --merge to merge them.` A `CutTooLargeError` reaches the per-repo handler unchanged: `ERROR:`, one alert, exit 1.
 
+## #3177: the claude-key sweep refuses a repo list over its cap
+
+`tools/fleet_remove_claude_key.py`:
+- The slice `repos = repos[: args.limit]` is gone. When `--repos` names more repos than `--limit` (default `MAX_REPOS_PER_RUN`, 100), `main` prints `ERROR: Refusing: N repos given, the cap is L; no repo was processed. Split the list into runs of at most L.` to stderr, alerts once (`what="validate --repos length for fleet_remove_claude_key"`, consequence `sweep aborted with exit code 2`) and returns 2, before the header line, so a refused run prints no `over N repo(s)` line and runs no `gh` command.
+- A list exactly at the cap runs as before. `--limit` gains its help text, and the module docstring says a longer list is refused whole with exit 2.
+
 ## Departures from the order and the issues
 
 1. #3167, default 1: `fix_repo` fetches `GEMINI.md` itself through `get_gemini_md` on every path, so the dry run has the text in hand; in a fleet run each target's file is then read twice (once by `discover_targets`).
@@ -26,5 +32,8 @@ Worktree `../AssemblyZero-3167`, branch `3167-d63-gemini-preview-key-cap`, cut f
 10. #3167: the over-cut sweep of each repository's `GEMINI.md` history (the issue's "Not established") was not run: it reads other repositories.
 11. #3167: the issue's line numbers were stale; its `:151-153`, `:155-189` and `:53-56` were 202-203, 205-242 and 60-62 at the tip before the change.
 12. Tests: two tests beyond the order's (a) to (i): an over-bound repo with `--apply` (exit 1, no command run, no branch in the bare remote) and default 5 (the API copy within the bound, the clone over it: refused after the clone and before any push).
+13. #3177, default 7: a list over the cap exits 2, not the issue's suggested 1: the same file returns 2 for an empty `--repos`, and both are a command line the tool will not act on. `ERROR:` on stderr and one alert, as the empty-list refusal does.
+14. #3177: the issue's `:301` was 358 at the tip before the change.
+15. #3177: the indent note the issue recorded and did not file (the two-space indent in `compute_new_content`) is left as the issue left it; the sibling tool the issue quotes is not edited.
 
 No version bump (0.1.0).
