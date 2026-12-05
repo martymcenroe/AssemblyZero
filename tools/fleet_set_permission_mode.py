@@ -48,7 +48,7 @@ import json
 import sys
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 import requests
 
@@ -347,7 +347,7 @@ class RepoLine(str):
 
     outcome: str
 
-    def __new__(cls, outcome: str, text: str) -> RepoLine:
+    def __new__(cls, outcome: str, text: str) -> Self:
         if outcome not in OUTCOMES:
             raise ValueError(f"unknown outcome {outcome!r}; expected one of {OUTCOMES}")
         line = super().__new__(cls, text)

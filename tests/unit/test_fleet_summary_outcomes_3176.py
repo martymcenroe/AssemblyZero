@@ -17,6 +17,7 @@ from __future__ import annotations
 import base64
 import sys
 from contextlib import contextmanager
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -27,8 +28,8 @@ TOOLS_DIR = REPO_ROOT / "tools"
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
-import fleet_delete_pr_sentinel as fdps  # noqa: E402
-import fleet_set_permission_mode as fspm  # noqa: E402
+import fleet_delete_pr_sentinel as fdps
+import fleet_set_permission_mode as fspm
 
 
 @contextmanager
@@ -60,7 +61,7 @@ def _counts(summary: str) -> dict[str, int]:
     """Each `name: N` pair the summary line prints, read word by word."""
     words = summary.split()
     counts: dict[str, int] = {}
-    for word, value in zip(words, words[1:]):
+    for word, value in pairwise(words):
         if word.endswith(":") and value.isdigit():
             counts[word[:-1]] = int(value)
     return counts
