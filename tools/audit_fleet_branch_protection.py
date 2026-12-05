@@ -32,6 +32,10 @@ What this script does:
        WEAK         protected=true but at least one bar fails
        UNPROTECTED  protected=false OR 404 on the protection endpoint
        UNKNOWN      could not determine (network error etc.)
+
+     Exit codes: 0 every repo STRICT; 1 any WEAK or UNPROTECTED and none
+     UNKNOWN; 2 any UNKNOWN (could not be determined); 1 the audit itself
+     failed.
   4. Writes a TSV with one row per repo to a local file.
   5. Prints a summary of every repo that fails the policy bar so the
      operator can decide remediation scope.
@@ -68,6 +72,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _pat_session import classic_pat_session
 
 from assemblyzero.core import alert
+from tools._fleet_outcome import FleetOutcome
 
 GITHUB_USER = "martymcenroe"
 GH_API = "https://api.github.com"
@@ -331,6 +336,11 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  {cls}: {count}")
         print()
 
+        outcome = FleetOutcome(
+            checked=len(verdicts),
+            failed=len(by_class.get("WEAK", [])) + len(by_class.get("UNPROTECTED", [])),
+            not_determined=len(by_class.get("UNKNOWN", [])),
+        )
         failing = [
             v for v in verdicts
             if v.classification in ("WEAK", "UNPROTECTED", "UNKNOWN")
@@ -340,16 +350,20 @@ def main(argv: list[str] | None = None) -> int:
             for v in failing:
                 failures = ", ".join(v.failures) if v.failures else v.error or "no detail"
                 print(f"  - {v.name} [{v.classification}]: {failures}", file=sys.stderr)
+            print(outcome.closing_line(), file=sys.stderr)
             alert.alert_operator(
                 what="branch-protection audit found failing or UNKNOWN repos",
                 where="tools/audit_fleet_branch_protection.py:main",
                 cause=", ".join(f"{v.name}[{v.classification}]" for v in failing[:10]),
-                consequence="audit exited 2",
+                consequence=f"audit exited {outcome.exit_code()}",
             )
-            return 2  # non-zero exit so a CI / scheduled run notices
+            # Non-zero so a CI / scheduled run notices, in the scheme
+            # tools/check_requirements.py documents (#3124): 1 any WEAK or
+            # UNPROTECTED, 2 any UNKNOWN (could not be determined).
+            return outcome.exit_code()
 
-        print("All audited repos pass the policy bar.")
-        return 0
+        print(outcome.closing_line())
+        return outcome.exit_code()
     except Exception as exc:  # noqa: BLE001
         cause = f"{type(exc).__name__}: {exc}"
         print(f"ERROR: branch-protection audit failed: {cause}", file=sys.stderr)

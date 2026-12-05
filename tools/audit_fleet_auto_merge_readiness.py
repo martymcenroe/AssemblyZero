@@ -40,8 +40,9 @@ Output:
     and every UNKNOWN repo with its error
   - A closing line giving the READY, NOT_READY and UNKNOWN counts (#3119)
 
-Exit codes: 0 every audited repo READY; 2 any repo NOT_READY or UNKNOWN;
-1 the audit itself failed.
+Exit codes: 0 every audited repo READY; 1 any repo NOT_READY and none
+UNKNOWN; 2 any repo UNKNOWN (could not be determined); 1 the audit itself
+failed.
 
 Issue: #1128 | Related: #1131 (architectural correction), #1124 (protection)
 """
@@ -64,6 +65,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _pat_session import classic_pat_session
 
 from assemblyzero.core import alert
+from tools._fleet_outcome import FleetOutcome
 
 GITHUB_USER = "martymcenroe"
 GH_API = "https://api.github.com"
@@ -316,6 +318,11 @@ def main(argv: list[str] | None = None) -> int:
 
         not_ready = by_verdict.get("NOT_READY", [])
         unknown = by_verdict.get("UNKNOWN", [])
+        # The exit code follows the scheme tools/check_requirements.py
+        # documents (#3124): 1 any NOT_READY, 2 any UNKNOWN.
+        outcome = FleetOutcome(
+            checked=len(results), failed=len(not_ready), not_determined=len(unknown),
+        )
         # The closing line counts every repo audited, ready or not or
         # undetermined (#3119).
         tally = (
@@ -335,13 +342,13 @@ def main(argv: list[str] | None = None) -> int:
                 what="auto-merge readiness audit found NOT_READY or UNKNOWN repos",
                 where="tools/audit_fleet_auto_merge_readiness.py:main",
                 cause=tally,
-                consequence="audit exited 2",
+                consequence=f"audit exited {outcome.exit_code()}",
             )
             print(
                 f"\nNOT READY FOR AUTO-MERGE: {tally} (UNKNOWN: could not be determined).",
                 file=sys.stderr,
             )
-            return 2
+            return outcome.exit_code()
 
         print(f"\nAll audited repos ready for auto-merge: {tally}.")
         return 0

@@ -31,6 +31,9 @@ What this script does:
      direct push to the default branch (i.e., where deploy tools must
      route through PRs OR use admin bypass).
 
+     Exit codes: 0 every repo audited; 2 any repo errored (could not be
+     determined); 1 the audit itself failed.
+
 The agent can run this safely -- no secret is unlocked.
 
 Usage (from any AssemblyZero checkout):
@@ -58,6 +61,7 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from assemblyzero.core import alert
+from tools._fleet_outcome import FleetOutcome
 
 GITHUB_USER = "martymcenroe"
 HTTP_TIMEOUT_S = 30
@@ -389,18 +393,26 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print("\nNo repos require ruleset bootstrap.")
 
+        # This audit has no failing class: an errored repo could not be
+        # determined, which is exit 2 in the scheme tools/check_requirements.py
+        # documents (#3124).
+        outcome = FleetOutcome(
+            checked=len(verdicts), failed=0, not_determined=len(errored),
+        )
         if errored:
             cause = "; ".join(f"{v.name}: {v.error}" for v in errored[:10])
             print(f"ERROR: {len(errored)} repo(s) errored during ruleset audit: {cause}", file=sys.stderr)
+            print(outcome.closing_line(), file=sys.stderr)
             alert.alert_operator(
                 what="fleet rulesets audit had repo errors",
                 where="tools/audit_fleet_rulesets.py:main",
                 cause=cause,
-                consequence="audit exited 1",
+                consequence=f"audit exited {outcome.exit_code()}",
             )
-            return 1
+            return outcome.exit_code()
 
-        return 0
+        print(outcome.closing_line())
+        return outcome.exit_code()
     except Exception as exc:  # noqa: BLE001
         cause = f"{type(exc).__name__}: {exc}"
         print(f"ERROR: fleet rulesets audit failed: {cause}", file=sys.stderr)

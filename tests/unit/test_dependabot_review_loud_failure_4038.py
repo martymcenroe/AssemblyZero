@@ -544,7 +544,7 @@ class TestPipelineProcessPrAndMainSites:
             )
             with pytest.raises(SystemExit) as exc:
                 dr.main()
-        assert exc.value.code == 1
+        assert exc.value.code == 2
         err = capsys.readouterr().err
         assert "ERROR: worker for o/bad raised: SystemExit: worker crashed" in err
         assert "ERROR: dependabot review finished with 1 errored item(s)" in err

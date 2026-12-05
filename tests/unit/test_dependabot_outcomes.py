@@ -322,7 +322,7 @@ def test_main_summary_names_every_processed_pr(tmp_path, capsys):
     with _main_harness(tmp_path, [_pr(1), _pr(2), _pr(3)],
                        fake_process_pr) as h, pytest.raises(SystemExit) as exc:
         dr.main()
-    assert exc.value.code == 1
+    assert exc.value.code == 2
     out = capsys.readouterr().out
 
     h.setup_log.assert_not_called()
@@ -434,7 +434,7 @@ def test_main_counts_the_reviews_posted_whatever_the_outcome(tmp_path,
         dr.REVIEW_TALLY.record(dr.REVIEW_APPROVED)
         with pytest.raises(SystemExit) as exc:
             dr.main()
-        assert exc.value.code == 1
+        assert exc.value.code == 2
     out = capsys.readouterr().out
 
     assert stubs.alert.call_count >= 1
