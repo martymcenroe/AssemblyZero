@@ -370,19 +370,20 @@ def classic_pat_session(
 
     Raises:
         FileNotFoundError: If the encrypted PAT file does not exist.
-            The error message includes the one-time-setup command.
+            The error message names the file and the runbook that creates
+            it, and gives no command (#3093).
         RuntimeError: After MAX_GPG_ATTEMPTS consecutive gpg failures.
             Carries gpg's last stderr so the caller can diagnose.
         PinentryUnavailable: If gpg could not show its prompt at all.
             The wait for the passphrase itself has no time limit (#4204).
     """
     if not pat_path.exists():
+        # see #3093: name the file and where the procedure lives, and stop;
+        # a partial procedure here is the part that touches plaintext.
         msg = (
             f"Classic PAT not found at {pat_path}.\n"
-            f"One-time setup (copy your classic PAT to clipboard first, then):\n"
-            f"  mkdir -p {pat_path.parent}\n"
-            f"  cat /dev/clipboard | gpg -c -o {pat_path}\n"
-            f"(macOS: pbpaste. Linux: xclip -selection clipboard -o.)"
+            "Creating it is the procedure in "
+            "docs/runbooks/0930-gpg-and-classic-pat-rotation.md in this repository."
         )
         alert.alert_operator(
             what=f"locate encrypted {SECRET_CLASSIC_PAT}",
@@ -487,13 +488,13 @@ def cerberus_pem_session(
     duplication.
     """
     if not pem_path.exists():
+        # see #3093: name the file and where the procedure lives, and stop;
+        # never a plaintext path, least of all the one the docstring forbids.
         msg = (
             f"Cerberus PEM not found at {pem_path}.\n"
-            f"One-time setup (after downloading the .pem from the Cerberus "
-            f"App settings page):\n"
-            f"  mkdir -p {pem_path.parent}\n"
-            f"  cat ~/Downloads/cerberus.pem | gpg -c -o {pem_path}\n"
-            f"  rm ~/Downloads/cerberus.pem"
+            "Creating it is the procedure in "
+            "docs/runbooks/0939-cerberus-key-rotation.md in this repository "
+            "and the Save-As steps in cerberus_pem_session's docstring."
         )
         alert.alert_operator(
             what=f"locate encrypted {SECRET_CERBERUS_PEM}",

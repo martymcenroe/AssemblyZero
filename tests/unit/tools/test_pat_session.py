@@ -80,29 +80,30 @@ class TestClassicPatSession:
         assert "--decrypt" in cmd
         assert str(pat_file) in cmd
 
-    def test_missing_file_raises_with_setup_hint(self, tmp_path):
+    def test_missing_file_raises_naming_the_runbook(self, tmp_path, operator_alerts):
+        """see #3093: the message names the missing file and the runbook that creates it."""
         missing = tmp_path / "does_not_exist.gpg"
         with pytest.raises(FileNotFoundError) as excinfo:
             with _pat_session.classic_pat_session(missing):
                 pass
         msg = str(excinfo.value)
-        assert "One-time setup" in msg, "error must guide user to create the file"
+        assert "0930-gpg-and-classic-pat-rotation.md" in msg, "error must say where the procedure lives"
         assert str(missing) in msg
+        assert len(operator_alerts) == 1
 
-    def test_setup_hint_uses_clipboard_not_echo(self, tmp_path):
-        """Issue #968: hint must NOT suggest `echo '<pat>' | gpg ...` —
-        that pattern puts the secret in shell history and process argv."""
+    def test_missing_file_message_gives_no_plaintext_route(self, tmp_path, operator_alerts):
+        """Issue #968: the message must NOT suggest `echo '<pat>' | gpg ...` —
+        that pattern puts the secret in shell history and process argv. see
+        #3093: nor a clipboard pipe with no clearing step, nor any other part
+        of the procedure; the runbook holds the whole of it."""
         missing = tmp_path / "does_not_exist.gpg"
         with pytest.raises(FileNotFoundError) as excinfo:
             with _pat_session.classic_pat_session(missing):
                 pass
         msg = str(excinfo.value)
-        assert "echo '<classic-pat>'" not in msg, (
-            "must not suggest the echo pattern — it leaks via shell history + argv"
-        )
-        assert "/dev/clipboard" in msg or "pbpaste" in msg or "xclip" in msg, (
-            "must suggest a clipboard-pipe pattern instead"
-        )
+        for fragment in ("echo", "/dev/clipboard", "pbpaste", "xclip", "gpg -c", "cat "):
+            assert fragment not in msg, f"the message must give no command; found {fragment!r}"
+        assert len(operator_alerts) == 1
 
     def test_gpg_failure_raises_runtimeerror_with_stderr(self, tmp_path, monkeypatch):
         pat_file = tmp_path / "classic-pat.gpg"
@@ -160,6 +161,22 @@ class TestClassicPatSession:
     def test_default_path_is_secrets_dir(self):
         assert _pat_session.DEFAULT_PAT_PATH.name == "classic-pat.gpg"
         assert _pat_session.DEFAULT_PAT_PATH.parent.name == ".secrets"
+
+
+class TestCerberusPemMissingFile:
+    def test_missing_pem_names_the_runbook_and_gives_no_plaintext_route(
+            self, tmp_path, operator_alerts):
+        """see #3093: the docstring forbids ~/Downloads/ for the plaintext PEM;
+        the message names the file and the runbook, and gives no command."""
+        missing = tmp_path / "cerberus-pem.gpg"
+        with pytest.raises(FileNotFoundError) as excinfo, _pat_session.cerberus_pem_session(missing):
+            pass
+        msg = str(excinfo.value)
+        assert str(missing) in msg
+        assert "0939-cerberus-key-rotation.md" in msg
+        for fragment in ("Downloads", "gpg -c", "rm ", "cat "):
+            assert fragment not in msg, f"the message must give no command; found {fragment!r}"
+        assert len(operator_alerts) == 1
 
 
 class TestDecryptAnnouncement:

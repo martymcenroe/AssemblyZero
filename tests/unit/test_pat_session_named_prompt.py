@@ -135,8 +135,11 @@ class TestBoxText:
         assert second == f"That passphrase did not open it (try 1 of {_pat_session.MAX_GPG_ATTEMPTS})."
         assert "classic PAT" in text and str(secret_file) in text
 
-    def test_cancel_in_the_box_stops_before_gpg(self, tmp_path, monkeypatch):
-        secret_file = tmp_path / "classic-pat.gpg"
+    @pytest.mark.parametrize("session, filename, name", SESSIONS)
+    def test_cancel_in_the_box_stops_before_gpg(
+            self, tmp_path, monkeypatch, session, filename, name):
+        # see #4978: every session, not only the classic PAT's.
+        secret_file = tmp_path / filename
         secret_file.write_bytes(b"fake gpg blob")
         # mock-ok: subprocess boundary; the agent's answer when he presses Cancel.
         run_mock = mock.Mock(return_value=_completed(
@@ -144,7 +147,7 @@ class TestBoxText:
         monkeypatch.setattr(_pat_session.subprocess, "run", run_mock)
 
         with pytest.raises(RuntimeError, match="declined"), \
-                _pat_session.classic_pat_session(secret_file):
+                session(secret_file):
             pass
         assert run_mock.call_count == 1, "gpg must not run after a cancel"
 

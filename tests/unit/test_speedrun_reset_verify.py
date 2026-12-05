@@ -62,10 +62,13 @@ def _main(repo, issue=19):
     a local path, which `gh` rejects outright, so both edges must be stubbed or
     the test measures gh's argument parser instead of this code.
     """
+    import _gate
     import speedrun_clean_check as gate
 
     argv = ["speedrun_reset.py", "--repo", str(repo), "--issue", str(issue), "--execute"]
+    # see #3091: the gate now records the approval; keep it out of the real ~/.cache.
     with patch.object(sys, "argv", argv), \
+         patch.object(_gate, "GATE_REFUSAL_LOG", repo.parent / "gate-refusals.jsonl"), \
          patch.object(reset, "_gh_repo", lambda p: "owner/repo"), \
          patch("builtins.input", lambda prompt="": reset.reset_phrase("owner/repo", [issue])), \
          patch.object(reset, "close_open_prs", lambda *a: 0), \

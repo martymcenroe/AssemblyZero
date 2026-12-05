@@ -109,17 +109,18 @@ class TestGhRetryLoudFailure4638:
     ):
         resp = requests.Response()
         resp.status_code = 429
-        resp.headers["Retry-After"] = "Wed, 21 Oct 2026 07:28:00 GMT"
+        # see #3092: an HTTP-date now parses; a value of neither form is refused.
+        resp.headers["Retry-After"] = "soon"
 
         with (
             patch("requests.request", return_value=resp),
-            pytest.raises(requests.HTTPError, match="Wed, 21 Oct 2026"),
+            pytest.raises(requests.HTTPError, match="soon"),
         ):
             gh_retry_mod.request_with_retry("GET", "https://api.github.com/test", "pat")
 
         assert "ERROR" in capsys.readouterr().err
         assert len(operator_alerts) == 1
-        assert "Wed, 21 Oct 2026" in operator_alerts[0]["cause"]
+        assert "soon" in operator_alerts[0]["cause"]
 
 
 # ---------------------------------------------------------------------------

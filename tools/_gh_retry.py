@@ -7,8 +7,10 @@ HTTP call wrapping the PAT-bearing request handles transient failures.
 Single function: `_request_with_retry`. Exponential backoff on
 ConnectionError/Timeout/5xx, primary rate limit (403 +
 X-RateLimit-Remaining=0, X-RateLimit-Reset honored), secondary rate
-limit (429, Retry-After honored). Permanent 4xx responses (404, 422,
-etc.) are returned as-is for the caller to inspect.
+limit (429, Retry-After honored in both RFC 9110 forms, delta-seconds
+and HTTP-date). Every rate-limit sleep is capped at `_MAX_SLEEP_S`
+(#3092). Permanent 4xx responses (404, 422, etc.) are returned as-is
+for the caller to inspect.
 
 On retry exhaustion, raises rather than silently returning a failed
 response. This is the loud-failure variant; the silent-return form
@@ -39,8 +41,11 @@ Usage:
 """
 from __future__ import annotations
 
+import math
 import sys
 import time
+from datetime import UTC
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any
 
@@ -55,6 +60,9 @@ from assemblyzero.core import alert
 _HTTP_TIMEOUT_S = 30
 _MAX_RETRIES = 4
 _INITIAL_BACKOFF_S = 1.0
+# see #3092: the ceiling on any one rate-limit sleep. GitHub's primary
+# rate-limit window is an hour, so no honest reset is cut short.
+_MAX_SLEEP_S = 3600
 
 
 def _gh_headers(pat: str) -> dict[str, str]:
@@ -63,6 +71,25 @@ def _gh_headers(pat: str) -> dict[str, str]:
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
     }
+
+
+def _retry_after_seconds(raw: str) -> int | None:
+    """Seconds a `Retry-After` value asks for, or None if it is neither form (#3092).
+
+    RFC 9110 10.2.3: delta-seconds (ASCII digits only, so a negative number
+    is not one) or an HTTP-date. A date with no zone is read as UTC; the wait
+    is rounded up, and a date already past gives 0.
+    """
+    value = raw.strip()
+    if value.isascii() and value.isdigit():
+        return int(value)
+    try:
+        when = parsedate_to_datetime(value)
+    except ValueError:
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=UTC)
+    return max(0, math.ceil(when.timestamp() - time.time()))
 
 
 def request_with_retry(
@@ -74,8 +101,10 @@ def request_with_retry(
     """HTTP request with exponential backoff on transient errors.
 
     Retries: ConnectionError, Timeout, HTTP 5xx, HTTP 429 (Retry-After
-    honored), HTTP 403 with X-RateLimit-Remaining=0 (X-RateLimit-Reset
-    honored).
+    honored, delta-seconds or HTTP-date), HTTP 403 with
+    X-RateLimit-Remaining=0 (X-RateLimit-Reset honored). Each rate-limit
+    sleep is capped at `_MAX_SLEEP_S` (#3092). A Retry-After of neither
+    form is refused as `requests.HTTPError`.
 
     Returns: the response object on success or on permanent 4xx (caller
     decides what to do with non-retried 4xx like 404, 422).
@@ -108,12 +137,11 @@ def request_with_retry(
         if r.status_code == 429:
             if attempt < _MAX_RETRIES:
                 raw_retry_after = r.headers.get("Retry-After", "30")
-                try:
-                    retry_after = int(raw_retry_after)
-                except ValueError as exc:
+                retry_after = _retry_after_seconds(raw_retry_after)
+                if retry_after is None:
                     cause = (
-                        f"non-integer Retry-After header {raw_retry_after!r} "
-                        f"on HTTP 429 for {url}"
+                        f"unparseable Retry-After header {raw_retry_after!r} "
+                        f"on HTTP 429 for {url} (neither delta-seconds nor an HTTP-date)"
                     )
                     print(f"ERROR: {cause}", file=sys.stderr)
                     alert.alert_operator(
@@ -122,9 +150,16 @@ def request_with_retry(
                         cause=cause,
                         consequence="raising requests.HTTPError to caller",
                     )
-                    raise requests.HTTPError(cause, response=r) from exc
-                print(f"    HTTP 429; sleeping {retry_after}s per Retry-After")
-                time.sleep(retry_after)
+                    raise requests.HTTPError(cause, response=r)
+                wait = min(retry_after, _MAX_SLEEP_S)
+                if wait < retry_after:
+                    print(
+                        f"    HTTP 429; Retry-After asked {retry_after}s; "
+                        f"sleeping {wait}s (capped at {_MAX_SLEEP_S}s)"
+                    )
+                else:
+                    print(f"    HTTP 429; sleeping {wait}s per Retry-After")
+                time.sleep(wait)
                 continue
             r.raise_for_status()  # exhausted -> HTTPError
 
@@ -147,8 +182,15 @@ def request_with_retry(
                         consequence="raising requests.HTTPError to caller",
                     )
                     raise requests.HTTPError(cause, response=r) from exc
-                wait = max(reset - int(time.time()), 30)
-                print(f"    primary rate limit hit; sleeping {wait}s until reset")
+                asked = max(reset - int(time.time()), 30)
+                wait = min(asked, _MAX_SLEEP_S)
+                if wait < asked:
+                    print(
+                        f"    primary rate limit hit; reset is {asked}s away; "
+                        f"sleeping {wait}s (capped at {_MAX_SLEEP_S}s)"
+                    )
+                else:
+                    print(f"    primary rate limit hit; sleeping {wait}s until reset")
                 time.sleep(wait)
                 continue
             r.raise_for_status()  # exhausted -> HTTPError
