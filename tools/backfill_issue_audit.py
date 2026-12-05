@@ -550,8 +550,10 @@ def backfill_issue(
     slug = generate_issue_slug(issue.title)
     audit_dir = get_audit_dir(issue, repo_root)
 
-    # Check existing
-    if audit_dir.exists():
+    # Check existing: read once, before the mkdir below, so a dry run and a
+    # real run report the same status (#3131)
+    existed = audit_dir.exists()
+    if existed:
         if skip_existing:
             return BackfillResult(
                 issue_number=issue.number,
@@ -621,7 +623,7 @@ def backfill_issue(
             message="No files needed updating",
         )
 
-    status = "created" if not audit_dir.exists() or dry_run else "updated"
+    status = "updated" if existed else "created"
     return BackfillResult(
         issue_number=issue.number,
         slug=slug,
