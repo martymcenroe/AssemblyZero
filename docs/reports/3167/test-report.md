@@ -29,4 +29,4 @@ Both new files with `test_fleet_remove_claude_key.py` whole, `test_fleet_ops_lou
 
 ## Full unit suite
 
-SUITE_PENDING
+Run by the lander after rebasing the branch onto origin/main `9ec89d87`, in the worktree (`rootdir: /home/mcwiz/Projects/AssemblyZero-3167`), log `full-suite.txt`: 18071 passed, 0 failed, 66 skipped, 7 deselected, 6 xfailed, 39 warnings in 667.12s (0:11:07).
