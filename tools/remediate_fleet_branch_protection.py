@@ -49,7 +49,10 @@ if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from _branch_protection import REQUIRED_STATUS_CHECKS_STRICT
+from _branch_protection import (
+    REQUIRED_CHECK_CONTEXT_FRAGMENT,
+    REQUIRED_STATUS_CHECKS_STRICT,
+)
 from _pat_session import classic_pat_session
 
 from assemblyzero.core import alert
@@ -164,13 +167,33 @@ def get_current_protection(repo: str, default_branch: str, pat: str) -> dict | N
     return r.json()
 
 
+def _required_contexts(rsc: dict) -> list[str]:
+    """The required checks' contexts by name: `contexts`, then `checks[].context`.
+
+    GitHub reports a required check under either list; only `str` values are
+    kept, in that order, a repeat dropped (#3224).
+    """
+    names: list[str] = []
+    candidates = list(rsc.get("contexts") or [])
+    candidates += [c.get("context") for c in (rsc.get("checks") or []) if isinstance(c, dict)]
+    for name in candidates:
+        if isinstance(name, str) and name not in names:
+            names.append(name)
+    return names
+
+
 def summarize_protection(prot: dict | None) -> dict[str, Any]:
-    """Reduce a protection blob to the fields the policy bar cares about."""
+    """Reduce a protection blob to the fields the policy bar cares about.
+
+    The summary carries the required contexts by name, so `diff_lines` can
+    check that the issue-reference check is the one required (#3224).
+    """
     if prot is None:
         return {
             "protected": False,
             "required_reviews": None,
             "has_status_checks": False,
+            "required_contexts": [],
             "enforce_admins": False,
             "allow_force_pushes": False,
             "allow_deletions": False,
@@ -186,6 +209,7 @@ def summarize_protection(prot: dict | None) -> dict[str, Any]:
         "has_status_checks": bool(
             (rsc.get("contexts") or []) or (rsc.get("checks") or [])
         ),
+        "required_contexts": _required_contexts(rsc),
         "enforce_admins": bool(enforce.get("enabled")) if isinstance(enforce, dict) else False,
         "allow_force_pushes": bool(afp.get("enabled")) if isinstance(afp, dict) else False,
         "allow_deletions": bool(adel.get("enabled")) if isinstance(adel, dict) else False,
@@ -203,6 +227,17 @@ def diff_lines(summary: dict[str, Any]) -> list[str]:
     if not summary["has_status_checks"]:
         deltas.append(
             "required_status_checks: NONE -> [pr-sentinel / issue-reference]"
+        )
+    elif not any(
+        REQUIRED_CHECK_CONTEXT_FRAGMENT in ctx
+        for ctx in (summary.get("required_contexts") or [])
+    ):
+        # #3224: a required check that is not the issue-reference one is not
+        # compliant; a summary without the key fails closed.
+        deltas.append(
+            f"required_status_checks: {summary.get('required_contexts')!r} -> "
+            "[pr-sentinel / issue-reference] "
+            f"(no required check contains {REQUIRED_CHECK_CONTEXT_FRAGMENT!r})"
         )
     if not summary["enforce_admins"]:
         deltas.append(f"enforce_admins: {summary['enforce_admins']} -> True")
