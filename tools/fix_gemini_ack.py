@@ -17,15 +17,21 @@ Auth: the `gh` CLI's fine-grained PAT throughout (GEMINI.md is a regular file --
 no `workflow` scope, no classic PAT). Cerberus auto-approves each PR after
 pr-sentinel passes (No-Issue exemption, operator-authorized fleet cleanup).
 
-Dry-run by default. Mutating the fleet requires --apply. Operator-run.
+Dry-run by default: the dry run fetches each target's GEMINI.md and prints the
+number of lines the cut removes and a unified diff of it. --apply opens one PR
+per repo and merges none. --apply --merge waits for each PR (the one it opens,
+or the one an earlier --apply left open on the same branch) and squash-merges
+it. A cut over MAX_CUT_LINES lines refuses that repo (#3167). Operator-run.
 
 Usage:
-    poetry run python tools/fix_gemini_ack.py --fleet            # preview
-    poetry run python tools/fix_gemini_ack.py --repo NAME        # preview one
-    poetry run python tools/fix_gemini_ack.py --fleet --apply    # do it
+    poetry run python tools/fix_gemini_ack.py --fleet                  # preview
+    poetry run python tools/fix_gemini_ack.py --repo NAME              # preview one
+    poetry run python tools/fix_gemini_ack.py --fleet --apply          # open PRs, merge none
+    poetry run python tools/fix_gemini_ack.py --fleet --apply --merge  # merge, after reviewing one PR
 """
 import argparse
 import base64
+import difflib
 import re
 import subprocess
 import sys
@@ -56,10 +62,17 @@ NO_ISSUE = (
 )
 
 # Matches the handshake section from its header (e.g. "## 1. Session
-# Initialization (The Handshake)") up to the next markdown header or EOF.
+# Initialization (The Handshake)") up to the next markdown header or EOF. When
+# the section is the file's last, the match runs to EOF, so a cut is bounded by
+# MAX_CUT_LINES (#3167).
 HANDSHAKE_RE = re.compile(
     r"(?ms)^#{1,6}[ \t]*\d*\.?[ \t]*Session Initialization.*?(?=^#{1,6}[ \t]|\Z)"
 )
+MAX_CUT_LINES = 40  # the issue's figure: a cut removing more lines refuses the repo (#3167)
+
+
+class CutTooLargeError(ValueError):
+    """The handshake cut would remove more than MAX_CUT_LINES lines; the repo is refused."""
 
 
 def strip_handshake(text: str) -> str:
@@ -72,6 +85,23 @@ def strip_handshake(text: str) -> str:
 def needs_fix(text: str | None) -> bool:
     """True iff GEMINI.md exists and still carries the handshake section."""
     return text is not None and HANDSHAKE_RE.search(text) is not None
+
+
+def plan_cut(repo: str, text: str) -> tuple[str, int]:
+    """Return the text after the cut and the number of lines it removes.
+
+    Raises CutTooLargeError when the cut would remove more than MAX_CUT_LINES
+    lines (#3167). The count is the file's lines before minus after, so the
+    blank lines ``strip_handshake`` collapses count too.
+    """
+    fixed = strip_handshake(text)
+    removed = len(text.splitlines()) - len(fixed.splitlines())
+    if removed > MAX_CUT_LINES:
+        raise CutTooLargeError(
+            f"{repo}: the handshake cut would remove {removed} lines, over the "
+            f"{MAX_CUT_LINES}-line bound; refused, nothing changed"
+        )
+    return fixed, removed
 
 
 def _gh_token() -> str:
@@ -110,6 +140,14 @@ def _run(cmd: list[str], cwd: str | None = None) -> subprocess.CompletedProcess:
             f"command failed ({r.returncode}): {' '.join(cmd)}\n{r.stderr.strip()}"
         )
     return r
+
+
+def find_open_pr(full: str) -> str:
+    """The URL of the open PR on BRANCH in ``full``, or "" when there is none."""
+    return _run([
+        "gh", "pr", "list", "--repo", full, "--head", BRANCH, "--state", "open",
+        "--json", "url", "--jq", ".[0].url // empty",
+    ]).stdout.strip()
 
 
 def get_gemini_md(repo: str, token: str) -> str | None:
@@ -197,19 +235,43 @@ def _wait_mergeable(repo: str, pr_number: str, token: str) -> str:
     raise TimeoutError(msg)
 
 
-def fix_repo(repo: str, token: str, apply: bool) -> str:
-    """Strip the handshake from one repo's GEMINI.md. Returns a status line."""
+def fix_repo(repo: str, token: str, apply: bool, merge: bool = False) -> str:
+    """Strip the handshake from one repo's GEMINI.md. Returns a status line.
+
+    The dry run returns the removed-line count and a unified diff. With
+    ``apply`` it opens a PR, or reuses the one an earlier ``--apply`` left open
+    on BRANCH, and merges it only when ``merge`` is true (#3167). A cut over
+    MAX_CUT_LINES raises CutTooLargeError before anything is cloned.
+    """
+    text = get_gemini_md(repo, token)
+    if text is None:
+        return f"{repo}: no GEMINI.md (skipped)"
+    fixed, removed = plan_cut(repo, text)
+    if fixed == text:
+        return f"{repo}: no handshake section (skipped)"
     if not apply:
-        return f"{repo}: WOULD strip handshake/ACK from GEMINI.md"
+        diff = difflib.unified_diff(
+            text.splitlines(), fixed.splitlines(),
+            fromfile=f"{repo}/GEMINI.md (main)",
+            tofile=f"{repo}/GEMINI.md (after the cut)",
+            lineterm="", n=1,
+        )
+        return f"{repo}: WOULD remove {removed} line(s) from GEMINI.md\n" + "\n".join(diff)
 
     full = f"{GITHUB_USER}/{repo}"
+    pr_url = find_open_pr(full)
+    if pr_url:
+        if not merge:
+            return f"{repo}: PR already open at {pr_url}; not merged"
+        return _merge_pr(repo, full, pr_url, token)
+
     with tempfile.TemporaryDirectory() as td:
         _run(["gh", "repo", "clone", full, td, "--", "--depth", "1"])
         gm = Path(td) / "GEMINI.md"
         if not gm.exists():
             return f"{repo}: no GEMINI.md (skipped)"
         text = gm.read_text(encoding="utf-8")
-        fixed = strip_handshake(text)
+        fixed, _removed = plan_cut(repo, text)  # the clone is what is pushed
         if fixed == text:
             return f"{repo}: no handshake section (skipped)"
         gm.write_text(fixed, encoding="utf-8")
@@ -233,6 +295,16 @@ def fix_repo(repo: str, token: str, apply: bool) -> str:
             "--base", "main", "--title", PR_TITLE, "--body", pr_body,
         ]).stdout.strip()
 
+    if not merge:
+        return (
+            f"{repo}: opened {pr_url}; not merged "
+            "(review it, then re-run with --apply --merge)"
+        )
+    return _merge_pr(repo, full, pr_url, token)
+
+
+def _merge_pr(repo: str, full: str, pr_url: str, token: str) -> str:
+    """Wait for ``pr_url`` to become mergeable, refuse a stuck state, squash-merge it."""
     pr_number = pr_url.rstrip("/").rsplit("/", 1)[-1]
     state = _wait_mergeable(repo, pr_number, token)
     if state not in ("clean", "unstable"):
@@ -249,9 +321,16 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--fleet", action="store_true", help="all user-owned repos")
     ap.add_argument(
         "--apply", action="store_true",
-        help="actually clone/edit/PR/merge (default: dry-run preview)",
+        help="clone/edit/push and open one PR per repo (default: dry-run preview)",
+    )
+    ap.add_argument(
+        "--merge", action="store_true",
+        help="with --apply, wait for each PR to become mergeable and squash-merge "
+             "it; without it no PR is merged",
     )
     args = ap.parse_args(argv)
+    if args.merge and not args.apply:
+        ap.error("--merge requires --apply")
     token = _gh_token()
 
     if args.repo:
@@ -273,7 +352,7 @@ def main(argv: list[str] | None = None) -> int:
     failed_repos: list[str] = []
     for repo in targets:
         try:
-            print("  " + fix_repo(repo, token, args.apply))
+            print("  " + fix_repo(repo, token, args.apply, args.merge))
         except Exception as e:  # noqa: BLE001 -- isolate per-repo failures
             failures += 1
             failed_repos.append(repo)
@@ -287,7 +366,15 @@ def main(argv: list[str] | None = None) -> int:
             )
 
     if not args.apply:
-        print(f"\nDry-run only. Re-run with --apply to land {len(targets)} PR(s).")
+        print(
+            f"\nDry-run only. Re-run with --apply to open {len(targets)} PR(s); "
+            "nothing is merged without --merge."
+        )
+    elif not args.merge:
+        print(
+            "\nPRs opened, none merged. Review one diff, then re-run with "
+            "--apply --merge to merge them."
+        )
     print(f"\nDone. {failures} failure(s).")
     if failures:
         print(

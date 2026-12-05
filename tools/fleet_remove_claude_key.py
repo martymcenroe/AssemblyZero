@@ -39,6 +39,9 @@ Usage:
 
 Dry-run is the default: prints the per-repo plan and the exact resulting
 JSON, takes no action. `--apply` mutates.
+
+A --repos list longer than --limit (default MAX_REPOS_PER_RUN) is refused whole
+with exit 2: no repo is processed and nothing is dropped silently (#3177).
 """
 from __future__ import annotations
 
@@ -342,7 +345,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="Comma-separated owner-less repo names to sweep")
     parser.add_argument("--apply", action="store_true",
                         help="Mutate. Default is dry-run: print plan, take no action.")
-    parser.add_argument("--limit", type=int, default=MAX_REPOS_PER_RUN)
+    parser.add_argument("--limit", type=int, default=MAX_REPOS_PER_RUN,
+                        help="Refuse the run (exit 2) when --repos names more repos than this.")
     args = parser.parse_args(argv)
 
     repos = [r.strip() for r in args.repos.split(",") if r.strip()]
@@ -355,7 +359,19 @@ def main(argv: list[str] | None = None) -> int:
             consequence="sweep aborted with exit code 2",
         )
         return 2
-    repos = repos[: args.limit]
+    if len(repos) > args.limit:
+        msg = (
+            f"Refusing: {len(repos)} repos given, the cap is {args.limit}; "
+            f"no repo was processed. Split the list into runs of at most {args.limit}."
+        )
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert.alert_operator(
+            what="validate --repos length for fleet_remove_claude_key",
+            where="tools/fleet_remove_claude_key.py main",
+            cause=msg,
+            consequence="sweep aborted with exit code 2",
+        )
+        return 2
 
     mode = "APPLY" if args.apply else "DRY-RUN"
     print(f"fleet_remove_claude_key [{mode}] key={args.key} over {len(repos)} repo(s)")
