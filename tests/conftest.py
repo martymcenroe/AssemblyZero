@@ -62,7 +62,34 @@ def pytest_sessionstart(session):
     checkout and the start directory (#4161, #4202), and the placeholder
     folders off the drive root (#4705) before any test runs, arm the refusal
     of every write into a fake absolute root (#4706), and arm the refusal of
-    unit-test reads of ~/.assemblyzero/workflow_state (#4288)."""
+    unit-test reads of ~/.assemblyzero/workflow_state (#4288).
+
+    First of all, before collection imports a module that reads the home
+    directory, the run and every process it starts are moved off the
+    operator's alert channel (#4948, tests/alert_isolation.py): a stand-in
+    home without the alerts log, no AWS credentials, and a sitecustomize
+    that blocks SES in every child Python process.
+
+    Once per process tree: when an earlier session already installed it, here
+    or in the pytest run that started this one, it is inherited and left
+    alone. A second call with a stand-in session (test_drive_root_guard.py)
+    neither re-installs nor removes it, and a nested suite that set its own
+    HOME keeps it instead of getting a stand-in linked into the real home.
+    A first install that fails stops the run, naming #4948."""
+    from tests import alert_isolation
+
+    if alert_isolation.ALERT_DIR_ENV not in os.environ:
+        try:
+            previous = alert_isolation.install(
+                session.config._tmp_path_factory.mktemp("alert-isolation")
+            )
+        except Exception as exc:
+            raise RuntimeError(
+                "#4948: the alert isolation could not be installed, so the run "
+                f"stops before a test can reach the operator's alert channel: {exc!r}"
+            ) from exc
+        session.config._alert_isolation_restore = previous
+
     from tests import drive_root_guard, fake_root_guard, home_state_guard
     from tests.checkout_telemetry_guard import GUARDED_FILES
 
@@ -154,6 +181,12 @@ def pytest_sessionfinish(session, exitstatus):
 
     fake_root_guard.fail_session_on_leaks(session)
     home_state_guard.fail_session_on_reads(session)
+
+    previous = getattr(session.config, "_alert_isolation_restore", None)
+    if previous is not None:
+        from tests import alert_isolation
+
+        alert_isolation.restore(previous)
 
 
 _MODULE_SNAPSHOT_KEYS = [
