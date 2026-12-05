@@ -7,7 +7,7 @@ and `main()` run in process with nothing patched but the tool's `ROOT`,
 fixture records alerts; nothing is sent. Test (g) runs the real audit on the
 live tree. Logs are in `data/scratch-2026-12-04-d57/` in the primary checkout.
 
-Full unit suite: SUITE_PENDING.
+Full unit suite: 17883 passed, 66 skipped, 7 deselected, 6 xfailed, 0 failed (1486.60s), run by the lander after rebasing onto origin/main `488d97d8` (PR #5051, D56) with `PYTHONUNBUFFERED=1 poetry --directory <worktree> run pytest --rootdir <worktree> <worktree>/tests/unit/`, rootdir the worktree, log `full-suite.txt`. It is the first run of the cross-module audit over D56's new test file; the live-tree gate passed.
 
 ## New test file
 
