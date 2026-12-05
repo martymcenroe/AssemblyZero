@@ -18,13 +18,17 @@ Modes:
   --merge-up     LOCKED STEPS: clean all projects, then merge to master, then sync to Projects level
   --restore      Restore from backup
   --repair       Fix invalid JSON by deleting broken project files (inheritance kicks in)
+  --clean, --merge-up, --restore and --repair only preview unless --apply is given (#3108)
 
 Usage:
   poetry run python tools/assemblyzero-permissions.py --audit --project Aletheia
-  poetry run python tools/assemblyzero-permissions.py --clean --project AssemblyZero --dry-run
+  poetry run python tools/assemblyzero-permissions.py --clean --project AssemblyZero
+  poetry run python tools/assemblyzero-permissions.py --clean --project AssemblyZero --apply
   poetry run python tools/assemblyzero-permissions.py --quick-check --project Aletheia
   poetry run python tools/assemblyzero-permissions.py --merge-up --all-projects
+  poetry run python tools/assemblyzero-permissions.py --merge-up --all-projects --apply
   poetry run python tools/assemblyzero-permissions.py --repair --all-projects
+  poetry run python tools/assemblyzero-permissions.py --repair --all-projects --apply
 """
 from __future__ import annotations
 
@@ -284,7 +288,7 @@ def repair_settings(dry_run: bool = True) -> dict:
 
     if dry_run:
         print(f"Would repair: {len([p for l, p in results['invalid'] if get_settings_level(Path(p)) != 'master' or Path(p).with_suffix('.local.json.bak').exists()])} files")
-        print("\nRun without --dry-run to apply repairs.")
+        print("\nPreview only: run again with --apply to repair.")
     else:
         print(f"Repaired: {len(results['repaired'])} files")
         if results['failed']:
@@ -656,6 +660,7 @@ def clean_project(project_name: str, dry_run: bool = True) -> dict:
                 print(f"  [{reason}] {perm[:60]}...")
             if len(audit['session_vends']) > 5:
                 print(f"  ... and {len(audit['session_vends']) - 5} more")
+        print("Preview only: run again with --apply to clean.")
         return {"removed": removed_vends, "removed_from_deny": removed_protected,
                 "kept": len(new_allow), "dry_run": True}
 
@@ -702,7 +707,10 @@ def quick_check(project_name: str) -> int:
 
     if vend_count > 5:
         print(f"Session vends detected: {vend_count}")
-        print(f"Consider: poetry run python tools/assemblyzero-permissions.py --clean --project {project_name}")
+        print(
+            f"Consider: poetry run python tools/assemblyzero-permissions.py --clean --project {project_name}"
+            " (previews; add --apply to write)"
+        )
         return 1
 
     print(f"Permissions OK: {audit['total_allow']} total, {vend_count} vends (threshold: 5)")
@@ -716,7 +724,10 @@ def merge_up(projects: list[str], dry_run: bool = True) -> dict:
     Only merges patterns that are:
     - NOT already in master
     - NOT session vends
-    - Ideally reusable patterns (wildcards, Skills, etc.)
+    - Recognised by is_reusable_pattern (wildcards, Skills, etc.)
+
+    A permission that is neither a vend nor a recognised reusable pattern is
+    listed for the operator to promote by hand, never merged (#3110).
 
     Returns dict with merge statistics.
     """
@@ -733,6 +744,7 @@ def merge_up(projects: list[str], dry_run: bool = True) -> dict:
     to_merge_allow = {}  # permission -> (source_project, category)
     to_merge_deny = {}
     skipped_vends = []
+    held_unclear = []  # (permission, source_project): listed, never merged (#3110)
 
     for project in projects:
         settings_path = get_project_settings_path(project)
@@ -756,7 +768,7 @@ def merge_up(projects: list[str], dry_run: bool = True) -> dict:
         for perm in project_allow:
             if perm in master_allow:
                 continue  # Already in master
-            if perm in to_merge_allow:
+            if perm in to_merge_allow or any(perm == held for held, _ in held_unclear):
                 continue  # Already collected from another project
 
             # Check if it's a vend (skip vends)
@@ -770,9 +782,9 @@ def merge_up(projects: list[str], dry_run: bool = True) -> dict:
             if is_reuse:
                 to_merge_allow[perm] = (project, category)
             else:
-                # Not clearly reusable, but not a vend either
-                # Include with "unclear" category - user can review
-                to_merge_allow[perm] = (project, "unclear")
+                # Not clearly reusable, but not a vend either: keep it local and
+                # list it for the operator to promote by hand (#3110)
+                held_unclear.append((perm, project))
 
         # Check deny list (simpler - just merge unique entries)
         for perm in project_deny:
@@ -822,6 +834,14 @@ def merge_up(projects: list[str], dry_run: bool = True) -> dict:
             print(f"  ... and {len(skipped_vends) - 3} more")
     print()
 
+    print(f"### Not merged, unclassified (promote by hand): {len(held_unclear)}")
+    if held_unclear:
+        for perm, proj in held_unclear:
+            print(f"  [{proj}] {perm}")
+    else:
+        print("  (none)")
+    print()
+
     if dry_run:
         # Preview what clean/dedupe would do
         preview_allow = list(master_allow) + list(to_merge_allow.keys())
@@ -834,10 +854,12 @@ def merge_up(projects: list[str], dry_run: bool = True) -> dict:
             print(f"Would clean: -{vends_in_master} vends from master")
         if dupes_count:
             print(f"Would dedupe: -{dupes_count} duplicates")
+        print("Preview only: run again with --apply to merge.")
         return {
             "merged_allow": len(to_merge_allow),
             "merged_deny": len(to_merge_deny),
             "skipped_vends": len(skipped_vends),
+            "held_unclear": len(held_unclear),
             "dry_run": True
         }
 
@@ -847,6 +869,7 @@ def merge_up(projects: list[str], dry_run: bool = True) -> dict:
             "merged_allow": 0,
             "merged_deny": 0,
             "skipped_vends": len(skipped_vends),
+            "held_unclear": len(held_unclear),
             "dry_run": False
         }
 
@@ -914,6 +937,7 @@ def merge_up(projects: list[str], dry_run: bool = True) -> dict:
         "merged_allow": len(to_merge_allow),
         "merged_deny": len(to_merge_deny),
         "skipped_vends": len(skipped_vends),
+        "held_unclear": len(held_unclear),
         "cleaned_vends": len(removed_vends),
         "cleaned_from_deny": len(removed_from_deny),
         "duplicates_removed": duplicates_removed,
@@ -946,10 +970,19 @@ def main():
                        help="Project name (e.g., Aletheia)")
     parser.add_argument("--all-projects", action="store_true",
                        help="Apply to all projects")
-    parser.add_argument("--dry-run", "-n", action="store_true",
-                       help="Show what would be done without modifying files")
+    # #3108: a run with no flag previews; only --apply writes. --dry-run stays
+    # as the default's spelling and cannot be paired with --apply.
+    write_group = parser.add_mutually_exclusive_group()
+    write_group.add_argument("--dry-run", "-n", action="store_true",
+                             help="Preview only (the default)")
+    write_group.add_argument("--apply", action="store_true",
+                             help="Write the changes; without it --clean, --merge-up, "
+                                  "--restore and --repair only preview")
 
     args = parser.parse_args()
+    if args.apply and (args.audit or args.quick_check):
+        parser.error("--apply is not accepted with --audit or --quick-check: they write nothing")
+    dry_run = not args.apply
 
     # Execute mode
     try:
@@ -984,7 +1017,7 @@ def main():
             else:
                 parser.error("--clean requires --project or --all-projects")
             for project in targets:
-                res = clean_project(project, dry_run=args.dry_run)
+                res = clean_project(project, dry_run=dry_run)
                 if "error" in res:
                     cause = res["error"]
                     print(f"ERROR: {cause}", file=sys.stderr)
@@ -1015,7 +1048,7 @@ def main():
             print("Step 1: Clean all projects (locked step)")
             print("=" * 60)
             for project in projects:
-                res = clean_project(project, dry_run=args.dry_run)
+                res = clean_project(project, dry_run=dry_run)
                 if "error" in res:
                     cause = res["error"]
                     print(f"ERROR: {cause}", file=sys.stderr)
@@ -1030,7 +1063,7 @@ def main():
             print("\n" + "=" * 60)
             print("Step 2: Merge up to master")
             print("=" * 60)
-            result = merge_up(projects, dry_run=args.dry_run)
+            result = merge_up(projects, dry_run=dry_run)
             if "error" in result:
                 cause = result["error"]
                 if not result.get("alerted"):
@@ -1058,11 +1091,15 @@ def main():
                     consequence="restore aborted with exit 1",
                 )
                 sys.exit(1)
-            shutil.copy(backup_path, settings_path)
-            print(f"Restored {settings_path} from backup")
+            if dry_run:
+                print(f"Would restore {settings_path} from {backup_path}")
+                print("Preview only: run again with --apply to restore.")
+            else:
+                shutil.copy(backup_path, settings_path)
+                print(f"Restored {settings_path} from backup")
 
         elif args.repair:
-            result = repair_settings(dry_run=args.dry_run)
+            result = repair_settings(dry_run=dry_run)
             if result['failed']:
                 sys.exit(1)
     except _AlertedPermissionsError:

@@ -163,7 +163,7 @@ Run these commands simultaneously in a single message with multiple Bash tool ca
 
 6. **Permission Check** (Full mode only) - If the permission quick-check returned exit code 1:
    - Report: "Stale permissions detected in settings.local.json"
-   - Suggest: "Run `poetry run python tools/assemblyzero-permissions.py --clean --project {{PROJECT_NAME}}` to clean"
+   - Suggest: "Run `poetry run python tools/assemblyzero-permissions.py --clean --project {{PROJECT_NAME}}` to preview the clean, then add `--apply` to write it"
 
 ## Phase 3: Session Log
 

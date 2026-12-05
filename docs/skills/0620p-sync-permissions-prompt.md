@@ -54,7 +54,7 @@ Claude will:
 1. Run dry-run first: `--clean --all-projects --dry-run`
 2. Show what would be removed
 3. Ask for confirmation: "Remove N one-time permissions? (y/n)"
-4. If confirmed, run actual clean
+4. If confirmed, run actual clean: `--clean --all-projects --apply`
 5. Report results
 
 ### Audit Specific Project
