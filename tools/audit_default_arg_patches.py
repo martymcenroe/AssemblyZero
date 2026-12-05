@@ -16,7 +16,10 @@ A patch is only vacuous when ALL THREE hold, and the check demands all three:
 
   1. the patched module itself captures that name as a function default;
   2. some call site invokes the capturing function WITHOUT passing it, so the
-     frozen default is what actually gets used;
+     frozen default is what actually gets used. The call site may be in any
+     file under the source directories, not only the defining module (#3114):
+     one index of every call there, keyed by the called name alone, is built
+     once. Calls inside the test directories are not indexed;
   3. a test patches the name at module level.
 
 Dropping condition 2 is what makes this class of audit useless. A first cut of
@@ -52,6 +55,18 @@ from assemblyzero.core import alert
 
 SOURCE_DIRS = ("assemblyzero", "tools")
 TEST_DIRS = ("tests",)
+
+# Findings the code already neutralises another way, keyed by
+# (test_file, patch_target). Each is listed among the suspects with its reason,
+# never dropped, and does not set the exit code. An entry with no live finding
+# behind it fails tests/unit/test_audit_default_arg_patches_cross_module_3114.py.
+REVIEWED: dict[tuple[str, str], str] = {
+    ("tests/home_state_guard.py", "age_meter.AGE_METER_STATE_PATH"): (
+        "the guard also sets load_age_meter_state.__defaults__ and "
+        "save_age_meter_state.__defaults__ to the same path, so the frozen "
+        "defaults point under the test's own folder too"
+    ),
+}
 
 
 def module_dotted_name(path: Path) -> str:
@@ -115,37 +130,30 @@ def parameter_for_default(
     return None
 
 
-def calls_omitting(
-    tree: ast.AST, function: str, parameter: str, index: int
-) -> list[int]:
-    """Lines calling `function` WITHOUT supplying `parameter`.
+def call_name(node: ast.Call) -> str | None:
+    """The called name: `f(...)` and `mod.f(...)` both give `f`."""
+    target = node.func
+    if isinstance(target, ast.Name):
+        return target.id
+    if isinstance(target, ast.Attribute):
+        return target.attr
+    return None
+
+
+def call_omits(node: ast.Call, parameter: str, index: int) -> bool:
+    """Does this call leave `parameter` to its default?
 
     A call supplies it by keyword, by `**kwargs` (which might carry it), or by
     having enough positional arguments to reach `index`. Anything else omits it,
     and therefore uses the frozen default.
     """
-    omitting: list[int] = []
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        target = node.func
-        name = (
-            target.id if isinstance(target, ast.Name)
-            else target.attr if isinstance(target, ast.Attribute)
-            else None
-        )
-        if name != function:
-            continue
-        if any(kw.arg == parameter for kw in node.keywords):
-            continue
-        if any(kw.arg is None for kw in node.keywords):
-            continue  # **kwargs could carry it
-        if any(isinstance(a, ast.Starred) for a in node.args):
-            continue  # *args could reach it
-        if len(node.args) > index:
-            continue  # a positional argument lands on it
-        omitting.append(node.lineno)
-    return omitting
+    if any(kw.arg == parameter for kw in node.keywords):
+        return False
+    if any(kw.arg is None for kw in node.keywords):
+        return False  # **kwargs could carry it
+    if any(isinstance(a, ast.Starred) for a in node.args):
+        return False  # *args could reach it
+    return len(node.args) <= index  # more would land a positional on it
 
 
 _PATCH_STR = re.compile(r"""patch\(\s*["']([\w.]+)["']""")
@@ -185,8 +193,12 @@ def _module_matches(patch_target: str, dotted: str) -> bool:
 def scan_sources(source_dirs: tuple[str, ...] | None = None) -> dict[str, dict]:
     """{dotted_module: {captured_name: {"functions": [...], "frozen": [...]}}}.
 
-    "frozen" lists (function, parameter, lines) where a call omits the argument
-    and therefore uses the captured default.
+    "frozen" has one entry per (function, parameter, calling file) where a call
+    omits the argument and therefore uses the captured default:
+    {"function", "parameter", "file", "lines"}, sorted by file. The calls are
+    looked for in every file under the source directories, not only the
+    defining module (#3114), matched by the called name alone, so a function of
+    the same name in another module counts as a caller.
     """
     # Resolved at CALL time, never captured as a default -- this script hunts
     # exactly that trap, and its own first cut fell into it: `SOURCE_DIRS` as a
@@ -194,7 +206,11 @@ def scan_sources(source_dirs: tuple[str, ...] | None = None) -> dict[str, dict]:
     # nothing, and the positive fixture failed for that reason rather than for
     # the reason it was written. The tool must not contain the defect it names.
     source_dirs = SOURCE_DIRS if source_dirs is None else source_dirs
-    index: dict[str, dict] = {}
+
+    # Pass 1: parse every module, keep each that captures a default, and index
+    # every call by its called name.
+    capturing: list[tuple[Path, ast.AST, dict[str, list[str]]]] = []
+    calls: dict[str, list[tuple[str, ast.Call]]] = {}
     for directory in source_dirs:
         base = ROOT / directory
         if not base.is_dir():
@@ -208,27 +224,41 @@ def scan_sources(source_dirs: tuple[str, ...] | None = None) -> dict[str, dict]:
                 raise RuntimeError(
                     f"cannot parse source module {path}: {type(exc).__name__}: {exc}"
                 ) from exc
+            relative = str(path.relative_to(ROOT)).replace("\\", "/")
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call):
+                    name = call_name(node)
+                    if name is not None:
+                        calls.setdefault(name, []).append((relative, node))
             captured = captured_defaults(tree)
-            if not captured:
-                continue
-            dotted = module_dotted_name(path)
-            for name, functions in captured.items():
-                frozen = []
-                for function in sorted(set(functions)):
-                    resolved = parameter_for_default(tree, function, name)
-                    if resolved is None:
-                        continue
-                    parameter, position = resolved
-                    lines = calls_omitting(tree, function, parameter, position)
-                    if lines:
-                        frozen.append(
-                            {"function": function, "parameter": parameter,
-                             "lines": lines}
-                        )
-                index.setdefault(dotted, {})[name] = {
-                    "functions": sorted(set(functions)),
-                    "frozen": frozen,
-                }
+            if captured:
+                capturing.append((path, tree, captured))
+
+    # Pass 2: ask the omission question of every indexed call of the name.
+    index: dict[str, dict] = {}
+    for path, tree, captured in capturing:
+        dotted = module_dotted_name(path)
+        for name, functions in captured.items():
+            frozen = []
+            for function in sorted(set(functions)):
+                resolved = parameter_for_default(tree, function, name)
+                if resolved is None:
+                    continue
+                parameter, position = resolved
+                by_file: dict[str, list[int]] = {}
+                for file, node in calls.get(function, ()):
+                    if call_omits(node, parameter, position):
+                        by_file.setdefault(file, []).append(node.lineno)
+                for file in sorted(by_file):
+                    frozen.append(
+                        {"function": function, "parameter": parameter,
+                         "file": file, "lines": sorted(by_file[file])}
+                    )
+            frozen.sort(key=lambda entry: (entry["file"], entry["function"]))
+            index.setdefault(dotted, {})[name] = {
+                "functions": sorted(set(functions)),
+                "frozen": frozen,
+            }
     return index
 
 
@@ -240,9 +270,12 @@ def audit(
 
     A FINDING is a patch that cannot work: the module captures the name AND a
     call omits it. A SUSPECT captures the name but every call passes it, so the
-    patch is live today and one refactor away from not being.
+    patch is live today and one refactor away from not being. A finding whose
+    (test_file, patch_target) is a key of `REVIEWED` is a suspect instead, with
+    a "reviewed" key holding the reason and its frozen call sites kept.
 
-    Both directory tuples resolve at CALL time. See `scan_sources`.
+    Both directory tuples, and `REVIEWED`, resolve at CALL time. See
+    `scan_sources`.
     """
     test_dirs = TEST_DIRS if test_dirs is None else test_dirs
     index = scan_sources(source_dirs)
@@ -271,7 +304,17 @@ def audit(
                         "captured_by": entry["functions"],
                         "frozen_call_sites": entry["frozen"],
                     }
-                    (findings if entry["frozen"] else suspects).append(record)
+                    if not entry["frozen"]:
+                        suspects.append(record)
+                        continue
+                    reason = REVIEWED.get(
+                        (record["test_file"], record["patch_target"])
+                    )
+                    if reason is None:
+                        findings.append(record)
+                    else:
+                        record["reviewed"] = reason
+                        suspects.append(record)
     return findings, suspects
 
 
@@ -303,7 +346,8 @@ def main(argv: list[str] | None = None) -> int:
                 for frozen in finding["frozen_call_sites"]:
                     print(
                         f"    frozen  : {frozen['function']}("
-                        f"{frozen['parameter']}=...) called without it at line(s) "
+                        f"{frozen['parameter']}=...) called without it at "
+                        f"{frozen['file']} line(s) "
                         f"{', '.join(str(n) for n in frozen['lines'])}"
                     )
                 print(
@@ -316,8 +360,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.suspects:
             print(
                 f"\n{len(suspects)} live patch(es) whose target is ALSO captured as "
-                f"a default.\nThese work today because every call passes the "
-                f"argument explicitly."
+                f"a default.\nFor each one not marked reviewed, every call found in "
+                f"the source directories ({', '.join(SOURCE_DIRS)}) passes the "
+                f"argument;\ncalls in the test directories "
+                f"({', '.join(TEST_DIRS)}) are not counted."
             )
             for suspect in suspects:
                 print(
@@ -325,6 +371,8 @@ def main(argv: list[str] | None = None) -> int:
                     f"{suspect['patch_target']} "
                     f"(captured by {', '.join(suspect['captured_by'])})"
                 )
+                if "reviewed" in suspect:
+                    print(f"    reviewed: {suspect['reviewed']}")
 
         return 1 if findings else 0
     except Exception as exc:  # noqa: BLE001

@@ -22,7 +22,7 @@ TOOLS = Path(__file__).resolve().parents[2] / "tools"
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
-import audit_default_arg_patches as audit_mod  # noqa: E402
+import audit_default_arg_patches as audit_mod
 
 
 @pytest.fixture
