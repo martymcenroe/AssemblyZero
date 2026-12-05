@@ -39,7 +39,7 @@ class _Recorder:
     def __init__(self) -> None:
         self.calls: list[dict] = []
 
-    def put_item(self, Item):  # noqa: N803 - boto3's keyword
+    def put_item(self, Item):  # boto3's keyword
         self.calls.append(Item)
 
 

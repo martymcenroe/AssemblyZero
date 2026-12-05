@@ -45,7 +45,7 @@ class _Recorder:
         self.calls: list[dict] = []
         self.items: dict[tuple[str, str], dict] = {}
 
-    def put_item(self, Item):  # noqa: N803 - boto3's keyword
+    def put_item(self, Item):  # boto3's keyword
         self.calls.append(Item)
         self.items[(Item["pk"], Item["sk"])] = Item
 
@@ -150,8 +150,9 @@ def test_usage_log_sk_is_stable_and_per_line(tmp_path):
     for sk in first:
         _assert_sk_shape(sk, TS)
     line1 = USAGE_TWO_LINES.splitlines()[0]
+    # Source tag, file name, line number and line, joined by newlines.
     digest = hashlib.sha256(
-        "\n".join(["backfill:usage-log", "usage.log", "1", line1]).encode("utf-8")
+        f"backfill:usage-log\nusage.log\n1\n{line1}".encode()
     ).hexdigest()[:12]
     assert first[0] == f"EVENT#{TS}#{digest}"
 
