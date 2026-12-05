@@ -51,4 +51,4 @@ No version bump (0.1.0, as earlier batches).
 
 ## Full suite
 
-SUITE_PENDING
+After the rebase on origin/main `63f9c24d`, `tests/unit/` in the worktree: 18087 passed, 0 failed, 66 skipped, 7 deselected, 6 xfailed, in 621.04s (`full-suite.txt`, rootdir the worktree).
