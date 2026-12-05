@@ -26,4 +26,4 @@ The same files plus `test_gh_retry.py`, `test_gh_actions_secret.py`, `test_batch
 
 ## Full unit suite
 
-SUITE_PENDING
+Run once by the lander after rebasing onto origin/main 8e4d6ced: `PYTHONUNBUFFERED=1 poetry --directory <worktree> run pytest --rootdir <worktree> <worktree>/tests/unit/`, rootdir the worktree, exit 0, log `full-suite.txt`: 17836 passed, 0 failed, 66 skipped, 7 deselected, 6 xfailed, 39 warnings in 927.66s.
