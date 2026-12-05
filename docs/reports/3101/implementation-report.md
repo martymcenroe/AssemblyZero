@@ -101,4 +101,8 @@ run.
 
 ## Full unit suite
 
-SUITE_PENDING
+17861 passed, 0 failed, 66 skipped, 7 deselected, 6 xfailed in 970.93s
+(0:16:10), exit 0, run by the lander after rebasing the branch onto origin/main
+`44c5a4ef`: `PYTHONUNBUFFERED=1 poetry --directory <worktree> run pytest
+--rootdir <worktree> <worktree>/tests/unit/`, rootdir the worktree, log
+`full-suite.txt` in `data/scratch-2026-12-04-d55/`.

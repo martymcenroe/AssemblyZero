@@ -11,7 +11,9 @@ after each dry run. Paths are invented (`/home/dev/...`, `C:\Users\dev\...`,
 `someone/...`). Logs are in `data/scratch-2026-12-04-d55/` in the primary
 checkout.
 
-Full unit suite: SUITE_PENDING
+Full unit suite: 17861 passed, 0 failed, 66 skipped, 7 deselected, 6 xfailed
+in 970.93s (0:16:10), exit 0, run by the lander after rebasing the branch onto
+origin/main `44c5a4ef`, rootdir the worktree, log `full-suite.txt`.
 
 ## New test file
 
