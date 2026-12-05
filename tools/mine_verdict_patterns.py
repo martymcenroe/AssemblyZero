@@ -10,7 +10,7 @@ Usage:
 Options:
     --lineage-dir PATH   Lineage root (default: docs/lineage/active)
     --min-occurrences N  Minimum times a pattern must appear (default: 2)
-    --dry-run            Print report without writing files
+    --dry-run            Print the report to stdout and write no file, even with --output
     --output PATH        Write report to file (default: stdout)
 """
 
@@ -33,6 +33,11 @@ from assemblyzero.core import alert
 #: Coverage percentage below which a verdict counts as low_coverage (#3193);
 #: the figure the report's distribution block always used.
 DEFAULT_COVERAGE_THRESHOLD = 95.0
+
+#: The uncategorized bucket's description (#3189): a fixed label, since its
+#: members share only that no classifier matched them; each member's own text
+#: stays in the pattern's examples.
+UNCATEGORIZED_DESCRIPTION = "Blocking issues no classifier matched"
 
 
 @dataclass
@@ -226,7 +231,7 @@ def classify_issue(text: str) -> list[tuple[str, str]]:
         if re.search(regex, text_lower):
             matches.append((category, description))
     if not matches:
-        matches.append(("uncategorized", text[:80]))
+        matches.append(("uncategorized", UNCATEGORIZED_DESCRIPTION))
     return matches
 
 
@@ -337,6 +342,19 @@ def _suggest_ponder_rule(category: str) -> str | None:
     return suggestions.get(category)
 
 
+def _recommendation_section(suggested_rule: str) -> str:
+    """Name the one Recommendations section a suggested rule files under (#3192).
+
+    Decided once, by how the rule begins, so a pattern cannot be listed under
+    two headings: ``"already"``, ``"not_fixable"`` or ``"candidate"``.
+    """
+    if suggested_rule.startswith("Already"):
+        return "already"
+    if suggested_rule.startswith("Not auto-fixable"):
+        return "not_fixable"
+    return "candidate"
+
+
 def format_report(
     verdicts: list[VerdictInfo],
     patterns: list[Pattern],
@@ -398,10 +416,18 @@ def format_report(
                 lines.append(f"- {ex}")
             lines.append("")
 
-    # Suggestions
-    fixable = [p for p in patterns if p.suggested_rule and "Already" not in (p.suggested_rule or "")]
-    already_fixed = [p for p in patterns if p.suggested_rule and "Already" in (p.suggested_rule or "")]
-    not_fixable = [p for p in patterns if p.suggested_rule and "Not auto-fixable" in (p.suggested_rule or "")]
+    # Suggestions: each pattern with a rule under exactly one heading (#3192)
+    sections: dict[str, list[Pattern]] = {
+        "already": [],
+        "candidate": [],
+        "not_fixable": [],
+    }
+    for p in patterns:
+        if p.suggested_rule:
+            sections[_recommendation_section(p.suggested_rule)].append(p)
+    already_fixed = sections["already"]
+    fixable = sections["candidate"]
+    not_fixable = sections["not_fixable"]
 
     lines.extend([
         "## Recommendations",
@@ -456,7 +482,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Print report to stdout (default behavior)",
+        help="Print the report to stdout and write no file, even with --output",
     )
     parser.add_argument(
         "--output",
@@ -516,11 +542,14 @@ def main(argv: list[str] | None = None) -> int:
         verdicts, patterns, coverage_threshold=args.coverage_threshold
     )
 
-    if args.output:
+    # --dry-run stops the --output write (#3190)
+    if args.output and not args.dry_run:
         Path(args.output).write_text(report, encoding="utf-8")
         print(f"Report written to {args.output}")
     else:
         print(report)
+        if args.output:
+            print(f"Dry run: report not written to {args.output}")
 
     return 0
 
