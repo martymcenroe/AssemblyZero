@@ -44,6 +44,8 @@ harness-test = "claude-haiku"
 writer-deep = "claude-opus"
 writer-fast = "claude-sonnet"
 writer-light = "claude-haiku"
+# Interactive Claude Code sessions launched across the fleet.
+claude-session = "claude-fable"
 
 # One entry for each model. `provider` is how it is reached: agy, codex, claude or gemini-api. `status`
 # is "live" or "retired". A retired entry stays here, so going back is one word.
@@ -111,6 +113,11 @@ status = "live"
 [models.claude-haiku]
 provider = "claude"
 id = "haiku"
+status = "live"
+
+[models.claude-fable]
+provider = "claude"
+id = "claude-fable-5-2"
 status = "live"
 
 # Never used, whatever a role says. A family entry refuses every id that contains it.
