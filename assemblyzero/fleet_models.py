@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """The fleet's one model switch: which model plays each role (#4450).
 
-`config/fleet-models.toml` names, for each role a model plays anywhere in the fleet, the model that
-plays it. This module is the only reader of that file. A tool asks for its role and never names a
-model or a provider itself:
+`fleet-models.toml` names, for each role a model plays anywhere in the fleet, the model that plays
+it. The operator installs it at the Projects root, beside this checkout, and that installed copy is
+the one read (#5099). This checkout's `config/fleet-models.toml` is read only where nothing is
+installed, as in CI or a standalone checkout. An installed copy that cannot be read, or is not valid
+TOML, stops the run: nothing falls back to the checkout's copy. This module is the only reader of
+either file. A tool asks for its role and never names a model or a provider itself:
 
     model = model_for("judge")
     model.provider, model.id          # "agy", "gemini-3.8-flash-high"
@@ -23,12 +26,15 @@ message names the role and the model, and nothing falls back to another model.
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
 FILE = Path(__file__).resolve().parent.parent / "config" / "fleet-models.toml"
+# The operator's installed switch: the Projects root holds this checkout, so it sits beside it.
+INSTALLED = Path(__file__).resolve().parent.parent.parent / "fleet-models.toml"
 LIVE = "live"
 STATUSES = frozenset({LIVE, "retired"})
 # How a model is reached. A closed list: a new way of reaching a model is added here on purpose.
@@ -52,9 +58,20 @@ class Model:
     id: str
 
 
+def default_file() -> Path:
+    """The installed switch when anything stands at its path, else this checkout's copy (#5099).
+
+    Anything at that path, a dangling link, a directory or a file with no read permission
+    included, is the installed switch, and reading it stops the run. Only an empty path falls
+    back. The test cannot mistake a path it is refused a look at for an empty one: the folder
+    that holds the path also holds this file, so it was already looked into to load this module.
+    """
+    return INSTALLED if os.path.lexists(INSTALLED) else FILE
+
+
 def load(path: Path | None = None) -> dict:
     """The parsed file. A file that is missing or unreadable stops the run."""
-    source = path or FILE
+    source = path or default_file()
     try:
         return tomllib.loads(source.read_text(encoding="utf-8"))
     except OSError as exc:
