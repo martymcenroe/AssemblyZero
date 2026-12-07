@@ -1,6 +1,6 @@
 # Test report: #5098, the model switch names the model for interactive Claude Code sessions
 
-Logs are in `data/` of the worktree: `full-suite-5098.txt` for the full suite.
+Logs are in `data/scratch-2026-12-07-5098/` of the primary checkout: `full-suite-5098.txt` for the full suite.
 
 ## New tests
 
