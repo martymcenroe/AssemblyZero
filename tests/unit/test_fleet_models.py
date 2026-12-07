@@ -2,10 +2,20 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
+from pathlib import Path
+
 import pytest
 
 from assemblyzero import fleet_models
-from assemblyzero.fleet_models import ModelSwitchError, model_for, models_for, problems
+from assemblyzero.fleet_models import (
+    Model,
+    ModelSwitchError,
+    model_for,
+    models_for,
+    problems,
+)
 
 TABLE = """
 [roles]
@@ -164,3 +174,63 @@ def test_t6_the_real_file_says_how_to_go_back_to_codex():
     assert 'second-eye = "codex-sol"' in text
     assert 'status = "live"' in text
     assert "To go back to Codex" in text
+
+
+# Interactive Claude Code sessions read their model from the switch, under the claude-session role
+# (#5098). The tests below read the real file, so removing or misconfiguring either entry fails them.
+
+SCRIPT = Path(fleet_models.__file__).resolve()
+FABLE_ENTRY = 'id = "claude-fable-5-2"\nstatus = "live"'
+
+
+def test_5098_t1_the_real_file_has_a_live_claude_fable_entry_no_policy_refuses():
+    table = fleet_models.load()
+    entry = table["models"]["claude-fable"]
+
+    assert entry["provider"] == "claude"
+    assert entry["id"] == "claude-fable-5-2"
+    assert entry["status"] == "live"
+    assert not [family for family in fleet_models.forbidden() if family.lower() in entry["id"].lower()]
+    assert fleet_models.fault(table, "claude-session", "claude-fable") is None
+
+
+def test_5098_t2_the_claude_session_role_is_played_by_claude_fable():
+    assert model_for("claude-session") == Model(
+        role="claude-session", name="claude-fable", provider="claude", id="claude-fable-5-2"
+    )
+
+
+def test_5098_t3_the_check_passes_and_the_cli_prints_the_session_model():
+    assert problems() == []
+
+    check = subprocess.run([sys.executable, str(SCRIPT), "--check"], capture_output=True, text=True, check=False)
+    role = subprocess.run([sys.executable, str(SCRIPT), "claude-session"], capture_output=True, text=True,
+                          check=False)
+
+    assert check.returncode == 0, check.stdout + check.stderr
+    assert "NO LIVE MODEL" not in check.stdout
+    assert role.returncode == 0, role.stdout + role.stderr
+    assert role.stdout == "claude claude-fable-5-2\n"
+
+
+def test_5098_t3_retiring_claude_fable_stops_the_session_role_with_no_fallback(tmp_path):
+    text = fleet_models.FILE.read_text(encoding="utf-8")
+    assert text.count(FABLE_ENTRY) == 1
+    copy = tmp_path / "fleet-models.toml"
+    copy.write_text(text.replace(FABLE_ENTRY, 'id = "claude-fable-5-2"\nstatus = "retired"'), encoding="utf-8")
+
+    with pytest.raises(ModelSwitchError) as stopped:
+        model_for("claude-session", copy)
+
+    assert "claude-session" in str(stopped.value)
+    assert "claude-fable-5-2" in str(stopped.value)
+    assert "retired" in str(stopped.value)
+
+
+def test_5098_t4_the_subagent_and_headless_claude_roles_are_unchanged():
+    roles = fleet_models.load()["roles"]
+
+    assert roles["harness-test"] == "claude-haiku"
+    assert roles["writer-deep"] == "claude-opus"
+    assert roles["writer-fast"] == "claude-sonnet"
+    assert roles["writer-light"] == "claude-haiku"
