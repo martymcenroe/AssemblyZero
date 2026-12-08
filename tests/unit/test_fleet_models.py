@@ -132,6 +132,7 @@ def test_t4_the_check_names_every_role_with_no_live_model(table):
 
 def test_t4_check_exits_1_and_prints_the_role(table, monkeypatch, capsys):
     monkeypatch.setattr(fleet_models, "FILE", table)
+    monkeypatch.setattr(fleet_models, "INSTALLED", table.with_name("not-installed.toml"))
 
     assert fleet_models.main(["--check"]) == 1
     assert "NO LIVE MODEL: role 'second-eye'" in capsys.readouterr().out
@@ -142,6 +143,7 @@ def test_t4_check_exits_0_when_every_role_has_a_live_model(tmp_path, monkeypatch
     clean.write_text('[roles]\njudge = "fast"\n[models.fast]\nprovider = "agy"\nid = "x"\nstatus = "live"\n',
                      encoding="utf-8")
     monkeypatch.setattr(fleet_models, "FILE", clean)
+    monkeypatch.setattr(fleet_models, "INSTALLED", tmp_path / "not-installed.toml")
 
     assert fleet_models.main(["--check"]) == 0
 
@@ -158,7 +160,7 @@ def test_t5_the_reviewer_constant_and_the_default_profile_read_the_switch():
 
 
 def test_t6_the_real_file_defines_every_model_each_role_names():
-    table = fleet_models.load()
+    table = fleet_models.load(fleet_models.FILE)
     for role in table["roles"]:
         for name in fleet_models.names_of(table, role):
             assert name in table["models"], f"{role} names {name}"
