@@ -209,7 +209,8 @@ class TestOneSummaryEmail5108:
         assert real_alerts.calls == []
         assert "ERROR [ALERT] squash merge PR o/r#1" in capsys.readouterr().err
         assert [c["what"] for c in collected] == ["squash merge PR o/r#1"]
-        assert alert.alerts_log_path().is_file()
+        logged = [json.loads(line) for line in alert.alerts_log_path().read_text().splitlines()]
+        assert [(r["what"], r["repo"]) for r in logged] == [("squash merge PR o/r#1", "o/r")]
 
     def test_outside_a_run_the_wrapper_emails_as_before(self, real_alerts) -> None:
         _merge_failure_alert("o/r", 1)
