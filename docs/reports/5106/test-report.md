@@ -42,4 +42,4 @@ All tests stub the network and the PAT session; none calls GitHub, and no tool r
 
 ## Full suite
 
-Pending.
+`poetry run pytest -q -p no:cacheprovider` in the background, after the last code commit: 18195 passed, 0 failed, 66 skipped, 107 deselected, 6 xfailed, 39 warnings, in 708.72s (0:11:48), exit code 0.
