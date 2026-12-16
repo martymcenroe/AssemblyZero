@@ -15,6 +15,8 @@ What this tool does (per target repo):
   3. PUT /repos/{owner}/{repo}/vulnerability-alerts — enable alerts
   4. PUT /repos/{owner}/{repo}/automated-security-fixes — enable
      automated fixes
+  5. With --apply, GET each of those settings back and fail the repo on
+     any that does not read "enabled" (#5106 R3, #1340)
 
 Per ADR-0216: classic PAT decrypted in-process via classic_pat_session().
 The PAT lives only in this Python process's heap; never in env, never in
@@ -71,6 +73,42 @@ except ImportError:
 GITHUB_USER = "martymcenroe"
 FLEET_REPO_LIMIT = 200
 HTTP_TIMEOUT_S = 30
+READ_BACK_EP = "READ-BACK"
+LANE_EP = "LANE"
+
+
+# Two lanes by repository visibility (#5106). A private repository pays for
+# every Dependabot updater run, rebase and CI run in billed Actions minutes,
+# and ungrouped PRs rebase each other in a cascade, so its dependabot.yml
+# groups minor+patch version updates, monthly, with at most 2 open PRs, and
+# groups security updates per ecosystem (`applies-to: security-updates`). A
+# public repository runs Actions at no cost and each reviewed PR counts on its
+# own, so it gets ungrouped weekly updates with the fleet's limit of 5 and no
+# security-updates group. GitHub has no REST endpoint for the repository's
+# "Grouped security updates" Settings-page switch, so no tool sets it: the
+# file does the grouping. new_repo.py renders the file from these names.
+DEPENDABOT_PRIVATE_INTERVAL = "monthly"
+DEPENDABOT_PRIVATE_PR_LIMIT = 2
+DEPENDABOT_PUBLIC_INTERVAL = "weekly"
+DEPENDABOT_PUBLIC_PR_LIMIT = 5
+GROUPED_SECURITY_SWITCH_NOTE = (
+    'the Settings-page switch "Grouped security updates" is not set by this tool'
+)
+
+
+def dependabot_lane(private: bool) -> str:
+    """One-line description of the dependabot.yml lane for a visibility."""
+    if private:
+        return (
+            f"private lane: grouped minor+patch, {DEPENDABOT_PRIVATE_INTERVAL}, "
+            f"open-pull-requests-limit {DEPENDABOT_PRIVATE_PR_LIMIT}, "
+            "one security-updates group per ecosystem"
+        )
+    return (
+        f"public lane: ungrouped, {DEPENDABOT_PUBLIC_INTERVAL}, "
+        f"open-pull-requests-limit {DEPENDABOT_PUBLIC_PR_LIMIT}, "
+        "no security-updates group"
+    )
 
 
 # ────────────────────────────────────────────────────────────────────
@@ -110,7 +148,8 @@ def enable_dependabot_for_repo(
 
     apply=False is a dry-run: reads current state, reports what would
     change, makes NO mutations.
-    apply=True executes the three API calls, stopping on the first failure.
+    apply=True executes the three API calls, stopping on the first failure,
+    then reads each setting back; any setting not "enabled" fails the repo.
     """
     repo = f"{owner}/{name}"
     headers = {
@@ -141,7 +180,9 @@ def enable_dependabot_for_repo(
                 actions={"GET /repos": detail},
                 ok=False,
             )
-        before = r.json().get("security_and_analysis") or {}
+        body = r.json()
+        before = body.get("security_and_analysis") or {}
+        private = body.get("private")
     except requests.RequestException as e:
         detail = f"ERROR: {type(e).__name__}: {e}"
         _fail_repo_step(
@@ -156,6 +197,33 @@ def enable_dependabot_for_repo(
             actions={"GET /repos": detail},
             ok=False,
         )
+
+    # Visibility picks the lane (#5106). Unknown visibility fails closed: the
+    # lane line would otherwise name a lane the repo may not be in.
+    if not isinstance(private, bool):
+        detail = (
+            f"FAILED: GET /repos gave no boolean 'private' (got {private!r}); "
+            "the repo's visibility and lane are unknown"
+        )
+        _fail_repo_step(
+            repo,
+            "GET /repos",
+            detail,
+            "stopped Dependabot enablement for this repo",
+        )
+        return EnableResult(
+            repo=repo,
+            before=before,
+            actions={"GET /repos": detail},
+            ok=False,
+        )
+    visibility = "private" if private else "public"
+    lane_line = (
+        f"visibility={visibility}; {dependabot_lane(private)}; security-update "
+        f"grouping comes from the {visibility} lane's dependabot.yml, and "
+        f"{GROUPED_SECURITY_SWITCH_NOTE}"
+    )
+    actions[LANE_EP] = lane_line if apply else f"DRY-RUN {lane_line}"
 
     # Step 2: PATCH security_and_analysis to enable dependabot_security_updates.
     patch_ep = "PATCH security_and_analysis.dependabot_security_updates"
@@ -261,7 +329,79 @@ def enable_dependabot_for_repo(
     else:
         actions[fixes_ep] = "DRY-RUN (would PUT)"
 
+    # Step 5: read every applied setting back (#5106 R3, #1340).
+    if not apply:
+        actions[READ_BACK_EP] = (
+            "DRY-RUN (would GET each applied setting and compare with enabled)"
+        )
+        return EnableResult(repo=repo, before=before, actions=actions, ok=True)
+    try:
+        observed = read_back_state(owner, name, headers)
+    except requests.RequestException as e:
+        detail = f"ERROR: {type(e).__name__}: {e}"
+        actions[READ_BACK_EP] = detail
+        _fail_repo_step(
+            repo,
+            READ_BACK_EP,
+            detail,
+            "the applied Dependabot settings could not be verified for this repo",
+        )
+        return EnableResult(repo=repo, before=before, actions=actions, ok=False)
+    mismatches = [
+        f"{setting} expected enabled, got {state}"
+        for setting, state in observed.items()
+        if state != "enabled"
+    ]
+    if mismatches:
+        detail = "FAILED READ-BACK: " + "; ".join(mismatches)
+        actions[READ_BACK_EP] = detail
+        _fail_repo_step(
+            repo,
+            READ_BACK_EP,
+            detail,
+            "the repo's Dependabot settings do not match what was applied",
+        )
+        return EnableResult(repo=repo, before=before, actions=actions, ok=False)
+    actions[READ_BACK_EP] = "verified: " + ", ".join(
+        f"{setting}=enabled" for setting in observed
+    )
     return EnableResult(repo=repo, before=before, actions=actions, ok=True)
+
+
+def read_back_state(owner: str, name: str, headers: dict[str, str]) -> dict[str, str]:
+    """GET each setting the apply path changes; return setting -> observed state.
+
+    An observed state is "enabled", "disabled", "absent", or "HTTP NNN" for
+    a response that says neither. Only GETs: this never mutates.
+      - GET /repos/{o}/{r}: security_and_analysis.dependabot_security_updates.status
+      - GET /repos/{o}/{r}/vulnerability-alerts: 204 enabled, 404 disabled
+      - GET /repos/{o}/{r}/automated-security-fixes: 200 with {"enabled": bool}
+    """
+    base = f"https://api.github.com/repos/{owner}/{name}"
+    observed: dict[str, str] = {}
+
+    r = requests.get(base, headers=headers, timeout=HTTP_TIMEOUT_S)
+    if r.status_code == 200:
+        sa = r.json().get("security_and_analysis") or {}
+        status = (sa.get("dependabot_security_updates") or {}).get("status")
+        observed["dependabot_security_updates"] = status or "absent"
+    else:
+        observed["dependabot_security_updates"] = f"HTTP {r.status_code}"
+
+    r = requests.get(f"{base}/vulnerability-alerts", headers=headers, timeout=HTTP_TIMEOUT_S)
+    observed["vulnerability-alerts"] = {204: "enabled", 404: "disabled"}.get(
+        r.status_code, f"HTTP {r.status_code}"
+    )
+
+    r = requests.get(f"{base}/automated-security-fixes", headers=headers, timeout=HTTP_TIMEOUT_S)
+    if r.status_code == 200:
+        enabled = r.json().get("enabled")
+        observed["automated-security-fixes"] = (
+            "enabled" if enabled is True else "disabled" if enabled is False else "absent"
+        )
+    else:
+        observed["automated-security-fixes"] = f"HTTP {r.status_code}"
+    return observed
 
 
 # ────────────────────────────────────────────────────────────────────

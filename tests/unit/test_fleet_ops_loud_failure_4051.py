@@ -687,7 +687,7 @@ class TestGenerateDependabotYmlLoudFailure:
     def test_site_384_pr_never_mergeable_stderr_and_alerts(
         self, monkeypatch, capsys, operator_alerts
     ) -> None:
-        monkeypatch.setattr(gdy, "get_default_branch", lambda *_a: "main")
+        monkeypatch.setattr(gdy, "get_repo_info", lambda *_a: gdy.RepoInfo("main", True))
         monkeypatch.setattr(gdy, "file_exists_on_branch", lambda *_a: False)
         monkeypatch.setattr(gdy, "find_existing_backfill_pr", lambda *_a: None)
         monkeypatch.setattr(gdy, "detect_ecosystems_via_api", lambda *_a: [("github-actions", "ga")])
@@ -705,7 +705,7 @@ class TestGenerateDependabotYmlLoudFailure:
     def test_site_395_merge_failure_stderr_and_alerts(
         self, monkeypatch, capsys, operator_alerts
     ) -> None:
-        monkeypatch.setattr(gdy, "get_default_branch", lambda *_a: "main")
+        monkeypatch.setattr(gdy, "get_repo_info", lambda *_a: gdy.RepoInfo("main", True))
         monkeypatch.setattr(gdy, "file_exists_on_branch", lambda *_a: False)
         monkeypatch.setattr(gdy, "find_existing_backfill_pr", lambda *_a: None)
         monkeypatch.setattr(gdy, "detect_ecosystems_via_api", lambda *_a: [("github-actions", "ga")])

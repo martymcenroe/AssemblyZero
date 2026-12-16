@@ -108,7 +108,9 @@ class TestEnableDependabotLoudFailure:
         monkeypatch.setattr(
             enable_dependabot.requests,
             "get",
-            mock.Mock(return_value=_resp(200, json_data={"security_and_analysis": {}})),
+            mock.Mock(return_value=_resp(
+                200, json_data={"security_and_analysis": {}, "private": False},
+            )),
         )
         monkeypatch.setattr(
             enable_dependabot.requests,
@@ -130,7 +132,9 @@ class TestEnableDependabotLoudFailure:
         monkeypatch.setattr(
             enable_dependabot.requests,
             "get",
-            mock.Mock(return_value=_resp(200, json_data={"security_and_analysis": {}})),
+            mock.Mock(return_value=_resp(
+                200, json_data={"security_and_analysis": {}, "private": False},
+            )),
         )
         monkeypatch.setattr(
             enable_dependabot.requests,
@@ -154,7 +158,9 @@ class TestEnableDependabotLoudFailure:
         monkeypatch.setattr(
             enable_dependabot.requests,
             "get",
-            mock.Mock(return_value=_resp(200, json_data={"security_and_analysis": {}})),
+            mock.Mock(return_value=_resp(
+                200, json_data={"security_and_analysis": {}, "private": False},
+            )),
         )
         monkeypatch.setattr(
             enable_dependabot.requests, "patch", mock.Mock(return_value=_resp(200))
@@ -175,7 +181,9 @@ class TestEnableDependabotLoudFailure:
         monkeypatch.setattr(
             enable_dependabot.requests,
             "get",
-            mock.Mock(return_value=_resp(200, json_data={"security_and_analysis": {}})),
+            mock.Mock(return_value=_resp(
+                200, json_data={"security_and_analysis": {}, "private": False},
+            )),
         )
         monkeypatch.setattr(
             enable_dependabot.requests, "patch", mock.Mock(return_value=_resp(200))
@@ -196,7 +204,9 @@ class TestEnableDependabotLoudFailure:
         monkeypatch.setattr(
             enable_dependabot.requests,
             "get",
-            mock.Mock(return_value=_resp(200, json_data={"security_and_analysis": {}})),
+            mock.Mock(return_value=_resp(
+                200, json_data={"security_and_analysis": {}, "private": False},
+            )),
         )
         monkeypatch.setattr(
             enable_dependabot.requests, "patch", mock.Mock(return_value=_resp(200))
@@ -216,7 +226,9 @@ class TestEnableDependabotLoudFailure:
         monkeypatch.setattr(
             enable_dependabot.requests,
             "get",
-            mock.Mock(return_value=_resp(200, json_data={"security_and_analysis": {}})),
+            mock.Mock(return_value=_resp(
+                200, json_data={"security_and_analysis": {}, "private": False},
+            )),
         )
         monkeypatch.setattr(
             enable_dependabot.requests, "patch", mock.Mock(return_value=_resp(200))

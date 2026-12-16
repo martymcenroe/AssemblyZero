@@ -58,11 +58,27 @@ except ImportError:
 
 # Dependabot enablement (#1331) — runs at step 20, inside the same
 # classic_pat_session as steps 13-19 so it shares the in-process PAT.
+# The dependabot.yml lanes (#5106) are named there too, so the enable tool's
+# dry-run line and the rendered file read the same constants.
 try:
-    from enable_dependabot import enable_dependabot_for_repo
+    from enable_dependabot import (
+        DEPENDABOT_PRIVATE_INTERVAL,
+        DEPENDABOT_PRIVATE_PR_LIMIT,
+        DEPENDABOT_PUBLIC_INTERVAL,
+        DEPENDABOT_PUBLIC_PR_LIMIT,
+        dependabot_lane,
+        enable_dependabot_for_repo,
+    )
 except ImportError:
     sys.path.insert(0, str(Path(__file__).parent))
-    from enable_dependabot import enable_dependabot_for_repo
+    from enable_dependabot import (
+        DEPENDABOT_PRIVATE_INTERVAL,
+        DEPENDABOT_PRIVATE_PR_LIMIT,
+        DEPENDABOT_PUBLIC_INTERVAL,
+        DEPENDABOT_PUBLIC_PR_LIMIT,
+        dependabot_lane,
+        enable_dependabot_for_repo,
+    )
 
 # #2182: npm manifest inspection, shared so the enabling side and any later
 # audit agree on what "has a runnable test script" means.
@@ -2023,60 +2039,98 @@ def detect_dependabot_ecosystems(project_path: Path) -> list[tuple[str, str]]:
     return ecosystems_for_markers(present)
 
 
-def _dependabot_block(package_ecosystem: str, label: str) -> str:
+# Two lanes by repository visibility (#5106). The schedule and PR-limit
+# constants and dependabot_lane() live in enable_dependabot.py (imported at
+# the top of this file), with the reasons for each lane.
+
+
+def _dependabot_block(package_ecosystem: str, label: str, *, private: bool) -> str:
     """Render one `updates:` block in the fleet-standard format.
 
-    Weekly Monday 09:00 America/Chicago, grouped minor+patch to cut PR noise,
-    chore(deps) commit prefix, open-pull-requests-limit 5, dependencies +
-    per-ecosystem label. Mirrors the working Aletheia config.
+    Both lanes: 09:00 America/Chicago, chore(deps) commit prefix,
+    dependencies + per-ecosystem label.
+    Private lane (#5106): monthly (Dependabot runs on the first of the
+    month), open-pull-requests-limit 2, one group batching minor+patch
+    version updates, and one group with `applies-to: security-updates`
+    batching every security update for the ecosystem. GitHub has no REST
+    endpoint for the "Grouped security updates" Settings-page switch; this
+    group is how the private lane groups security updates.
+    Public lane (#5106): weekly on Monday, open-pull-requests-limit 5,
+    no `groups:` key, so each version and security update is its own PR.
     """
-    return f'''\
-  - package-ecosystem: "{package_ecosystem}"
-    directory: "/"
-    schedule:
-      interval: "weekly"
-      day: "monday"
-      time: "09:00"
-      timezone: "America/Chicago"
-    open-pull-requests-limit: 5
-    labels:
-      - "dependencies"
-      - "{label}"
-    commit-message:
-      prefix: "chore(deps)"
-    groups:
-      {label}-minor:
-        patterns:
-          - "*"
-        update-types:
-          - "minor"
-          - "patch"
-'''
+    if private:
+        schedule = (
+            f'      interval: "{DEPENDABOT_PRIVATE_INTERVAL}"\n'
+            '      time: "09:00"\n'
+            '      timezone: "America/Chicago"\n'
+        )
+        limit = DEPENDABOT_PRIVATE_PR_LIMIT
+    else:
+        schedule = (
+            f'      interval: "{DEPENDABOT_PUBLIC_INTERVAL}"\n'
+            '      day: "monday"\n'
+            '      time: "09:00"\n'
+            '      timezone: "America/Chicago"\n'
+        )
+        limit = DEPENDABOT_PUBLIC_PR_LIMIT
+    block = (
+        f'  - package-ecosystem: "{package_ecosystem}"\n'
+        '    directory: "/"\n'
+        '    schedule:\n'
+        f'{schedule}'
+        f'    open-pull-requests-limit: {limit}\n'
+        '    labels:\n'
+        '      - "dependencies"\n'
+        f'      - "{label}"\n'
+        '    commit-message:\n'
+        '      prefix: "chore(deps)"\n'
+    )
+    if private:
+        block += (
+            '    groups:\n'
+            f'      {label}-minor:\n'
+            '        patterns:\n'
+            '          - "*"\n'
+            '        update-types:\n'
+            '          - "minor"\n'
+            '          - "patch"\n'
+            f'      {label}-security:\n'
+            '        applies-to: security-updates\n'
+            '        patterns:\n'
+            '          - "*"\n'
+        )
+    return block
 
 
-def render_dependabot_yml(ecosystems: list[tuple[str, str]]) -> str:
-    """Render a complete .github/dependabot.yml for the given ecosystems."""
+def render_dependabot_yml(ecosystems: list[tuple[str, str]], *, private: bool) -> str:
+    """Render a complete .github/dependabot.yml for the given ecosystems.
+
+    `private` picks the lane (#5106) and has no default, so no caller gets
+    a lane it did not ask for.
+    """
     header = (
         "# Dependabot version-update configuration.\n"
         "# https://docs.github.com/code-security/dependabot/dependabot-version-updates\n"
         "# Generated by AssemblyZero new_repo.py (#1334). Repo-level\n"
         "# Dependabot alerts + security updates are enabled separately by\n"
         "# enable_dependabot.py; this file is what makes version-update PRs fire.\n"
+        f"# {dependabot_lane(private)} (#5106).\n"
         "version: 2\n"
         "updates:\n"
     )
     return header + "\n".join(
-        _dependabot_block(eco, label) for eco, label in ecosystems
+        _dependabot_block(eco, label, private=private) for eco, label in ecosystems
     )
 
 
-def create_dependabot_config(project_path: Path) -> list[str]:
+def create_dependabot_config(project_path: Path, *, private: bool) -> list[str]:
     """Write .github/dependabot.yml with version-update config (#1334).
 
     Without this file a repo emits only Dependabot *security* PRs (after
     enable_dependabot.py flips the API toggles) -- never *version-update* PRs.
     Detects ecosystems by marker-file presence; github-actions is always
-    included. Returns the package-ecosystems written.
+    included. `private` picks the lane (#5106). Returns the
+    package-ecosystems written.
 
     The file lands under .github/ (NOT .github/workflows/), so it needs no
     `workflow` PAT scope and rides the normal initial commit -- unlike the
@@ -2087,7 +2141,7 @@ def create_dependabot_config(project_path: Path) -> list[str]:
     github_dir.mkdir(parents=True, exist_ok=True)
     # newline="" keeps LF on Windows, matching the rest of the fleet.
     (github_dir / "dependabot.yml").write_text(
-        render_dependabot_yml(ecosystems), encoding="utf-8", newline="",
+        render_dependabot_yml(ecosystems, private=private), encoding="utf-8", newline="",
     )
     warn_npm_dirs_without_test_script(project_path)
     return [eco for eco, _label in ecosystems]
@@ -3853,8 +3907,12 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
     # so pyproject.toml is present for ecosystem detection. Lands in the
     # initial commit (not under .github/workflows/, so no workflow scope).
     print("\n11c2. Creating .github/dependabot.yml...")
-    db_ecos = create_dependabot_config(project_path)
-    print(f"  Created dependabot.yml (ecosystems: {', '.join(db_ecos)})")
+    db_private = not args.public
+    db_ecos = create_dependabot_config(project_path, private=db_private)
+    print(
+        f"  Created dependabot.yml ({dependabot_lane(db_private)}; "
+        f"ecosystems: {', '.join(db_ecos)})"
+    )
 
     # Step 12: Initial commit — non-workflow files only.
     # Workflow files (.github/workflows/*) require the `workflow` scope on
