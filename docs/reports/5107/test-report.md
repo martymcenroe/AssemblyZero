@@ -18,4 +18,8 @@ The new file plus `tests/unit/tools/test_dependabot_review.py`, `test_dependabot
 
 ## Full suite
 
-`poetry run pytest -q -p no:cacheprovider`, log `data/full-suite-5107.txt` in the worktree: see the PR body for the counts.
+`poetry run pytest -q -p no:cacheprovider` on 50688195 (the code and tests as landed; later commits are docs and lineage only): 18175 passed, 0 failed, 66 skipped, 107 deselected, 6 xfailed, in 752.95s. Exit code 0.
+
+The #5108 R1 test was tightened before that run: it now reads the alerts log and checks the collected record's `what` and `repo`, not only that the log exists.
+
+`poetry run ruff check .`: 1737 findings on origin/main (a0c5061e) and 1737 on the branch; the two changed Python files carry the same findings as their origin/main copies, and the new test file has none.
