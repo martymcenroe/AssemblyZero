@@ -3211,6 +3211,20 @@ def _extend_results(results: dict[str, list[str]],
         results[k].extend(sub.get(k, []))
 
 
+def _repo_level_errors(repo: str, sub: dict[str, list[str]]) -> list[str]:
+    """The errored entries in ``sub`` that name ``repo`` itself, not one PR (#5107).
+
+    process_repo records a repository it refused before listing its PRs as
+    ``<repo>#<reason>`` (``#duplicate-clone``, ``#missing-clone`` and the
+    rest); a PR's entry is ``<repo>#<number>``.
+    """
+    prefix = f"{repo}#"
+    return [
+        entry for entry in sub.get("errored", [])
+        if entry.startswith(prefix) and not entry[len(prefix):].isdigit()
+    ]
+
+
 # ---------------------------------------------------------------------------
 # Worktree guard (#1699)
 # ---------------------------------------------------------------------------
@@ -3523,6 +3537,10 @@ def main() -> None:
     # Numbers the pre-pass handled, per repo, so the normal sweep does not
     # audit them a second time in the same run.
     done_by_repo: dict[str, set[int]] = {}
+    # #5107: repositories the pre-pass refused before listing a PR (a copy
+    # under two Projects roots, no clone, an orphan worktree...). The sweep
+    # would refuse them again for the same reason and count the error twice.
+    refused_by_prepass: dict[str, list[str]] = {}
 
     # Wrap the worker dispatch + summary print in try/finally so the
     # Summary block ALWAYS prints, even when a stray SIGINT trips the
@@ -3561,6 +3579,9 @@ def main() -> None:
                     raise
                 _extend_results(results, sub)
                 done_by_repo.setdefault(repo, set()).update(numbers)
+                refused = _repo_level_errors(repo, sub)
+                if refused:
+                    refused_by_prepass[repo] = refused
 
         # Issue #1093: parallelize across repos in --fleet mode. Single-
         # repo mode (or --workers=1) keeps the sequential path. Within a
@@ -3626,6 +3647,12 @@ def main() -> None:
                 if budget is not None and budget.exhausted:
                     print(f"\n  Harvest limit reached — skipping {repo} "
                           f"(queue untouched).")
+                    continue
+                if repo in refused_by_prepass:
+                    # #5107: counted once, in the pre-pass.
+                    print(f"\n  {repo}: already refused by the pre-pass this "
+                          f"run ({', '.join(refused_by_prepass[repo])}); not "
+                          f"processed or counted again (#5107).")
                     continue
                 try:
                     sub = process_repo(
