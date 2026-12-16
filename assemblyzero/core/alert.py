@@ -162,12 +162,18 @@ def alert_operator(
     repo: str = "",
     issue: int | None = None,
     spec: str = "",
+    email: bool = True,
 ) -> dict:
     """Tell the operator a failure happened. Returns the record on delivery.
 
     ``what``: the operation that failed, in words. ``where``: module and
     function, plus workflow, node or seat. ``cause``: exception type and
     message, or return code and stderr. ``consequence``: what stops.
+
+    ``email=False`` skips the email step only: the loud line, the toast and
+    the alerts log still happen. It is for a caller that collects its
+    failures and carries every one in a single summary alert that does
+    email, as the nightly dependabot review does (#5108).
     """
     record = {
         # Local time with its offset: Central on the operator's machines.
@@ -185,7 +191,9 @@ def alert_operator(
     # Every step is attempted, in order: a broken stderr still emails, a
     # failed email still toasts, and the record reaches the log even when no
     # message was delivered (#4247, #3724).
-    steps = [lambda: _write_stderr(loud), lambda: _send_email(record)]
+    steps = [lambda: _write_stderr(loud)]
+    if email:
+        steps.append(lambda: _send_email(record))
     if sys.platform == "win32":
         steps.append(lambda: _show_toast(record))
     steps.append(lambda: _append_log(record))
