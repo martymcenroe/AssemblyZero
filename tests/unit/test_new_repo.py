@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+import yaml
 
 sys.path.insert(0, str(Path(__file__).parent.parent.parent / "tools"))
 
@@ -1780,31 +1781,70 @@ class TestDependabotConfig:
         keys = {eco for eco, _ in detect_dependabot_ecosystems(tmp_path)}
         assert {"npm", "docker", "github-actions"} <= keys
 
-    def test_create_writes_file_and_returns_ecosystems(self, tmp_path):
+    @pytest.mark.parametrize("private", [True, False])
+    def test_create_writes_file_and_returns_ecosystems(self, tmp_path, private):
         from new_repo import create_dependabot_config
         (tmp_path / "pyproject.toml").write_text("[tool.poetry]\n", encoding="utf-8")
-        written = create_dependabot_config(tmp_path)
+        written = create_dependabot_config(tmp_path, private=private)
         assert (tmp_path / ".github" / "dependabot.yml").exists()
         assert "pip" in written and "github-actions" in written
 
-    def test_yml_has_fleet_standard_fields(self, tmp_path):
+    @pytest.mark.parametrize("private", [True, False])
+    def test_yml_has_fleet_standard_fields(self, tmp_path, private):
         from new_repo import create_dependabot_config
         (tmp_path / "pyproject.toml").write_text("[tool.poetry]\n", encoding="utf-8")
-        create_dependabot_config(tmp_path)
+        create_dependabot_config(tmp_path, private=private)
         text = (tmp_path / ".github" / "dependabot.yml").read_text(encoding="utf-8")
         assert "version: 2" in text
         assert 'package-ecosystem: "pip"' in text
         assert 'package-ecosystem: "github-actions"' in text
         assert 'timezone: "America/Chicago"' in text
         assert 'prefix: "chore(deps)"' in text
-        assert "open-pull-requests-limit: 5" in text
-        # grouped minor + patch present
-        assert '"minor"' in text and '"patch"' in text
 
-    def test_yml_is_lf_only(self, tmp_path):
+    def test_private_repo_gets_grouped_monthly_limit_2(self, tmp_path):
+        # #5106 R2: private repos pay Actions minutes, so updates are grouped.
+        from new_repo import create_dependabot_config
+        (tmp_path / "pyproject.toml").write_text("[tool.poetry]\n", encoding="utf-8")
+        create_dependabot_config(tmp_path, private=True)
+        data = yaml.safe_load(
+            (tmp_path / ".github" / "dependabot.yml").read_text(encoding="utf-8"))
+        assert data["version"] == 2
+        for update in data["updates"]:
+            assert update["schedule"]["interval"] == "monthly"
+            assert update["open-pull-requests-limit"] == 2
+            (group,) = update["groups"].values()
+            assert group["update-types"] == ["minor", "patch"]
+
+    def test_public_repo_gets_ungrouped_weekly_limit_5(self, tmp_path):
+        # #5106 R2: public repos keep one PR per update.
+        from new_repo import create_dependabot_config
+        (tmp_path / "pyproject.toml").write_text("[tool.poetry]\n", encoding="utf-8")
+        create_dependabot_config(tmp_path, private=False)
+        text = (tmp_path / ".github" / "dependabot.yml").read_text(encoding="utf-8")
+        assert "groups:" not in text
+        data = yaml.safe_load(text)
+        assert data["version"] == 2
+        for update in data["updates"]:
+            assert update["schedule"]["interval"] == "weekly"
+            assert update["open-pull-requests-limit"] == 5
+
+    def test_create_requires_a_visibility(self, tmp_path):
+        from new_repo import create_dependabot_config
+        with pytest.raises(TypeError):
+            create_dependabot_config(tmp_path)  # type: ignore[call-arg]
+
+    def test_scaffold_step_passes_visibility_from_public_flag(self):
+        # The step-11c2 call must take its lane from --public, never a default.
+        src = (Path(__file__).resolve().parents[2] / "tools" / "new_repo.py").read_text(
+            encoding="utf-8")
+        assert "db_private = not args.public" in src
+        assert "create_dependabot_config(project_path, private=db_private)" in src
+
+    @pytest.mark.parametrize("private", [True, False])
+    def test_yml_is_lf_only(self, tmp_path, private):
         # newline="" must keep LF on Windows, matching the rest of the fleet.
         from new_repo import create_dependabot_config
-        create_dependabot_config(tmp_path)
+        create_dependabot_config(tmp_path, private=private)
         raw = (tmp_path / ".github" / "dependabot.yml").read_bytes()
         assert b"\r\n" not in raw
 
