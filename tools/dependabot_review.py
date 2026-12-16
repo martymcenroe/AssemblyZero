@@ -66,6 +66,7 @@ Issue: #949 | Related: #692, #1116 | Runbook: 0911 v2.0
 
 import argparse
 import datetime
+import functools
 import json
 import os
 import re
@@ -118,8 +119,70 @@ from assemblyzero.utils.process import (
 from tools._fleet_outcome import FleetOutcome
 
 
+class RunAlerts:
+    """The failures one run alerted, held for its single summary email (#5108).
+
+    While ``main`` runs, every failure this module alerts is still written
+    loud to stderr and appended to the alerts log as it happens, but it sends
+    no email: it is collected here, and the end-of-run alert carries them all
+    in one email. Outside a run (a function called on its own), an alert is
+    delivered whole, as before. Worker threads alert concurrently, so the
+    list is guarded by a lock.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._records: list[dict] | None = None
+
+    def start(self) -> None:
+        with self._lock:
+            self._records = []
+
+    def collect(self, record: dict) -> bool:
+        """Hold ``record`` when a run is collecting; False when none is."""
+        with self._lock:
+            if self._records is None:
+                return False
+            self._records.append(dict(record))
+            return True
+
+    def stop(self) -> list[dict]:
+        """End collecting and return what was held (empty when none was)."""
+        with self._lock:
+            records, self._records = self._records or [], None
+        return records
+
+
+RUN_ALERTS = RunAlerts()
+
+
 def alert_operator(*args, **kwargs):
+    # #5108: inside a run the failure is collected before delivery is tried,
+    # so the summary carries it even when the stderr or log step raises.
+    if RUN_ALERTS.collect(kwargs):
+        return _alert.alert_operator(*args, email=False, **kwargs)
     return _alert.alert_operator(*args, **kwargs)
+
+
+def _with_collected(cause: str, collected: list[dict]) -> str:
+    """``cause`` followed by every failure the run alerted (#5108)."""
+    if not collected:
+        return cause
+    lines = [
+        cause,
+        "",
+        (
+            f"Failures alerted during this run ({len(collected)}); each was "
+            "written to the run log and the alerts log as it happened (#5108):"
+        ),
+    ]
+    for n, record in enumerate(collected, 1):
+        repo = f" [{record['repo']}]" if record.get("repo") else ""
+        lines.append(
+            f"  {n}. {record.get('what')}{repo} -- {record.get('where')}: "
+            f"{record.get('cause')} => {record.get('consequence')}"
+        )
+    return "\n".join(lines)
 
 GITHUB_USER = "martymcenroe"
 DEFAULT_REPO = f"{GITHUB_USER}/AssemblyZero"
@@ -795,15 +858,35 @@ def run_gh_with_body(args_pre: list[str], body: str) -> subprocess.CompletedProc
     release notes. --body-file makes gh read the body from disk instead of
     argv, sidestepping the limit on every platform.
     """
-    with tempfile.NamedTemporaryFile(
-        mode="w", suffix=".md", delete=False, encoding="utf-8",
-    ) as tf:
-        tf.write(body)
-        tmp_path = tf.name
+    # #5109: under the checkout's gitignored data/scratch-<date>-<topic>/,
+    # the house convention, never the system temp folder. The lock keeps a
+    # worker from removing the folder while another writes into it.
+    folder = body_file_dir()
+    with _BODY_DIR_LOCK:
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".md", delete=False, encoding="utf-8", dir=folder,
+        ) as tf:
+            tf.write(body)
+            tmp_path = tf.name
     try:
         return run(args_pre + ["--body-file", tmp_path])
     finally:
-        Path(tmp_path).unlink(missing_ok=True)
+        with _BODY_DIR_LOCK:
+            Path(tmp_path).unlink(missing_ok=True)
+            if folder.is_dir() and not any(folder.iterdir()):
+                folder.rmdir()
+
+
+#: #5109: the checkout's gitignored data/, which holds its scratch folders.
+BODY_FILE_ROOT = Path(__file__).resolve().parent.parent / "data"
+_BODY_DIR_LOCK = threading.Lock()
+
+
+def body_file_dir() -> Path:
+    """Today's folder for --body-file bodies: data/scratch-<date>-dependabot-bodies/ (#5109)."""
+    day = datetime.datetime.now(datetime.UTC).astimezone().date().isoformat()
+    return BODY_FILE_ROOT / f"scratch-{day}-dependabot-bodies"
 
 
 # ---------------------------------------------------------------------------
@@ -3211,6 +3294,20 @@ def _extend_results(results: dict[str, list[str]],
         results[k].extend(sub.get(k, []))
 
 
+def _repo_level_errors(repo: str, sub: dict[str, list[str]]) -> list[str]:
+    """The errored entries in ``sub`` that name ``repo`` itself, not one PR (#5107).
+
+    process_repo records a repository it refused before listing its PRs as
+    ``<repo>#<reason>`` (``#duplicate-clone``, ``#missing-clone`` and the
+    rest); a PR's entry is ``<repo>#<number>``.
+    """
+    prefix = f"{repo}#"
+    return [
+        entry for entry in sub.get("errored", [])
+        if entry.startswith(prefix) and not entry[len(prefix):].isdigit()
+    ]
+
+
 # ---------------------------------------------------------------------------
 # Worktree guard (#1699)
 # ---------------------------------------------------------------------------
@@ -3315,6 +3412,37 @@ def guard_not_worktree(main_repo: Path) -> None:
 # Main
 # ---------------------------------------------------------------------------
 
+def _one_alert_email(run_main):
+    """One run, with one alert email at most (#5108).
+
+    Every failure the run alerts is collected (``RUN_ALERTS``) and carried by
+    the end-of-run alert at the end of ``main``. A run that stops before that
+    alert (an exception, ``sys.exit``, an interrupt) still emails what it
+    collected, once, here.
+    """
+    @functools.wraps(run_main)
+    def wrapped() -> None:
+        RUN_ALERTS.start()
+        stopped_by = "the run returned before its end-of-run alert"
+        try:
+            run_main()
+        except BaseException as exc:
+            stopped_by = f"the run stopped early: {type(exc).__name__}: {exc}"
+            raise
+        finally:
+            collected = RUN_ALERTS.stop()
+            if collected:
+                alert_operator(
+                    what="dependabot review run ended early",
+                    where="tools/dependabot_review.py, main",
+                    cause=_with_collected(stopped_by, collected),
+                    consequence="the run's remaining work did not happen; "
+                                "the run log has the detail",
+                )
+    return wrapped
+
+
+@_one_alert_email
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Deterministic dependabot PR review + merge "
@@ -3523,6 +3651,10 @@ def main() -> None:
     # Numbers the pre-pass handled, per repo, so the normal sweep does not
     # audit them a second time in the same run.
     done_by_repo: dict[str, set[int]] = {}
+    # #5107: repositories the pre-pass refused before listing a PR (a copy
+    # under two Projects roots, no clone, an orphan worktree...). The sweep
+    # would refuse them again for the same reason and count the error twice.
+    refused_by_prepass: dict[str, list[str]] = {}
 
     # Wrap the worker dispatch + summary print in try/finally so the
     # Summary block ALWAYS prints, even when a stray SIGINT trips the
@@ -3561,6 +3693,9 @@ def main() -> None:
                     raise
                 _extend_results(results, sub)
                 done_by_repo.setdefault(repo, set()).update(numbers)
+                refused = _repo_level_errors(repo, sub)
+                if refused:
+                    refused_by_prepass[repo] = refused
 
         # Issue #1093: parallelize across repos in --fleet mode. Single-
         # repo mode (or --workers=1) keeps the sequential path. Within a
@@ -3626,6 +3761,12 @@ def main() -> None:
                 if budget is not None and budget.exhausted:
                     print(f"\n  Harvest limit reached — skipping {repo} "
                           f"(queue untouched).")
+                    continue
+                if repo in refused_by_prepass:
+                    # #5107: counted once, in the pre-pass.
+                    print(f"\n  {repo}: already refused by the pre-pass this "
+                          f"run ({', '.join(refused_by_prepass[repo])}); not "
+                          f"processed or counted again (#5107).")
                     continue
                 try:
                     sub = process_repo(
@@ -3709,6 +3850,10 @@ def main() -> None:
             if run_log_path:
                 print(f"Full run log: {run_log_path}")
 
+    # #5108: collecting ends here, so the alert below is the run's one email
+    # and carries every failure alerted while it ran.
+    collected = RUN_ALERTS.stop()
+
     # #4038: never exit 0 when any PR or repo errored. #3124: an errored item
     # could not be determined, which is exit 2 in the scheme
     # tools/check_requirements.py documents; deferred never changes it.
@@ -3731,13 +3876,30 @@ def main() -> None:
         alert_operator(
             what="dependabot review run",
             where="tools/dependabot_review.py, main",
-            cause=msg,
+            cause=_with_collected(msg, collected),
             consequence=(
                 f"exiting {outcome.exit_code()} after printing full summary"
             ),
             repo="fleet" if args.fleet else args.repo,
         )
         sys.exit(outcome.exit_code())
+
+    # #5108: a failure that left no errored item (a dry run's, or one whose
+    # PR still reached an outcome) was not emailed when it happened, so it
+    # is emailed here, once, with the rest.
+    if collected:
+        alert_operator(
+            what="dependabot review run",
+            where="tools/dependabot_review.py, main",
+            cause=_with_collected(
+                f"dependabot review finished with no errored item, but "
+                f"{len(collected)} failure(s) were alerted during the run.",
+                collected,
+            ),
+            consequence="the exit code is unchanged; each failure's own "
+                        "consequence is listed above",
+            repo="fleet" if args.fleet else args.repo,
+        )
 
 
 if __name__ == "__main__":

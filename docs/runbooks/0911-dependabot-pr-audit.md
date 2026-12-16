@@ -247,6 +247,12 @@ At end of run, the tool prints:
 
 The Summary prints even when the run is interrupted, and it names every PR the run touched, the one interrupted mid-test included (#4737).
 
+**One alert email per run (#5108).** A failure during a run is written loud to the run log and appended to the alerts log as it happens, but it sends no email. The end-of-run `dependabot review run` alert is the run's one email and lists every failure the run alerted. A run that stops early still sends one email, `dependabot review run ended early`, with what it collected.
+
+**A repository refused in the pre-pass is counted once (#5107).** When the zero-review pre-pass refuses a repository before listing its PRs (`#duplicate-clone`, `#missing-clone` and the like), the sweep prints `already refused by the pre-pass` and skips it. A repository held under two Projects roots stays refused every night until one copy is removed (#4779).
+
+**Body files (#5109).** Comment and PR-body text goes to `gh` through `--body-file` from the checkout's gitignored `data/scratch-<date>-dependabot-bodies/`, never the system temp folder; the file, and the folder once empty, are removed when `gh` returns.
+
 ---
 
 ## Outcome lines and the in-flight ledger (#4737)
