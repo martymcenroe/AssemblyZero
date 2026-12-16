@@ -1812,8 +1812,13 @@ class TestDependabotConfig:
         for update in data["updates"]:
             assert update["schedule"]["interval"] == "monthly"
             assert update["open-pull-requests-limit"] == 2
-            (group,) = update["groups"].values()
-            assert group["update-types"] == ["minor", "patch"]
+            version_group, security_group = update["groups"].values()
+            assert version_group["update-types"] == ["minor", "patch"]
+            assert "applies-to" not in version_group
+            # #5106 pick for R1: the file groups security updates.
+            assert security_group == {
+                "applies-to": "security-updates", "patterns": ["*"],
+            }
 
     def test_public_repo_gets_ungrouped_weekly_limit_5(self, tmp_path):
         # #5106 R2: public repos keep one PR per update.
@@ -1822,6 +1827,7 @@ class TestDependabotConfig:
         create_dependabot_config(tmp_path, private=False)
         text = (tmp_path / ".github" / "dependabot.yml").read_text(encoding="utf-8")
         assert "groups:" not in text
+        assert "applies-to" not in text
         data = yaml.safe_load(text)
         assert data["version"] == 2
         for update in data["updates"]:

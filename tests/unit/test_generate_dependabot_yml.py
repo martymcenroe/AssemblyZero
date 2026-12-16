@@ -71,10 +71,16 @@ DEPENDABOT_V2_SCHEMA = {
                     "groups": {
                         "type": "object",
                         "minProperties": 1,
+                        # A group identifier starts and ends with a letter and
+                        # holds letters, pipes, underscores or hyphens.
+                        "propertyNames": {"pattern": "^[A-Za-z]([A-Za-z|_-]*[A-Za-z])?$"},
                         "additionalProperties": {
                             "type": "object",
                             "additionalProperties": False,
                             "properties": {
+                                "applies-to": {
+                                    "enum": ["version-updates", "security-updates"],
+                                },
                                 "patterns": {"type": "array", "items": {"type": "string"}},
                                 "update-types": {
                                     "type": "array",
@@ -136,12 +142,31 @@ def test_private_lane_is_grouped_monthly_with_limit_2():
         assert update["open-pull-requests-limit"] == 2
         assert update["groups"] == {
             f"{label}-minor": {"patterns": ["*"], "update-types": ["minor", "patch"]},
+            f"{label}-security": {"applies-to": "security-updates", "patterns": ["*"]},
         }
+
+
+def test_private_lane_groups_security_updates_per_ecosystem():
+    """#5106 pick for R1: the file, not the Settings-page switch, groups
+    security updates. One `applies-to: security-updates` group per ecosystem,
+    catching every dependency, in the form GitHub's docs give."""
+    text = g.render_dependabot_yml(ALL_ECOSYSTEMS, private=True)
+    assert text.count("applies-to: security-updates") == len(ALL_ECOSYSTEMS)
+    data = yaml.safe_load(text)
+    for update, (_eco, label) in zip(data["updates"], ALL_ECOSYSTEMS):
+        security = [
+            name for name, group in update["groups"].items()
+            if group.get("applies-to") == "security-updates"
+        ]
+        assert security == [f"{label}-security"]
+        # No update-types limit: a major security fix is grouped too.
+        assert "update-types" not in update["groups"][f"{label}-security"]
 
 
 def test_public_lane_is_ungrouped_weekly_with_limit_5():
     text = g.render_dependabot_yml(ALL_ECOSYSTEMS, private=False)
     assert "groups:" not in text
+    assert "applies-to" not in text
     data = yaml.safe_load(text)
     for update in data["updates"]:
         assert "groups" not in update
@@ -173,6 +198,10 @@ def test_header_names_the_lane():
     assert "# private lane: grouped minor+patch, monthly" in g.render_dependabot_yml(
         ALL_ECOSYSTEMS, private=True)
     assert "# public lane: ungrouped, weekly" in g.render_dependabot_yml(
+        ALL_ECOSYSTEMS, private=False)
+    assert "one security-updates group per ecosystem" in g.render_dependabot_yml(
+        ALL_ECOSYSTEMS, private=True)
+    assert "no security-updates group" in g.render_dependabot_yml(
         ALL_ECOSYSTEMS, private=False)
 
 
@@ -455,13 +484,26 @@ def test_security_only_does_not_change_the_public_lane():
     assert "groups:" not in put_content
 
 
-def _run_apply_security_only(private):
+@pytest.mark.parametrize("apply", [False, True])
+def test_security_only_says_grouping_is_a_manual_settings_step(apply):
+    """#5106 pick for R1: with no file there is no security-updates group, and
+    no REST endpoint sets the switch, so the line says it stays manual."""
+    result, mocks = _run_apply_security_only(private=True, apply=apply)
+    assert result.ok and result.skipped
+    assert (
+        'grouping of security updates stays a manual Settings-page step '
+        '("Grouped security updates"); this tool does not set it'
+    ) in result.status
+    mocks["create_issue"].assert_not_called()
+
+
+def _run_apply_security_only(private, apply=True):
     patches = _patch_repo_io(private=private)
     mocks = {}
     with ExitStack() as stack:
         for key, p in patches.items():
             mocks[key] = stack.enter_context(p)
-        result = g.process_repo(REPO, "pat", True, g.MERGEABLE_TIMEOUT_S, True)
+        result = g.process_repo(REPO, "pat", apply, g.MERGEABLE_TIMEOUT_S, True)
     return result, mocks
 
 

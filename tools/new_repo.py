@@ -58,11 +58,27 @@ except ImportError:
 
 # Dependabot enablement (#1331) — runs at step 20, inside the same
 # classic_pat_session as steps 13-19 so it shares the in-process PAT.
+# The dependabot.yml lanes (#5106) are named there too, so the enable tool's
+# dry-run line and the rendered file read the same constants.
 try:
-    from enable_dependabot import enable_dependabot_for_repo
+    from enable_dependabot import (
+        DEPENDABOT_PRIVATE_INTERVAL,
+        DEPENDABOT_PRIVATE_PR_LIMIT,
+        DEPENDABOT_PUBLIC_INTERVAL,
+        DEPENDABOT_PUBLIC_PR_LIMIT,
+        dependabot_lane,
+        enable_dependabot_for_repo,
+    )
 except ImportError:
     sys.path.insert(0, str(Path(__file__).parent))
-    from enable_dependabot import enable_dependabot_for_repo
+    from enable_dependabot import (
+        DEPENDABOT_PRIVATE_INTERVAL,
+        DEPENDABOT_PRIVATE_PR_LIMIT,
+        DEPENDABOT_PUBLIC_INTERVAL,
+        DEPENDABOT_PUBLIC_PR_LIMIT,
+        dependabot_lane,
+        enable_dependabot_for_repo,
+    )
 
 # #2182: npm manifest inspection, shared so the enabling side and any later
 # audit agree on what "has a runnable test script" means.
@@ -2023,29 +2039,9 @@ def detect_dependabot_ecosystems(project_path: Path) -> list[tuple[str, str]]:
     return ecosystems_for_markers(present)
 
 
-# Two lanes by repository visibility (#5106). A private repository pays for
-# every Dependabot updater run, rebase and CI run in billed Actions minutes,
-# and ungrouped PRs rebase each other in a cascade, so it gets grouped
-# minor+patch updates, monthly, with at most 2 open PRs. A public repository
-# runs Actions at no cost and each reviewed PR counts on its own, so it gets
-# ungrouped weekly updates with the fleet's limit of 5.
-DEPENDABOT_PRIVATE_INTERVAL = "monthly"
-DEPENDABOT_PRIVATE_PR_LIMIT = 2
-DEPENDABOT_PUBLIC_INTERVAL = "weekly"
-DEPENDABOT_PUBLIC_PR_LIMIT = 5
-
-
-def dependabot_lane(private: bool) -> str:
-    """One-line description of the dependabot.yml lane for a visibility."""
-    if private:
-        return (
-            f"private lane: grouped minor+patch, {DEPENDABOT_PRIVATE_INTERVAL}, "
-            f"open-pull-requests-limit {DEPENDABOT_PRIVATE_PR_LIMIT}"
-        )
-    return (
-        f"public lane: ungrouped, {DEPENDABOT_PUBLIC_INTERVAL}, "
-        f"open-pull-requests-limit {DEPENDABOT_PUBLIC_PR_LIMIT}"
-    )
+# Two lanes by repository visibility (#5106). The schedule and PR-limit
+# constants and dependabot_lane() live in enable_dependabot.py (imported at
+# the top of this file), with the reasons for each lane.
 
 
 def _dependabot_block(package_ecosystem: str, label: str, *, private: bool) -> str:
@@ -2054,9 +2050,13 @@ def _dependabot_block(package_ecosystem: str, label: str, *, private: bool) -> s
     Both lanes: 09:00 America/Chicago, chore(deps) commit prefix,
     dependencies + per-ecosystem label.
     Private lane (#5106): monthly (Dependabot runs on the first of the
-    month), open-pull-requests-limit 2, one group batching minor+patch.
+    month), open-pull-requests-limit 2, one group batching minor+patch
+    version updates, and one group with `applies-to: security-updates`
+    batching every security update for the ecosystem. GitHub has no REST
+    endpoint for the "Grouped security updates" Settings-page switch; this
+    group is how the private lane groups security updates.
     Public lane (#5106): weekly on Monday, open-pull-requests-limit 5,
-    no `groups:` key, so each update is its own PR.
+    no `groups:` key, so each version and security update is its own PR.
     """
     if private:
         schedule = (
@@ -2094,6 +2094,10 @@ def _dependabot_block(package_ecosystem: str, label: str, *, private: bool) -> s
             '        update-types:\n'
             '          - "minor"\n'
             '          - "patch"\n'
+            f'      {label}-security:\n'
+            '        applies-to: security-updates\n'
+            '        patterns:\n'
+            '          - "*"\n'
         )
     return block
 

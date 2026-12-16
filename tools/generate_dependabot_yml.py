@@ -16,10 +16,13 @@ What this tool does (per target repo):
      from new_repo.py so the backfilled file is byte-identical to what
      the scaffolder emits for new repos. The repo's visibility, read from
      the same GET, picks the lane (#5106): a private repo gets grouped
-     minor+patch updates, monthly, at most 2 open PRs; a public repo gets
-     ungrouped weekly updates, at most 5 open PRs. With --security-only a
-     private repo gets no file at all (Dependabot security updates only);
-     the flag is off by default and does not change the public lane.
+     minor+patch updates, monthly, at most 2 open PRs, and one
+     `applies-to: security-updates` group per ecosystem; a public repo gets
+     ungrouped weekly updates, at most 5 open PRs, no security-updates
+     group. With --security-only a private repo gets no file at all
+     (Dependabot security updates only), and the dry-run line says grouping
+     of security updates stays a manual Settings-page step; the flag is off
+     by default and does not change the public lane.
   3. Create a tracking issue IN THE TARGET REPO (so the per-repo PR's
      `Closes #N` satisfies that repo's pr-sentinel), branch from the default
      branch, commit the new file via the Contents API, open a PR, wait for it
@@ -92,6 +95,10 @@ from assemblyzero.core import alert
 GITHUB_USER = "martymcenroe"
 GH_API = "https://api.github.com"
 DEPENDABOT_PATH = ".github/dependabot.yml"
+SECURITY_ONLY_GROUPING_NOTE = (
+    'grouping of security updates stays a manual Settings-page step '
+    '("Grouped security updates"); this tool does not set it'
+)
 PR_TITLE_PREFIX = "chore(deps): add dependabot.yml"
 HTTP_TIMEOUT_S = 30
 POLL_INTERVAL_S = 10
@@ -407,11 +414,15 @@ def process_repo(
 
     # Security-only lane (#5106): a low-churn private repo keeps Dependabot
     # security updates and gets no version-update file. Off by default.
+    # Without the file there is no `applies-to: security-updates` group, and
+    # GitHub has no REST endpoint for the repository's "Grouped security
+    # updates" switch, so the status says grouping is a manual step.
     if security_only and info.private:
         return BackfillResult(
             repo=repo,
             status=(f"private, --security-only: no {DEPENDABOT_PATH} "
-                    f"(Dependabot security updates only) — skipping"),
+                    f"(Dependabot security updates only; {SECURITY_ONLY_GROUPING_NOTE}) "
+                    f"— skipping"),
             ok=True, skipped=True, visibility=visibility,
         )
 
@@ -565,8 +576,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--security-only", action="store_true",
         help="Private repos get no dependabot.yml (Dependabot security updates "
-             "only, for low-churn repos). Off by default; public repos still "
-             "get the ungrouped weekly file (#5106).",
+             "only, for low-churn repos); grouping their security updates "
+             "stays a manual Settings-page step. Off by default; public repos "
+             "still get the ungrouped weekly file (#5106).",
     )
     args = parser.parse_args(argv)
 
