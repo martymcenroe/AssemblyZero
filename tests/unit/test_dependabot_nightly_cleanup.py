@@ -28,9 +28,9 @@ TOOLS_DIR = Path(__file__).resolve().parents[2] / "tools"
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
-import dependabot_review as dr  # noqa: E402
+import dependabot_review as dr
 
-from assemblyzero.core import alert  # noqa: E402
+from assemblyzero.core import alert
 
 # Captured at import, before the autouse ``operator_alerts`` fixture replaces
 # ``alert.alert_operator`` with a recorder: the email tests need the real one,

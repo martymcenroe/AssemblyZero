@@ -171,8 +171,10 @@ def _with_collected(cause: str, collected: list[dict]) -> str:
     lines = [
         cause,
         "",
-        f"Failures alerted during this run ({len(collected)}); each was "
-        f"written to the run log and the alerts log as it happened (#5108):",
+        (
+            f"Failures alerted during this run ({len(collected)}); each was "
+            "written to the run log and the alerts log as it happened (#5108):"
+        ),
     ]
     for n, record in enumerate(collected, 1):
         repo = f" [{record['repo']}]" if record.get("repo") else ""
