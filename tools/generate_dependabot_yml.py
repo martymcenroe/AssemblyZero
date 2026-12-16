@@ -14,11 +14,18 @@ What this tool does (per target repo):
      (pyproject.toml -> pip, package.json -> npm, Dockerfile -> docker;
      github-actions always included). Reuses the fleet-standard rendering
      from new_repo.py so the backfilled file is byte-identical to what
-     the scaffolder emits for new repos.
+     the scaffolder emits for new repos. The repo's visibility, read from
+     the same GET, picks the lane (#5106): a private repo gets grouped
+     minor+patch updates, monthly, at most 2 open PRs; a public repo gets
+     ungrouped weekly updates, at most 5 open PRs. With --security-only a
+     private repo gets no file at all (Dependabot security updates only);
+     the flag is off by default and does not change the public lane.
   3. Create a tracking issue IN THE TARGET REPO (so the per-repo PR's
      `Closes #N` satisfies that repo's pr-sentinel), branch from the default
      branch, commit the new file via the Contents API, open a PR, wait for it
      to become mergeable (Cerberus auto-approves), and squash-merge.
+  4. Read the file back from the default branch after the merge and compare
+     it with what was rendered (#5106 R3, #1340); a mismatch fails the repo.
 
 `.github/dependabot.yml` lives under `.github/` (NOT `.github/workflows/`), so
 it needs no `workflow` PAT scope — but landing a file on a protected `main`
@@ -39,6 +46,7 @@ Usage:
   poetry run python tools/generate_dependabot_yml.py --repo OWNER/NAME --apply
   poetry run python tools/generate_dependabot_yml.py --fleet
   poetry run python tools/generate_dependabot_yml.py --fleet --apply
+  poetry run python tools/generate_dependabot_yml.py --fleet --security-only
 
 Exit codes:
   0 — completed (dry-run or apply); all targets processed without errors
@@ -74,6 +82,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _pat_session import classic_pat_session
 from new_repo import (
     _DEPENDABOT_ECOSYSTEMS,
+    dependabot_lane,
     ecosystems_for_markers,
     render_dependabot_yml,
 )
@@ -116,6 +125,14 @@ class BackfillResult:
     ok: bool
     skipped: bool = False
     ecosystems: list[str] = field(default_factory=list)
+    visibility: str = ""  # "private" or "public" once read (#5106)
+
+
+@dataclass
+class RepoInfo:
+    """What process_repo needs from GET /repos/{owner}/{repo}."""
+    default_branch: str
+    private: bool
 
 
 # ────────────────────────────────────────────────────────────────────
@@ -131,13 +148,25 @@ def _gh_headers(pat: str) -> dict[str, str]:
     }
 
 
-def get_default_branch(repo: str, pat: str) -> str:
+def get_repo_info(repo: str, pat: str) -> RepoInfo:
+    """Read the default branch and visibility from GET /repos (#5106).
+
+    Fails closed: a response without a boolean `private` raises TypeError,
+    so a repo whose visibility is unknown never gets either lane's file.
+    """
     r = requests.get(
         f"{GH_API}/repos/{GITHUB_USER}/{repo}",
         headers=_gh_headers(pat), timeout=HTTP_TIMEOUT_S,
     )
     r.raise_for_status()
-    return r.json()["default_branch"]
+    data = r.json()
+    private = data.get("private")
+    if not isinstance(private, bool):
+        raise TypeError(
+            f"GET /repos/{GITHUB_USER}/{repo} returned no boolean 'private' "
+            f"(got {private!r}); cannot pick a dependabot.yml lane"
+        )
+    return RepoInfo(default_branch=data["default_branch"], private=private)
 
 
 def file_exists_on_branch(repo: str, path: str, branch: str, pat: str) -> bool:
@@ -151,6 +180,19 @@ def file_exists_on_branch(repo: str, path: str, branch: str, pat: str) -> bool:
         return False
     r.raise_for_status()
     return True
+
+
+def read_file_on_branch(repo: str, path: str, branch: str, pat: str) -> str | None:
+    """Return the decoded text of `path` on `branch`; 404 -> None (#5106 R3)."""
+    r = requests.get(
+        f"{GH_API}/repos/{GITHUB_USER}/{repo}/contents/{path}",
+        params={"ref": branch},
+        headers=_gh_headers(pat), timeout=HTTP_TIMEOUT_S,
+    )
+    if r.status_code == 404:
+        return None
+    r.raise_for_status()
+    return base64.b64decode(r.json()["content"]).decode("utf-8")
 
 
 def detect_ecosystems_via_api(
@@ -343,19 +385,34 @@ def list_fleet_repos(user: str = GITHUB_USER) -> list[str]:
 def process_repo(
     repo: str, pat: str, apply: bool,
     mergeable_timeout: int = MERGEABLE_TIMEOUT_S,
+    security_only: bool = False,
 ) -> BackfillResult:
     """Backfill one repo. Returns a BackfillResult.
 
     apply=False is a dry-run: detects state + reports what would change,
-    makes NO mutations.
+    makes NO mutations. The repo's visibility picks the lane (#5106);
+    security_only=True leaves a private repo with no file at all.
     """
-    branch_default = get_default_branch(repo, pat)
+    info = get_repo_info(repo, pat)
+    branch_default = info.default_branch
+    visibility = "private" if info.private else "public"
+    lane = dependabot_lane(info.private)
 
     # Idempotency: already has the file -> skip.
     if file_exists_on_branch(repo, DEPENDABOT_PATH, branch_default, pat):
         return BackfillResult(
             repo=repo, status=f"already has {DEPENDABOT_PATH} — skipping",
-            ok=True, skipped=True,
+            ok=True, skipped=True, visibility=visibility,
+        )
+
+    # Security-only lane (#5106): a low-churn private repo keeps Dependabot
+    # security updates and gets no version-update file. Off by default.
+    if security_only and info.private:
+        return BackfillResult(
+            repo=repo,
+            status=(f"private, --security-only: no {DEPENDABOT_PATH} "
+                    f"(Dependabot security updates only) — skipping"),
+            ok=True, skipped=True, visibility=visibility,
         )
 
     # Idempotency: an open backfill PR is already in flight -> skip.
@@ -364,19 +421,20 @@ def process_repo(
         return BackfillResult(
             repo=repo,
             status=f"open backfill PR already exists (#{existing_pr}) — skipping",
-            ok=True, skipped=True,
+            ok=True, skipped=True, visibility=visibility,
         )
 
     ecosystems = detect_ecosystems_via_api(repo, branch_default, pat)
     eco_names = [eco for eco, _label in ecosystems]
-    content = render_dependabot_yml(ecosystems)
+    content = render_dependabot_yml(ecosystems, private=info.private)
 
     if not apply:
         return BackfillResult(
             repo=repo,
             status=(f"WOULD create {DEPENDABOT_PATH} on {branch_default} "
-                    f"(ecosystems: {', '.join(eco_names)}) via new issue + PR"),
-            ok=True, ecosystems=eco_names,
+                    f"({lane}; ecosystems: {', '.join(eco_names)}) "
+                    f"via new issue + PR"),
+            ok=True, ecosystems=eco_names, visibility=visibility,
         )
 
     issue_number = create_issue(repo, ISSUE_TITLE, ISSUE_BODY, pat)
@@ -393,7 +451,7 @@ def process_repo(
 
     pr_title = f"{PR_TITLE_PREFIX} version-update config (Closes {ref})"
     pr_body = (
-        f"Adds `{DEPENDABOT_PATH}` with weekly grouped version-update config "
+        f"Adds `{DEPENDABOT_PATH}` with version-update config ({lane}) "
         f"for: {', '.join(eco_names)}.\n\n"
         f"Generated by `tools/generate_dependabot_yml.py` (fleet backfill, "
         f"martymcenroe/AssemblyZero#1569).\n\n"
@@ -419,7 +477,7 @@ def process_repo(
         return BackfillResult(
             repo=repo,
             status=status_msg,
-            ok=False, ecosystems=eco_names,
+            ok=False, ecosystems=eco_names, visibility=visibility,
         )
 
     try:
@@ -437,13 +495,39 @@ def process_repo(
         return BackfillResult(
             repo=repo,
             status=status_msg,
-            ok=False, ecosystems=eco_names,
+            ok=False, ecosystems=eco_names, visibility=visibility,
+        )
+
+    # Read-back (#5106 R3, #1340): the merged file on the default branch must
+    # be exactly what was rendered for this repo's lane.
+    expected = content.replace("\r\n", "\n")
+    landed = read_file_on_branch(repo, DEPENDABOT_PATH, branch_default, pat)
+    if landed != expected:
+        found = "absent" if landed is None else f"{len(landed)} bytes that differ"
+        status_msg = (
+            f"READ-BACK MISMATCH: PR #{pr_number} merged, but {DEPENDABOT_PATH} "
+            f"on {branch_default} is {found}; expected the {len(expected)}-byte "
+            f"{visibility}-lane file"
+        )
+        print(f"ERROR: {repo}: {status_msg}", file=sys.stderr)
+        alert.alert_operator(
+            what=f"verify {DEPENDABOT_PATH} after merging PR #{pr_number} in {repo}",
+            where="tools/generate_dependabot_yml.py process_repo",
+            cause=status_msg,
+            consequence="repo counted as errored; the landed file needs review",
+            repo=repo,
+        )
+        return BackfillResult(
+            repo=repo,
+            status=status_msg,
+            ok=False, ecosystems=eco_names, visibility=visibility,
         )
     return BackfillResult(
         repo=repo,
         status=(f"created + merged {DEPENDABOT_PATH} via PR #{pr_number} "
-                f"(merge {merge_sha[:8]}, ecosystems: {', '.join(eco_names)})"),
-        ok=True, ecosystems=eco_names,
+                f"(merge {merge_sha[:8]}, {lane}, read back and verified; "
+                f"ecosystems: {', '.join(eco_names)})"),
+        ok=True, ecosystems=eco_names, visibility=visibility,
     )
 
 
@@ -460,7 +544,7 @@ def main(argv: list[str] | None = None) -> int:
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument(
         "--repo", metavar="OWNER/NAME",
-        help="Single repo to backfill (e.g., martymcenroe/career)",
+        help="Single repo to backfill (e.g., martymcenroe/example-repo)",
     )
     group.add_argument(
         "--fleet", action="store_true",
@@ -477,6 +561,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--mergeable-timeout", type=int, default=MERGEABLE_TIMEOUT_S,
         help=f"Seconds to wait for each PR to become mergeable (default: {MERGEABLE_TIMEOUT_S})",
+    )
+    parser.add_argument(
+        "--security-only", action="store_true",
+        help="Private repos get no dependabot.yml (Dependabot security updates "
+             "only, for low-churn repos). Off by default; public repos still "
+             "get the ungrouped weekly file (#5106).",
     )
     args = parser.parse_args(argv)
 
@@ -516,7 +606,9 @@ def main(argv: list[str] | None = None) -> int:
     with classic_pat_session() as pat:
         for name in targets:
             try:
-                result = process_repo(name, pat, args.apply, args.mergeable_timeout)
+                result = process_repo(
+                    name, pat, args.apply, args.mergeable_timeout, args.security_only,
+                )
             except requests.RequestException as e:
                 print(f"ERROR: {name}: {type(e).__name__}: {e}", file=sys.stderr)
                 alert.alert_operator(
@@ -528,6 +620,8 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 result = BackfillResult(repo=name, status=f"ERROR: {e}", ok=False)
             print(f"=== {result.repo} ===")
+            if result.visibility:
+                print(f"  visibility: {result.visibility}")
             print(f"  {result.status}")
             print()
             if not result.ok:
