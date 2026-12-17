@@ -235,6 +235,10 @@ _DETACH_THEN_DECRYPT = (
     "from pathlib import Path\n"
     "sys.path.insert(0, %r)\n"
     "from new_repo import detach_stdin\n"
+    "import _pat_session\n"
+    # #5115: the child reads a labels path under the test's tmp_path, never
+    # the operator's home; the root conftest cannot reach a child process.
+    "_pat_session.DEFAULT_LABELS_PATH = Path(sys.argv[2])\n"
     "from _pat_session import classic_pat_session\n"
     "detach_stdin()\n"
     "with classic_pat_session(Path(sys.argv[1])) as seen:\n"
@@ -263,7 +267,7 @@ class TestGpgFindsTheTerminal:
         env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
         env.pop("GPG_TTY", None)
         return subprocess.run(
-            [sys.executable, str(script), str(secret)],
+            [sys.executable, str(script), str(secret), str(tmp_path / "labels.json")],
             stdin=stdin, capture_output=True, text=True, timeout=60, env=env,
             check=False,
         )

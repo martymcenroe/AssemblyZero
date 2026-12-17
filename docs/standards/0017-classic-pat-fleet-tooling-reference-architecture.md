@@ -51,11 +51,11 @@ with classic_pat_session() as pat:
 ### What it does
 
 - Reads `~/.secrets/classic-pat.gpg`
-- Spawns `gpg --quiet --decrypt` as a subprocess
+- Asks gpg-agent for the passphrase in a named box (`GET_PASSPHRASE`, #4701) that gives the secret's name and its file. When `~/.secrets/labels.json` has an entry for the file name, the box also gives the master worksheet's `#NN <label>` and `Created <YYYY-MM-DD>.`, and so do the stderr banner and an `Unlocked #NN ... OK.` line printed after the decrypt (#5115). Then it decrypts with `gpg --pinentry-mode loopback --passphrase-fd`, the passphrase on a pipe. `tools/verify_encrypted_secret.py` decrypts through the same session (#5115).
 - Yields the decrypted PAT (string) to the caller
 - `del`'s the local binding on exit (best-effort heap scrub)
 - Retries up to `MAX_GPG_ATTEMPTS=5` times on bad passphrase (mistypes are common with no-echo pinentry)
-- Times out after `GPG_TIMEOUT_S=180` per gpg attempt
+- Waits for the passphrase without a time limit (`GPG_TIMEOUT_S = None`, #4204): the operator answers the box in his own time
 
 ### What it does NOT do
 
