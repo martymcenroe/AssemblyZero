@@ -23,7 +23,9 @@ The mode is deployed: the external merge driver's file holds the fixed string `m
 | exit 0 with `[OK] stage=landed` | merged |
 | exit 3 | held |
 | exit 1 at a gate-refusal stage | refused |
-| exit 0 without the landed line, exit 1 at any other stage, exit 2, any other exit, not configured, no Dependabot mode, could not start, timed out | error |
+| exit 0 without the landed line, exit 1 at any other stage, exit 2, any other exit, not configured, driver could not be read, no Dependabot mode, could not start, timed out | error |
+
+Every failure before the driver's verdict (not configured, `driver_unreadable`, `no_dependabot_mode`, `could_not_start`, `timed_out`) is built by one function, `dependabot_failure`, so each is the same errored outcome. `has_dependabot_mode` raises when the driver cannot be read instead of answering False, so an unreadable driver is reported as unreadable, not as one without the mode. The repository's fail-open audit (`tools/audit_fail_open.py`) found the first cut's three `except` handlers to be new fail-open sites, because each returned a value it could not tell from a result; each now returns `dependabot_failure(...)`, which the audit reads as a reported failure, so the audit's baseline and tests are unchanged.
 
 `tools/dependabot_review.py`:
 

@@ -12,6 +12,9 @@ Every test stubs the driver process at the subprocess boundary; none starts the 
 - `test_a_failure_after_the_gates_is_an_error`: `dependabot_merge_failed`, `dependabot_merged_unverified` and an unknown stage.
 - `test_a_bad_start_is_an_error`, `test_an_argument_error_with_no_verdict_is_an_error`, `test_a_hold_is_held`, `test_an_unknown_exit_is_an_error`.
 - `test_an_unconfigured_driver_never_runs_anything`, `test_a_driver_without_the_mode_never_runs`, `test_a_driver_that_cannot_start_is_an_error`, `test_a_driver_that_runs_too_long_is_an_error_that_may_have_merged`, `test_a_pr_number_below_one_is_refused_before_any_run`.
+- `test_reading_a_driver_that_cannot_be_read_raises`: `has_dependabot_mode` on a directory raises `OSError`, never answers False.
+- `test_a_driver_that_cannot_be_read_is_an_error_and_never_runs`: a read that raises `PermissionError` is outcome `error` at stage `driver_unreadable`, says nothing was merged, and never reaches the runner.
+- `test_a_failure_before_the_verdict_is_always_the_errored_outcome`: `dependabot_failure` builds outcome `error`, not merged, with the stage, detail and argv it was given.
 
 `tests/unit/test_dependabot_review_loud_failure_4038.py`, class `TestMergeThroughTheExternalDriver4949`, with `_start_merge_driver` stubbed and every `run` command recorded:
 
@@ -31,3 +34,7 @@ Every test stubs the driver process at the subprocess boundary; none starts the 
 
 - Targeted: `poetry run pytest tests/unit/test_dependabot_outcomes.py tests/unit/test_dependabot_review_loud_failure_4038.py tests/unit/test_dependabot_nightly_cleanup.py tests/unit/test_dependabot_fake_root_guard.py tests/unit/test_dependabot_public_only.py tests/unit/tools/test_dependabot_review.py tests/unit/test_merge_driver.py tests/unit/test_merge_driver_loud_failure.py`: 306 passed.
 - `poetry run ruff check` on the eight changed Python files: 6 findings, the same 6 (5 DTZ005, 1 UP035) the files have on main.
+- First full suite, at b6f22526: 3 failed, 18252 passed. All three were the fail-open audit finding the three new `except` handlers in `assemblyzero/core/merge_driver.py` (`has_dependabot_mode`, and two in `land_dependabot`) as new fail-open sites: `test_audit_gate_hygiene_4248.py::TestFilesUnparseableRemoved4251::test_t2_both_audit_tools_pass_check_and_strict`, `test_fail_open_audit.py::TestTheRepoGate::test_no_fail_open_site_is_new`, `test_fail_open_audit.py::TestTheRepoGate::test_a_new_fail_open_actually_trips_the_gate`.
+- After the fix (64158673), those three plus `tests/unit/test_merge_driver.py`, `tests/unit/test_dependabot_review_loud_failure_4038.py` and `tests/unit/test_dependabot_outcomes.py`: 119 passed.
+- `poetry run ruff check .` on the whole tree: 1739 findings, the same 1739 main has (compared by file, code and message); none new.
+- Fresh full suite, `poetry run pytest` at 64158673, exit 0: 18258 passed, 0 failed, 66 skipped, 107 deselected, 6 xfailed, in 616.82 s.
