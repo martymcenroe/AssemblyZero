@@ -51,4 +51,4 @@ Targeted run on the final code: `test_projects_root.py`, `test_dependabot_multi_
 
 - Run 3, about 11:49 to 12:03 CST 2026-12-17, `poetry run pytest -q -p no:cacheprovider` on 68d71c35 (the final code, rebased onto origin/main 76495719): `18430 passed, 66 skipped, 107 deselected, 6 xfailed` in 827.36s, exit code 0. The home-state guard did not trip, and the #5121 test passed.
 
-The commits after run 3 change only this report and add the archived lineage; no code or test changed.
+The commits after run 3 change only this report; no code or test changed. The lineage-archive step found nothing to archive.
