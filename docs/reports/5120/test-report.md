@@ -27,5 +27,6 @@ With the tool change stashed and only the new tests in place, 56 tests failed. T
 ## Runs
 
 - `poetry run pytest tests/unit/test_generate_dependabot_yml.py tests/unit/test_fail_open_audit.py`: 188 passed.
+- Full suite, `poetry run pytest` on head 17a5d943: 18466 passed, 0 failed, 66 skipped, 107 deselected, 6 xfailed, in 740.57s.
 - Frozen-renderer check against `git show` at a95c8413, bea362b3 and e0a4dc5e^: 8/8 marker subsets byte-equal at each.
 - `poetry run ruff check .`: 1737 findings on the branch and 1737 on main; the one finding in the two changed files (an unused `noqa` on the test's import) predates this change.
