@@ -26,7 +26,7 @@ Safely review, approve, and merge Dependabot PRs with regression verification. D
 - `--fleet` flag enumerates user-owned Poetry repos via `gh repo list` and processes dependabot PRs across all of them. Multiplies review-event volume. Single-repo mode unchanged when the flag is omitted.
 
 **New in v2.2 (#1092):**
-- Windows Task Scheduler integration. A PowerShell wrapper wraps the `--fleet` invocation (relocated 2026-08-09 to the fleet's private orchestration repo — see #2156; it names private paths and its run records enumerate the fleet, so it cannot live on this public repo); `Claude-DependabotFleet` runs daily at 06:00 with the operator's gh credentials so review-event attribution stays correct. See §Integration → Daily Schedule.
+- Ubuntu cron integration. A cron entry starts a nightly wrapper kept outside this repository (it names private paths and its run records enumerate the fleet, so it cannot live on this public repo); the wrapper exports `AZ_MERGE_DRIVER` and starts the `--fleet` sweep with this repo's tool, daily at 05:30 US Central, with the operator's gh credentials so review-event attribution stays correct. See §Integration → Daily Schedule.
 
 **New in v2.3 (#1093):**
 - `--workers N` flag (default 3) enables cross-repo parallelism in `--fleet` mode. PRs within a single repo remain sequential (subsequent PRs need to test against the post-merge HEAD); only repos run in parallel. Substantially shortens fleet-sweep wall-clock time when many repos have queued PRs.
@@ -266,7 +266,7 @@ The tool never runs `gh pr merge`. The operator's machines refuse it to every pr
 /usr/bin/python3 -I <driver> --merge-dependabot-pr <N> --repo-slug <OWNER/NAME>
 ```
 
-The driver's path is read from `AZ_MERGE_DRIVER`. **The night's environment must set `AZ_MERGE_DRIVER`** to the driver's absolute path, in the scheduled task's wrapper or the environment it runs in; nothing in this repository sets it. Unset, it is not configured, and every approved PR of the night is recorded errored with the reason and nothing is merged. The interpreter is `/usr/bin/python3`, so the night runs where that exists.
+The driver's path is read from `AZ_MERGE_DRIVER`. **The night's environment must set `AZ_MERGE_DRIVER`** to the driver's absolute path, in the nightly wrapper or the environment it runs in; nothing in this repository sets it. Unset, it is not configured, and every approved PR of the night is recorded errored with the reason and nothing is merged. The interpreter is `/usr/bin/python3`, so the night runs where that exists.
 
 The driver checks the PR itself (open, authored by Dependabot, no workflow or protected-path edits, green head checks, approval on the head SHA), merges it and confirms the squash on the base. Its outcome is recorded as:
 
@@ -333,44 +333,24 @@ If the file is not valid JSON, or not a JSON object, the tool raises `InFlightLe
 Run this audit:
 
 - **On demand** via `/dependabot` (single-repo) or `/dependabot --fleet` (cross-repo).
-- **Daily passive** via Windows Task Scheduler (#1092) — see §Daily Schedule below.
+- **Daily passive** via an Ubuntu cron entry (#1092) — see §Daily Schedule below.
 - Before shipping a batch of features (so dependencies stay current).
 
 ### Daily Schedule (#1092)
 
-The fleet sweep is wired to a Windows Scheduled Task `Claude-DependabotFleet` so dependabot PRs are processed automatically each morning regardless of whether the operator remembers to run `/dependabot`. The task uses the operator's logged-in account so the `gh pr review` events still attribute to the user (Code Review profile-stat credit accrues correctly).
+The fleet sweep is started each morning by an Ubuntu cron entry, so dependabot PRs are processed automatically regardless of whether the operator remembers to run `/dependabot`. The entry runs a nightly wrapper that is kept outside this repository (it names private paths and its run records enumerate the fleet, so it cannot live here). The wrapper exports `AZ_MERGE_DRIVER`, starts the sweep with `tools/dependabot_review.py --fleet`, and runs under the operator's own account, so the `gh pr review` events still attribute to the user (Code Review profile-stat credit accrues correctly). Merges go through the external merge driver under `/usr/bin/python3` (see §Merging through the external merge driver).
 
-**Setup (run once on a fresh machine):** the task is registered by the private
-environment-tooling repo's launcher converter (a silent wscript launcher — see
-#1819 for why powershell.exe cannot be the direct task action without a console
-flash). The launcher invokes the wrapper script, which lives in the fleet's
-private orchestration repo as of 2026-08-09 (#2156) — it names private paths
-and its run records enumerate the fleet, so it cannot live here.
+**Schedule:** the entry fires daily at 05:30 US Central. Read it with `crontab -l` on the Ubuntu machine.
 
-**Manual invocation (between scheduled runs):**
+**Manual invocation (between scheduled runs):** run the same nightly wrapper by hand from an Ubuntu shell, so it sets the same environment as the night, or run `/dependabot --fleet`.
 
-```powershell
-Start-ScheduledTask -TaskName 'Claude-DependabotFleet'
-```
+**Disable / re-enable:** comment the cron entry out and back in with `crontab -e`.
 
-**Disable / re-enable:**
+The wrapper is the durable definition of what the night runs. Modifying it changes future runs without touching the cron entry. Its per-run logs are kept by the wrapper outside this repository.
 
-```powershell
-Disable-ScheduledTask -TaskName 'Claude-DependabotFleet'
-Enable-ScheduledTask -TaskName 'Claude-DependabotFleet'
-```
+**Why daily, not hourly?** Dependabot opens PRs at most a few times per day across the fleet. Hourly runs would add noise without adding value. 05:30 was chosen so the run completes before the operator's typical 09:00 start; merged PRs are visible in the morning git pull.
 
-**View the log:**
-
-```bash
-tail -50 /home/mcwiz/Projects/dependabot-fleet.log
-```
-
-The PowerShell wrapper (in the private orchestration repo since #2156) is the durable definition of what the task runs — the registration just points at it via the launcher. Modifying the wrapper changes future runs without touching the task registration. Per-run logs are archived by the wrapper into the private fleet-ledger repo's `data/dependabot-runs/`; the flat status log above stays at `Projects/dependabot-fleet.log` (read by `tools/dependabot_morning_status.py`).
-
-**Why daily, not hourly?** Dependabot opens PRs at most a few times per day across the fleet. Hourly runs would add noise without adding value. 06:00 was chosen so the run completes before the operator's typical 09:00 start; merged PRs are visible in the morning git pull.
-
-**Why not use the `/schedule` skill?** That skill creates remote agents on Anthropic infra. Those agents wouldn't have access to the operator's local `gh` credentials, so the review attribution would land on whatever bot/PAT the remote agent authenticated as — defeating the entire Code Review profile-stat purpose of #1091. Local Task Scheduler keeps credentials and review-event attribution co-located with the operator.
+**Why not use the `/schedule` skill?** That skill creates remote agents on Anthropic infra. Those agents wouldn't have access to the operator's local `gh` credentials, so the review attribution would land on whatever bot/PAT the remote agent authenticated as — defeating the entire Code Review profile-stat purpose of #1091. A local cron entry keeps credentials and review-event attribution co-located with the operator.
 
 ---
 
@@ -399,3 +379,4 @@ The PowerShell wrapper (in the private orchestration repo since #2156) is the du
 | 2026-11-13 | (#4750): The tool acts only on public repositories, by the operator's ruling that work costing GitHub Actions minutes stays off until December. A private repository, or one whose visibility cannot be read, is skipped before the pre-pass and listed in the Summary. `INCLUDE_PRIVATE_REPOS` is the switch, and `--include-private` turns it on for one run. |
 | 2026-12-16 | v2.5 (#4949): The merge goes through the external merge driver's Dependabot mode, never `gh pr merge`; the night's environment must set `AZ_MERGE_DRIVER`. A hold or gate refusal is deferred, any other failure errored, and an unmerged PR is named once in the run's one summary email with no alert of its own. |
 | 2026-12-16 | v2.6 (#5105): Fleet sweeps act on private repositories again while the month's private Actions Linux minutes stay below the operator's 2,500-minute ceiling, failing closed to public-only when the billing usage cannot be read or the merge driver cannot merge. Every fleet sweep prints the month's private minutes against the ceiling. `INCLUDE_PRIVATE_REPOS` defaults to `True`; `--public-only` and `--private-minutes-ceiling` act for one run; `--repo` behaves as before. |
+| 2026-12-17 | (#5117): The night is started by an Ubuntu cron entry (05:30 US Central) that runs an external nightly wrapper; the wrapper exports `AZ_MERGE_DRIVER` and starts the `--fleet` sweep. The Windows scheduled-task text, its registration commands and the Windows status-log path are removed. |
