@@ -281,7 +281,9 @@ None falls back to `gh`, and none is retried in the run. The driver's own lines 
 
 **One alert email per run (#5108).** A failure during a run is written loud to the run log and appended to the alerts log as it happens, but it sends no email. The end-of-run `dependabot review run` alert is the run's one email and lists every failure the run alerted. A run that stops early still sends one email, `dependabot review run ended early`, with what it collected.
 
-**A repository refused in the pre-pass is counted once (#5107).** When the zero-review pre-pass refuses a repository before listing its PRs (`#duplicate-clone`, `#missing-clone` and the like), the sweep prints `already refused by the pre-pass` and skips it. A repository held under two Projects roots stays refused every night until one copy is removed (#4779).
+**A repository refused in the pre-pass is counted once (#5107).** When the zero-review pre-pass refuses a repository before listing its PRs (`#duplicate-clone`, `#missing-clone` and the like), the sweep prints `already refused by the pre-pass` and skips it.
+
+**A repository held under two Projects roots (#4779, #5110).** The run uses the copy that the Projects roots setting's `live_copies` names for it: an entry `"<name>": {"path": "<absolute path in Ubuntu's spelling>", "word": "<where the operator's word for it is recorded>"}`. With no entry, the repository is refused every night as `#duplicate-clone` until one copy is removed or an entry names the live one. An entry that is malformed, names a folder that is not one of the copies found, or names one that is not a git checkout is refused as `#live-copy-refused`, with the reason on the `ERROR:` line; no copy is picked by guess. Either refusal is counted once a night (#5107). The run never changes or removes the other copy.
 
 **Body files (#5109).** Comment and PR-body text goes to `gh` through `--body-file` from the checkout's gitignored `data/scratch-<date>-dependabot-bodies/`, never the system temp folder; the file, and the folder once empty, are removed when `gh` returns.
 
