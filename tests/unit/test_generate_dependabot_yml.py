@@ -258,6 +258,16 @@ def test_put_new_file_normalizes_crlf_and_sends_no_sha():
     assert decoded == "a\nb\n"  # CRLF normalized to LF
 
 
+def test_put_updated_file_sends_the_existing_sha_and_normalizes_crlf():
+    """#5111 R2: replacing an existing file sends its blob sha."""
+    with mock.patch.object(g.requests, "put", return_value=_resp(200)) as put:
+        g.put_updated_file_on_branch("r", "p", "a\r\nb\r\n", "msg", "br", "oldsha", "pat")
+    body = put.call_args.kwargs["json"]
+    assert body["sha"] == "oldsha"
+    assert body["branch"] == "br"
+    assert base64.b64decode(body["content"]).decode("utf-8") == "a\nb\n"
+
+
 def test_merge_pr_returns_sha():
     with mock.patch.object(g.requests, "put", return_value=_resp(200, {"sha": "deadbeef"})):
         assert g.merge_pr("r", 1, "pat") == "deadbeef"
@@ -292,17 +302,24 @@ def test_detect_ecosystems_via_api_probes_markers():
 
 
 def _patch_repo_io(file_exists=False, existing_pr=None, ecosystems=None, private=True,
-                   landed="as-rendered"):
+                   landed="as-rendered", existing_text=None):
     """Patch every per-repo IO function. Returns the ExitStack-managed mocks.
 
     `landed` is what the post-merge read-back returns: "as-rendered" echoes
-    the content handed to put_new_file_on_branch; anything else is returned
-    as given (None for an absent file).
+    the content handed to put_new_file_on_branch or put_updated_file_on_branch;
+    anything else is returned as given (None for an absent file).
+    `existing_text` is the existing dependabot.yml (#5111), read with blob
+    sha "oldsha"; giving it also makes file_exists_on_branch answer True.
     """
     ecosystems = ecosystems or [("pip", "python"), ("github-actions", "github-actions")]
     written = {}
+    if existing_text is not None:
+        file_exists = True
 
     def fake_put(repo, path, content, message, branch, pat):
+        written["content"] = content
+
+    def fake_put_updated(repo, path, content, message, branch, sha, pat):
         written["content"] = content
 
     def fake_read(repo, path, branch, pat):
@@ -321,6 +338,11 @@ def _patch_repo_io(file_exists=False, existing_pr=None, ecosystems=None, private
         "create_branch": mock.patch.object(g, "create_branch"),
         "put_new_file_on_branch": mock.patch.object(
             g, "put_new_file_on_branch", side_effect=fake_put),
+        "read_file_and_sha_on_branch": mock.patch.object(
+            g, "read_file_and_sha_on_branch",
+            return_value=None if existing_text is None else (existing_text, "oldsha")),
+        "put_updated_file_on_branch": mock.patch.object(
+            g, "put_updated_file_on_branch", side_effect=fake_put_updated),
         "create_pr": mock.patch.object(g, "create_pr", return_value=99),
         "wait_for_mergeable": mock.patch.object(g, "wait_for_mergeable", return_value="clean"),
         "merge_pr": mock.patch.object(g, "merge_pr", return_value="mergesha0"),
@@ -343,14 +365,14 @@ def test_process_repo_dry_run_makes_no_mutations():
     merge.assert_not_called()
 
 
-def test_process_repo_skips_when_file_exists():
-    patches = _patch_repo_io(file_exists=True)
-    with patches["get_repo_info"], patches["file_exists_on_branch"], \
-         patches["find_existing_backfill_pr"], patches["create_issue"] as create_issue:
-        result = g.process_repo(REPO, "pat", apply=True)
+def test_process_repo_skips_an_in_lane_file_when_it_exists():
+    """#5111 R1 replaced the bare `already has` skip line with a lane report."""
+    in_lane = g.render_dependabot_yml(
+        [("pip", "python"), ("github-actions", "github-actions")], private=True)
+    result, mocks = _run_apply(existing_text=in_lane)
     assert result.skipped and result.ok
-    assert "already has" in result.status
-    create_issue.assert_not_called()
+    assert result.status.startswith(f"has {g.DEPENDABOT_PATH}: in lane")
+    mocks["create_issue"].assert_not_called()
 
 
 def test_process_repo_skips_when_open_pr_exists():
@@ -394,14 +416,16 @@ def test_process_repo_apply_full_flow_and_pr_body_is_sentinel_safe():
     assert "read back and verified" in result.status
 
 
-def _run_apply(**io):
-    """Run process_repo(apply=True) with every IO function patched."""
+def _run_apply(apply=True, convert_existing=False, security_only=False, **io):
+    """Run process_repo (apply=True by default) with every IO function patched."""
     patches = _patch_repo_io(**io)
     mocks = {}
     with ExitStack() as stack:
         for key, p in patches.items():
             mocks[key] = stack.enter_context(p)
-        result = g.process_repo(REPO, "pat", apply=True)
+        result = g.process_repo(
+            REPO, "pat", apply, g.MERGEABLE_TIMEOUT_S, security_only, convert_existing,
+        )
     return result, mocks
 
 
@@ -507,6 +531,231 @@ def _run_apply_security_only(private, apply=True):
     return result, mocks
 
 
+# ── existing files: lane report and conversion (#5111) ──────────────
+
+
+PIP_GA = [("pip", "python"), ("github-actions", "github-actions")]
+WRITE_MOCKS = ("create_issue", "create_branch", "put_new_file_on_branch",
+               "put_updated_file_on_branch", "create_pr", "merge_pr")
+# A pre-lane rendering (before #5106 and #1611): the old generator line,
+# grouped weekly, limit 5. It matches neither current lane byte for byte.
+PRE_LANE_FILE = (
+    "# Dependabot version-update configuration.\n"
+    "# https://docs.github.com/code-security/dependabot/dependabot-version-updates\n"
+    "# Generated by AssemblyZero new_repo_setup.py (#1334). Repo-level\n"
+    "# Dependabot alerts + security updates are enabled separately by\n"
+    "# enable_dependabot.py; this file is what makes version-update PRs fire.\n"
+    "version: 2\n"
+    "updates:\n"
+    '  - package-ecosystem: "github-actions"\n'
+    '    directory: "/"\n'
+    "    schedule:\n"
+    '      interval: "weekly"\n'
+    "    open-pull-requests-limit: 5\n"
+)
+# Hand-written: no generator header, and an extra `updates` entry (R3).
+CUSTOM_FILE = (
+    "version: 2\n"
+    "updates:\n"
+    '  - package-ecosystem: "pip"\n'
+    '    directory: "/"\n'
+    "    schedule:\n"
+    '      interval: "weekly"\n'
+    '  - package-ecosystem: "pip"\n'
+    '    directory: "/docs"\n'
+    "    schedule:\n"
+    '      interval: "monthly"\n'
+    '  - package-ecosystem: "github-actions"\n'
+    '    directory: "/"\n'
+    "    schedule:\n"
+    '      interval: "weekly"\n'
+)
+
+
+def _assert_no_writes(mocks):
+    for name in WRITE_MOCKS:
+        mocks[name].assert_not_called()
+
+
+@pytest.mark.parametrize("private", [True, False])
+@pytest.mark.parametrize(("apply", "convert"), [(False, False), (True, True)])
+def test_in_lane_file_is_reported_in_lane_and_left_alone(private, apply, convert):
+    """R1: a file equal to the rendered lane reports `in lane`; never written."""
+    in_lane = g.render_dependabot_yml(PIP_GA, private=private)
+    result, mocks = _run_apply(apply=apply, convert_existing=convert,
+                               private=private, existing_text=in_lane)
+    assert result.ok and result.skipped
+    assert result.lane_status == g.LANE_IN
+    assert "in lane" in result.status
+    assert g.dependabot_lane(private) in result.status
+    _assert_no_writes(mocks)
+
+
+@pytest.mark.parametrize("private", [True, False])
+def test_other_lane_file_reports_differs_from_the_repos_lane(private):
+    """R1: a public-lane file on a private repo differs from the private lane."""
+    other = g.render_dependabot_yml(PIP_GA, private=not private)
+    result, mocks = _run_apply(apply=False, private=private, existing_text=other)
+    visibility = "private" if private else "public"
+    assert result.ok and result.skipped
+    assert result.lane_status == g.LANE_DIFFERS
+    assert f"differs from the {visibility} lane" in result.status
+    assert "--convert-existing" in result.status
+    _assert_no_writes(mocks)
+
+
+def test_without_the_flag_apply_never_changes_a_differing_file():
+    """R2: --apply alone leaves an out-of-lane file as it is."""
+    other = g.render_dependabot_yml(PIP_GA, private=False)
+    result, mocks = _run_apply(apply=True, convert_existing=False,
+                               private=True, existing_text=other)
+    assert result.ok and result.skipped
+    assert "differs from the private lane" in result.status
+    _assert_no_writes(mocks)
+
+
+def test_flag_without_apply_is_a_dry_run():
+    """R4: --convert-existing without --apply reports WOULD convert, writes nothing."""
+    other = g.render_dependabot_yml(PIP_GA, private=False)
+    result, mocks = _run_apply(apply=False, convert_existing=True,
+                               private=True, existing_text=other)
+    assert result.ok and not result.skipped
+    assert "differs from the private lane" in result.status
+    assert "WOULD convert" in result.status
+    _assert_no_writes(mocks)
+
+
+@pytest.mark.parametrize("existing", ["other-lane", "pre-lane"])
+def test_apply_with_the_flag_converts_a_generated_file(existing):
+    """R2: the rendered lane file goes on a branch with the existing sha, a PR
+    opens, merges, and the merged file is read back."""
+    text = (g.render_dependabot_yml(PIP_GA, private=False)
+            if existing == "other-lane" else PRE_LANE_FILE)
+    result, mocks = _run_apply(apply=True, convert_existing=True,
+                               private=True, existing_text=text)
+    assert result.ok and not result.skipped, result.status
+    assert result.lane_status == g.LANE_DIFFERS
+    mocks["put_new_file_on_branch"].assert_not_called()
+    put = mocks["put_updated_file_on_branch"]
+    put.assert_called_once()
+    args = put.call_args.args
+    assert args[2] == g.render_dependabot_yml(PIP_GA, private=True)
+    assert args[4] == "42-convert-dependabot-yml"
+    assert args[5] == "oldsha"
+    assert mocks["create_branch"].call_args.args[1] == "42-convert-dependabot-yml"
+    pr_title = mocks["create_pr"].call_args.args[3]
+    assert pr_title.startswith(g.CONVERT_PR_TITLE_PREFIX)
+    pr_body = mocks["create_pr"].call_args.args[4]
+    assert SENTINEL_RE.findall(pr_body) == [("Closes", "42")]
+    mocks["merge_pr"].assert_called_once()
+    mocks["read_file_on_branch"].assert_called_once_with(
+        REPO, g.DEPENDABOT_PATH, "main", "pat")
+    assert result.status.startswith("converted + merged")
+    assert "read back and verified" in result.status
+
+
+@pytest.mark.parametrize(("apply", "convert"), [(False, False), (True, False), (True, True)])
+def test_hand_edited_file_is_custom_and_never_rewritten(apply, convert):
+    """R3 as narrowed by the #5111 pick: no header, no exact rendering ->
+    custom, never written, flag or no flag."""
+    result, mocks = _run_apply(apply=apply, convert_existing=convert,
+                               private=True, existing_text=CUSTOM_FILE)
+    assert result.ok and result.skipped
+    assert result.lane_status == g.LANE_CUSTOM
+    assert "custom" in result.status
+    _assert_no_writes(mocks)
+
+
+def test_conversion_read_back_mismatch_fails_the_repo(capsys):
+    """R2: a merged conversion that does not read back byte-equal fails the repo."""
+    other = g.render_dependabot_yml(PIP_GA, private=False)
+    result, mocks = _run_apply(apply=True, convert_existing=True, private=True,
+                               existing_text=other, landed=other)
+    assert result.ok is False
+    assert result.status.startswith("READ-BACK MISMATCH: PR #99 merged")
+    assert f"ERROR: {REPO}: READ-BACK MISMATCH" in capsys.readouterr().err
+    mocks["merge_pr"].assert_called_once()
+
+
+def test_open_conversion_pr_skips_the_repo():
+    other = g.render_dependabot_yml(PIP_GA, private=False)
+    result, mocks = _run_apply(apply=True, convert_existing=True, private=True,
+                               existing_text=other, existing_pr=7)
+    assert result.ok and result.skipped
+    assert "#7" in result.status
+    _assert_no_writes(mocks)
+
+
+def test_security_only_leaves_an_existing_private_file_as_is():
+    other = g.render_dependabot_yml(PIP_GA, private=False)
+    result, mocks = _run_apply(apply=True, convert_existing=True, security_only=True,
+                               private=True, existing_text=other)
+    assert result.ok and result.skipped
+    assert "--security-only" in result.status
+    _assert_no_writes(mocks)
+
+
+def test_unreadable_existing_file_fails_the_repo(capsys):
+    patches = _patch_repo_io(file_exists=True)
+    mocks = {}
+    with ExitStack() as stack:
+        for key, p in patches.items():
+            mocks[key] = stack.enter_context(p)
+        result = g.process_repo(REPO, "pat", True, g.MERGEABLE_TIMEOUT_S, False, True)
+    assert result.ok is False
+    assert "could not be read back" in result.status
+    assert f"ERROR: {REPO}:" in capsys.readouterr().err
+    _assert_no_writes(mocks)
+
+
+@pytest.mark.parametrize("convert", [False, True])
+def test_dry_run_on_an_out_of_lane_file_makes_only_get_calls(convert):
+    """R4: the HTTP-layer dry run over an existing out-of-lane file calls only GET."""
+    existing = g.render_dependabot_yml(PIP_GA, private=False)
+    encoded = base64.b64encode(existing.encode("utf-8")).decode("ascii")
+
+    def fake_get(url, **_kwargs):
+        if url.endswith(f"/repos/{g.GITHUB_USER}/{REPO}"):
+            return _resp(200, {"default_branch": "main", "private": True})
+        if url.endswith("/pulls"):
+            return _resp(200, [])
+        if url.endswith(f"/contents/{g.DEPENDABOT_PATH}"):
+            return _resp(200, {"content": encoded, "sha": "oldsha"})
+        if url.endswith("/contents/pyproject.toml"):
+            return _resp(200, {"sha": "a"})
+        return _resp(404)
+
+    with mock.patch.object(g.requests, "get", side_effect=fake_get) as get, \
+         mock.patch.object(g.requests, "post") as post, \
+         mock.patch.object(g.requests, "put") as put, \
+         mock.patch.object(g.requests, "patch") as patch_, \
+         mock.patch.object(g.requests, "delete") as delete:
+        result = g.process_repo(REPO, "pat", False, g.MERGEABLE_TIMEOUT_S, False, convert)
+    assert result.ok
+    assert "differs from the private lane" in result.status
+    assert ("WOULD convert" in result.status) is convert
+    assert get.called
+    for write in (post, put, patch_, delete):
+        write.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("header", True),
+        ("other-header", True),
+        ("none", False),
+    ],
+)
+def test_has_generator_header(text, expected):
+    sample = {
+        "header": g.render_dependabot_yml(PIP_GA, private=True),
+        "other-header": PRE_LANE_FILE,
+        "none": CUSTOM_FILE,
+    }[text]
+    assert g.has_generator_header(sample) is expected
+
+
 # ── CLI ──────────────────────────────────────────────────────────────
 
 
@@ -535,6 +784,39 @@ def test_main_security_only_flag_is_off_by_default(argv_extra, expected):
     assert pr.call_args.args[4] is expected
     # Dry-run is still the default: apply is False without --apply.
     assert pr.call_args.args[2] is False
+
+
+@pytest.mark.parametrize(("argv_extra", "expected"),
+                         [([], False), (["--convert-existing"], True)])
+def test_main_convert_existing_flag_is_off_by_default(argv_extra, expected):
+    """#5111 R2: the conversion flag is off unless named; dry run stays default."""
+    with mock.patch.object(g, "classic_pat_session", _fake_pat), \
+         mock.patch.object(g, "process_repo",
+                           return_value=g.BackfillResult("foo", "x", ok=True)) as pr:
+        rc = g.main(["--repo", "martymcenroe/foo", *argv_extra])
+    assert rc == 0
+    assert pr.call_args.args[5] is expected
+    assert pr.call_args.args[2] is False
+
+
+def test_main_summary_counts_each_existing_files_lane(capsys):
+    """#5111 R1 acceptance: the run names how many existing files are in lane."""
+    results = iter([
+        g.BackfillResult("a", "in", ok=True, skipped=True, lane_status=g.LANE_IN),
+        g.BackfillResult("b", "differs", ok=True, skipped=True,
+                         lane_status=g.LANE_DIFFERS),
+        g.BackfillResult("c", "custom", ok=True, skipped=True,
+                         lane_status=g.LANE_CUSTOM),
+        g.BackfillResult("d", "WOULD create", ok=True),
+    ])
+    with mock.patch.object(g, "classic_pat_session", _fake_pat), \
+         mock.patch.object(g, "list_fleet_repos", return_value=["a", "b", "c", "d"]), \
+         mock.patch.object(g, "process_repo", side_effect=lambda *_a: next(results)):
+        rc = g.main(["--fleet"])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert (f"Existing {g.DEPENDABOT_PATH}: 1 in lane, 1 differ from their lane, "
+            f"1 custom.") in out
 
 
 def test_main_rejects_repo_without_slash():
