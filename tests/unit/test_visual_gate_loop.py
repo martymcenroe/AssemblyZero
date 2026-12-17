@@ -124,11 +124,26 @@ class Submitter:
     delivered: int = 0
     wanted: int = 0
     seen: list[str] = field(default_factory=list)
+    #: #5121: how long the thread ran, and whether the review server had
+    #: started, are the two facts a timeout report needs before it can say
+    #: whether the machine was slow or the handshake was broken.
+    started_at: float = field(default_factory=time.monotonic)
+    finished_at: float | None = None
+    served: str = ""
 
     def diagnosis(self) -> str:
+        alive = self.thread is not None and self.thread.is_alive()
+        end = self.finished_at if self.finished_at is not None else time.monotonic()
+        ran = "has been running" if alive else "ran"
+        server = (
+            f"the review server had started ({self.served})" if self.served
+            else "it saw no pending sentinel, so the review server had not "
+                 "started as far as it could tell"
+        )
         return (
             f"the operator thread delivered {self.delivered} of {self.wanted} "
-            f"scripted answer(s); rounds on disk when it last looked: "
+            f"scripted answer(s) and {ran} for {end - self.started_at:.1f}s; "
+            f"{server}; rounds on disk when it last looked: "
             f"{', '.join(self.seen) or '(none)'}"
         )
 
@@ -154,6 +169,7 @@ def _submitter(root: Path, answers: list[tuple[str, str]],
             expiry = time.monotonic() + deadline
             while time.monotonic() < expiry:
                 names = []
+                pending = None
                 for round_dir in bundle_mod.round_dirs(root):
                     names.append(
                         round_dir.name + "["
@@ -161,13 +177,20 @@ def _submitter(root: Path, answers: list[tuple[str, str]],
                             p.name for p in round_dir.glob("feedback*.json")
                         )) + "]"
                     )
-                    pending = round_dir / "feedback-pending.json"
-                    if pending.is_file() and not (round_dir / "feedback.json").is_file() \
+                    candidate = round_dir / "feedback-pending.json"
+                    if candidate.is_file() and not (round_dir / "feedback.json").is_file() \
                             and not (round_dir / "feedback-consumed.json").is_file():
-                        url = json.loads(pending.read_text(encoding="utf-8"))["url"]
+                        pending = candidate
                         break
+                # Recorded BEFORE the sentinel is parsed: #5121's report said
+                # `(none)` because a failed parse skipped this line.
                 state.seen = names
-                if url:
+                if pending is not None:
+                    # The gate writes the sentinel only after `serve_bundle`
+                    # returns, so its presence means the server had started.
+                    state.served = f"{pending.parent.name}'s pending sentinel was on disk"
+                    url = json.loads(pending.read_text(encoding="utf-8"))["url"]
+                    state.served = f"{pending.parent.name} served at {url}"
                     break
                 time.sleep(0.05)
             assert url, (
@@ -187,6 +210,8 @@ def _submitter(root: Path, answers: list[tuple[str, str]],
             # Kept rather than raised: this is a daemon thread, where an
             # exception becomes a warning nobody reads. `_settle` raises it.
             state.error = exc
+        finally:
+            state.finished_at = time.monotonic()
 
     state.thread = threading.Thread(target=guarded, daemon=True)
     state.thread.start()
@@ -449,6 +474,8 @@ class TestABrokenHandshakeSaysWhichSideStopped:
         assert "the operator thread failed" in message
         assert "no round served a pending sentinel" in message
         assert "delivered 0 of 1 scripted answer(s)" in message
+        assert "and ran for " in message
+        assert "the review server had not started" in message
 
     def test_the_diagnosis_names_the_rounds_it_could_see(self, repo):
         """"Nothing was served" and "a round was served and already answered"
@@ -484,3 +511,96 @@ class TestABrokenHandshakeSaysWhichSideStopped:
         assert SUBMITTER_MARGIN > 0
         for gate_deadline in (GATE_DEADLINE, GATE_DEADLINE_TWO_ROUNDS):
             assert gate_deadline + SUBMITTER_MARGIN > gate_deadline
+
+    def test_a_forced_timeout_names_how_long_the_thread_ran_and_that_the_server_started(
+        self, repo, config
+    ):
+        """#5121 requirement 2. A real gate, a real server, a wait cut to one
+        second, and an answer the server refuses (Reject with no words is a
+        400), so the thread dies AFTER the server started and the gate times
+        out behind it -- the shape of the 2026-12-17 failure."""
+        root = bundle_mod.gate_root(repo, ISSUE)
+        submitter = _submitter(root, [("reject", "")])
+
+        with pytest.raises(AssertionError) as caught:
+            _run_gate(submitter,
+                repo, ISSUE, config, mock=True, runner=_forbid_gh,
+                transport=lambda *_: "[]",
+                wait_kwargs={"poll_seconds": 0.05, "deadline": 1},
+            )
+
+        message = str(caught.value)
+        assert isinstance(caught.value.__cause__, TimeoutError), (
+            "the gate's own timeout stays attached as the cause"
+        )
+        assert "the operator thread failed" in message
+        assert "and ran for " in message
+        assert "the review server had started (round-001 served at http://127.0.0.1:" in message
+
+
+class TestThePendingSentinelIsNeverReadHalfWritten:
+    """#5121. On 2026-12-17 a full suite failed this file with `the operator
+    thread failed: Expecting value: line 1 column 1 (char 0)` behind the gate's
+    `no feedback.json ... after 30s`. The operator thread found
+    `feedback-pending.json` in the instant between `write_pending` opening it
+    (created or truncated, so empty) and writing it, and `json.loads("")`
+    killed it. The 30-second wait was not the defect; it only reported what
+    the dead thread left behind. The same race is why the roll's announcer
+    retries an unreadable sentinel. The sentinel now arrives by rename, as
+    `feedback.json` always has, so a reader sees it absent or whole.
+    """
+
+    def test_a_re_serve_replaces_the_sentinel_rather_than_rewriting_it(self, tmp_path):
+        """Deterministic: a rewrite in place keeps the file's inode and has an
+        empty moment; a rename brings a new inode and never does."""
+        path = tmp_path / "feedback-pending.json"
+        bundle_mod.write_pending(tmp_path, "http://127.0.0.1:1/")
+        first = path.stat().st_ino
+
+        bundle_mod.write_pending(tmp_path, "http://127.0.0.1:2/")
+
+        assert path.stat().st_ino != first, (
+            "write_pending rewrote the sentinel in place: a reader can find it "
+            "empty between the open and the write (#5121)"
+        )
+        assert json.loads(path.read_text(encoding="utf-8"))["url"] == "http://127.0.0.1:2/"
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["feedback-pending.json"], (
+            "no temp file is left beside the sentinel"
+        )
+
+    def test_a_reader_polling_beside_the_writer_never_sees_a_partial_sentinel(
+        self, tmp_path
+    ):
+        """The race itself, with a reader that polls the way the operator
+        thread and the roll's announcer do: is it there, then read it."""
+        path = tmp_path / "feedback-pending.json"
+        stop = threading.Event()
+        partial: list[str] = []
+        reads = 0
+
+        def reader():
+            nonlocal reads
+            while not stop.is_set():
+                if path.is_file():
+                    text = path.read_text(encoding="utf-8")
+                    reads += 1
+                    if not text.rstrip().endswith("}"):
+                        partial.append(text)
+
+        thread = threading.Thread(target=reader, daemon=True)
+        thread.start()
+        for n in range(2000):
+            # Re-serves: a rewrite in place truncates first, the same empty
+            # moment a first serve's create has.
+            bundle_mod.write_pending(tmp_path, f"http://127.0.0.1:{n + 1}/")
+            if partial:
+                break
+        stop.set()
+        thread.join(timeout=10)
+
+        assert not thread.is_alive()
+        assert reads > 0, "the reader never ran, so the test proved nothing"
+        assert partial == [], (
+            f"a reader saw a partial sentinel {len(partial)} time(s), first "
+            f"{partial[0]!r}: write_pending is not atomic (#5121)"
+        )
