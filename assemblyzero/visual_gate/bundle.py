@@ -48,13 +48,28 @@ def next_round_dir(root: Path) -> Path:
     return path
 
 
+def _replace_atomically(final: Path, text: str) -> Path:
+    """Temp-write then rename, in the destination dir (house rule).
+
+    A reader that polls for ``final`` finds it absent or complete, never empty
+    or half-written. ``final.write_text`` opens the file created or truncated
+    before it writes, and a reader in that moment reads ``""`` (#5121).
+    """
+    tmp = final.with_name(final.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(final)
+    return final
+
+
 def write_pending(round_dir: Path, url: str) -> None:
-    (round_dir / "feedback-pending.json").write_text(
+    """The served sentinel. Atomic: the operator's side polls for it and
+    parses it the moment it appears (#5121)."""
+    _replace_atomically(
+        round_dir / "feedback-pending.json",
         json.dumps({
             "served_at": datetime.now(tz=timezone.utc).isoformat(),
             "url": url,
         }, indent=2),
-        encoding="utf-8",
     )
 
 
@@ -84,11 +99,9 @@ def write_feedback(round_dir: Path, verb: str, text: str) -> Path:
         "text": text,
         "submitted_at": datetime.now(tz=timezone.utc).isoformat(),
     }
-    final = round_dir / "feedback.json"
-    tmp = round_dir / "feedback.json.tmp"
-    tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    tmp.replace(final)
-    return final
+    return _replace_atomically(
+        round_dir / "feedback.json", json.dumps(payload, indent=2),
+    )
 
 
 def bundle_images(round_dir: Path) -> list[Path]:
