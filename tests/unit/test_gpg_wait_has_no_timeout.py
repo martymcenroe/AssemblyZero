@@ -64,3 +64,15 @@ def test_t2_verify_encrypted_secret_waits_without_a_limit(tmp_path, monkeypatch)
     for call in run_mock.call_args_list:
         assert call.kwargs["timeout"] is None
     assert verify_encrypted_secret.GPG_TIMEOUT_S is None
+
+
+def test_t3_standard_0017_states_no_time_limit():
+    # Independent review of #5115: the standard said "Times out after
+    # GPG_TIMEOUT_S=180" long after the code's wait had no limit.
+    standard = (Path(__file__).resolve().parents[2] / "docs" / "standards"
+                / "0017-classic-pat-fleet-tooling-reference-architecture.md")
+    text = standard.read_text(encoding="utf-8")
+
+    assert _pat_session.GPG_TIMEOUT_S is None
+    assert "GPG_TIMEOUT_S=180" not in text and "Times out after" not in text
+    assert "without a time limit (`GPG_TIMEOUT_S = None`" in text

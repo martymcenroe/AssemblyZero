@@ -55,7 +55,7 @@ with classic_pat_session() as pat:
 - Yields the decrypted PAT (string) to the caller
 - `del`'s the local binding on exit (best-effort heap scrub)
 - Retries up to `MAX_GPG_ATTEMPTS=5` times on bad passphrase (mistypes are common with no-echo pinentry)
-- Times out after `GPG_TIMEOUT_S=180` per gpg attempt
+- Waits for the passphrase without a time limit (`GPG_TIMEOUT_S = None`, #4204): the operator answers the box in his own time
 
 ### What it does NOT do
 
