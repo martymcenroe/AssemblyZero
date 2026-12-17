@@ -25,4 +25,5 @@ All tests stub the network and the PAT session; none calls GitHub, and no tool r
 ## Runs
 
 - `poetry run pytest tests/unit/test_generate_dependabot_yml.py tests/unit/test_fail_open_audit.py tests/unit/test_fleet_ops_loud_failure_4051.py`: 188 passed.
+- Full suite, `poetry run pytest` on head 3d679034: 18318 passed, 0 failed, 66 skipped, 107 deselected, 6 xfailed, in 683.97s.
 - `poetry run ruff check .`: 1737 findings on the branch and 1737 on main; the one finding in the two changed files (an unused `noqa` on the test's import) predates this change.
