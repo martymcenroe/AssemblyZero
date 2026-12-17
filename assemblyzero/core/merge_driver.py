@@ -12,6 +12,10 @@ The driver's path is the machine's, not this repository's: it is read from
 ``AZ_MERGE_DRIVER``. A run that will need the driver checks for it at start
 (`check_configured`) and refuses before any model call, so a missing setting
 costs nothing.
+
+The driver's Dependabot mode (`land_dependabot`, #4949) lands a Dependabot PR
+already open on GitHub; the nightly Dependabot review merges through it and
+never through `gh pr merge`.
 """
 
 from __future__ import annotations
@@ -194,3 +198,167 @@ def land(
             f"{output.strip()}"
         )
     return Landing(pr_number=pr_number, squash_sha=squash, output=output, argv=argv)
+
+
+# ---------------------------------------------------------------------------
+# The driver's Dependabot mode (#4949): a Dependabot PR already open on GitHub,
+# landed with no checkout. The interface below is the driver's own, read from
+# its argument definitions and verdicts: `--merge-dependabot-pr N --repo-slug
+# OWNER/NAME` and nothing else, from an isolated start only; it prints a
+# verdict line `[OK] stage=landed`, `[FAIL] stage=<stage>` or
+# `[HELD] stage=held_for_operator`, then that run's detail, and exits 0 when
+# landed, 1 when not, 2 on a bad start and 3 when held.
+# ---------------------------------------------------------------------------
+
+#: The flag that selects the mode; a driver whose text lacks it lacks the mode.
+DEPENDABOT_FLAG = "--merge-dependabot-pr"
+#: The interpreter the mode is started under, as the operator's ruling names it.
+DEPENDABOT_PYTHON = "/usr/bin/python3"
+#: How long one Dependabot landing may run before it is stopped and reported.
+DEPENDABOT_TIMEOUT_S = 900
+
+#: The four outcomes a Dependabot landing is reported as.
+DEPENDABOT_MERGED = "merged"
+DEPENDABOT_HELD = "held"
+DEPENDABOT_REFUSED = "refused"
+DEPENDABOT_ERROR = "error"
+
+#: The driver's exit codes for the mode.
+_EXIT_LANDED = 0
+_EXIT_NOT_LANDED = 1
+_EXIT_BAD_START = 2
+_EXIT_HELD = 3
+
+#: The stages at which the mode's gates refuse a PR before any merge call is
+#: sent. Every other stage that is not `landed` is an error: the bad start, a
+#: merge that did not go through, or one that merged and was not confirmed on
+#: the base. A stage not named here is an error too, never a refusal.
+DEPENDABOT_REFUSAL_STAGES = frozenset({
+    "dependabot_not_open",
+    "dependabot_not_dependabot",
+    "dependabot_not_approved",
+    "dependabot_unreadable",
+    "dependabot_read_timed_out",
+    "dependabot_checks_failed",
+    "dependabot_checks_pending",
+    "dependabot_workflow_file",
+    "dependabot_protected_path",
+})
+
+_STAGE_MARK = "] stage="
+
+
+@dataclass
+class DependabotLanding:
+    """What one run of the Dependabot mode came to, as one of four outcomes."""
+
+    outcome: str
+    stage: str
+    detail: str
+    exit_code: int | None = None
+    output: str = ""
+    argv: list[str] = field(default_factory=list)
+
+    @property
+    def merged(self) -> bool:
+        return self.outcome == DEPENDABOT_MERGED
+
+
+def has_dependabot_mode(driver: Path) -> bool:
+    """Whether the driver at ``driver`` carries the Dependabot mode's flag."""
+    try:
+        return DEPENDABOT_FLAG in driver.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+
+
+def build_dependabot_argv(driver: Path, *, repo_slug: str, pr_number: int) -> list[str]:
+    """The mode's command line: the system interpreter, isolated, and the only two
+    arguments the mode takes."""
+    if pr_number < 1:
+        raise ValueError(f"{pr_number!r} is not a positive PR number")
+    return [
+        DEPENDABOT_PYTHON, "-I", str(driver),
+        DEPENDABOT_FLAG, str(pr_number),
+        "--repo-slug", repo_slug,
+    ]
+
+
+def parse_verdict(output: str) -> tuple[str, str, str]:
+    """(verdict, stage, detail) from the driver's stdout: the last verdict line,
+    `[<VERDICT>] stage=<stage>`, and the first non-empty line after it. Each is
+    "" when the output has none."""
+    verdict = stage = detail = ""
+    lines = output.splitlines()
+    for i, raw in enumerate(lines):
+        line = raw.strip()
+        if not line.startswith("[") or _STAGE_MARK not in line:
+            continue
+        head, _, rest = line.partition(_STAGE_MARK)
+        words = rest.split()
+        verdict = head[1:]
+        stage = words[0] if words else ""
+        detail = next((nxt.strip() for nxt in lines[i + 1:] if nxt.strip()), "")
+    return verdict, stage, detail
+
+
+def classify_dependabot(returncode: int, output: str) -> tuple[str, str, str]:
+    """(outcome, stage, detail) for a finished run of the mode."""
+    verdict, stage, detail = parse_verdict(output)
+    if returncode == _EXIT_LANDED:
+        if verdict == "OK" and stage == "landed":
+            return DEPENDABOT_MERGED, stage, detail
+        return DEPENDABOT_ERROR, stage, (
+            "the merge driver exited 0 but printed no `[OK] stage=landed` line, so "
+            "the PR is not counted as merged; read its output"
+        )
+    if returncode == _EXIT_HELD:
+        return DEPENDABOT_HELD, stage, detail or "the merge driver held the PR"
+    if returncode == _EXIT_NOT_LANDED and stage in DEPENDABOT_REFUSAL_STAGES:
+        return DEPENDABOT_REFUSED, stage, detail
+    if returncode == _EXIT_BAD_START:
+        return DEPENDABOT_ERROR, stage or "bad_start", detail or (
+            "the merge driver refused its start or its arguments (exit 2)"
+        )
+    return DEPENDABOT_ERROR, stage, detail or f"the merge driver exited {returncode}"
+
+
+def land_dependabot(
+    *,
+    repo_slug: str,
+    pr_number: int,
+    runner: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+    environ: dict[str, str] | None = None,
+    timeout: float = DEPENDABOT_TIMEOUT_S,
+) -> DependabotLanding:
+    """Run the driver's Dependabot mode once for PR ``pr_number`` of ``repo_slug``.
+
+    Nothing is retried and nothing falls back: a driver that is not configured,
+    lacks the mode, cannot start, runs past ``timeout`` or does not land is an
+    outcome other than merged, carrying why. Only exit 0 with the driver's own
+    `[OK] stage=landed` line is merged.
+    """
+    reason = check_configured(environ)
+    if reason:
+        return DependabotLanding(DEPENDABOT_ERROR, "not_configured", reason)
+    driver = driver_path(environ)
+    if not has_dependabot_mode(driver):
+        return DependabotLanding(DEPENDABOT_ERROR, "no_dependabot_mode", (
+            f"the merge driver at {DRIVER_ENV} has no {DEPENDABOT_FLAG} mode, so "
+            "nothing was merged"
+        ))
+    argv = build_dependabot_argv(driver, repo_slug=repo_slug, pr_number=pr_number)
+    try:
+        proc = runner(argv, capture_output=True, text=True, check=False, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return DependabotLanding(DEPENDABOT_ERROR, "timed_out", (
+            f"the merge driver ran past {timeout:g}s and was stopped; it may have "
+            f"merged {repo_slug}#{pr_number}: check the PR by hand"
+        ), argv=argv)
+    except OSError as e:
+        return DependabotLanding(DEPENDABOT_ERROR, "could_not_start",
+                                 f"the merge driver could not start: {e}", argv=argv)
+    output = (proc.stdout or "") + (("\n" + proc.stderr) if proc.stderr else "")
+    outcome, stage, detail = classify_dependabot(proc.returncode, proc.stdout or "")
+    return DependabotLanding(outcome, stage, detail, exit_code=proc.returncode,
+                             output=output, argv=argv)
