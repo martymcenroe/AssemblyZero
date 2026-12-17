@@ -1,11 +1,16 @@
 """Verify a gpg-encrypted secret blob without exposing key material.
 
-Decrypts in-process (single pinentry prompt), then reports structural
-metadata only -- byte count, line count, type-specific checks. The decrypted
-content never reaches stdout/stderr and never lands on disk. No line of it is
-printed, not even the first or last: a token is one line, so those two prints
-were the whole credential, twice (#3278). Follows the same threat-model
-posture as ``tools/_pat_session.py`` (ADR-0216).
+Decrypts in-process through ``tools/_pat_session.py`` (#5115): the same named
+passphrase box every session uses, with the file's master worksheet number
+when ``~/.secrets/labels.json`` has one, no time limit on the wait, an
+immediate stop on Cancel or when no box can be shown, and the passphrase
+handed to gpg on a pipe. Then it reports structural metadata only -- the
+character count and line count of the value as the sessions hand it to their
+callers (surrounding whitespace stripped), and type-specific checks. The
+decrypted content never reaches stdout/stderr and never lands on disk. No
+line of it is printed, not even the first or last: a token is one line, so
+those two prints were the whole credential, twice (#3278). Follows the same
+threat-model posture as ``tools/_pat_session.py`` (ADR-0216).
 
 Supported types:
     pem  -- PEM-encoded private key (RSA, EC, generic)
@@ -32,13 +37,28 @@ from __future__ import annotations
 
 import argparse
 import re
-import subprocess
 import sys
 from pathlib import Path
 
+_TOOLS_DIR = Path(__file__).resolve().parent
+if str(_TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(_TOOLS_DIR))
+
+import _pat_session
+
 # No limit on the passphrase wait: the operator answers pinentry in his own
-# time, and a timeout would kill the run under him (#4204).
-GPG_TIMEOUT_S = None
+# time, and a timeout would kill the run under him (#4204). The wait itself
+# is _pat_session's, which has the same rule.
+GPG_TIMEOUT_S = _pat_session.GPG_TIMEOUT_S
+
+# What the box and banner call the three secrets _pat_session knows by name;
+# any other file is named by its file name.
+_KNOWN_SECRETS = {
+    _pat_session.DEFAULT_PAT_PATH.name: _pat_session.SECRET_CLASSIC_PAT,
+    _pat_session.DEFAULT_CERBERUS_PEM_PATH.name: _pat_session.SECRET_CERBERUS_PEM,
+    _pat_session.DEFAULT_PR_SENTINEL_APP_PATH.name: _pat_session.SECRET_PR_SENTINEL_APP,
+}
+VERIFY_REASON = "verify it decrypts and has the expected shape; none of it is printed"
 
 # RSA-2048 PEMs land around 1700 bytes; RSA-4096 around 3300. A generous
 # 1500-4000 range catches both with margin for line-ending variance.
@@ -53,23 +73,24 @@ PAT_FINEGRAINED = re.compile(r"^(ghp_|github_pat_)[A-Za-z0-9_]{36,}$")
 PAT_BYTE_RANGE = (40, 100)
 
 
-def _decrypt(path: Path) -> str:
-    """Decrypt the gpg blob in-process. Single pinentry prompt.
+def secret_name(path: Path) -> str:
+    """The display name the box and banner give the secret in `path`."""
+    return _KNOWN_SECRETS.get(path.name, f"encrypted secret {path.name}")
 
-    Exits with code 2 if decrypt fails -- caller never gets ciphertext.
+
+def _decrypt(path: Path) -> str:
+    """Decrypt the gpg blob in-process, through _pat_session's named box (#5115).
+
+    Exits with code 2 if decrypt fails, is cancelled, or no box can be shown
+    -- caller never gets ciphertext. The error printed is _pat_session's,
+    which carries gpg's stderr and never the passphrase or plaintext.
     """
-    result = subprocess.run(
-        ["gpg", "--quiet", "--decrypt", str(path)],
-        capture_output=True,
-        text=True,
-        timeout=GPG_TIMEOUT_S,
-        check=False,
-    )
-    if result.returncode != 0:
-        print(f"ERROR: gpg decrypt failed: {result.stderr.strip()}",
-              file=sys.stderr)
+    try:
+        with _pat_session.gpg_secret_session(path, secret_name(path), VERIFY_REASON) as value:
+            return value
+    except (OSError, RuntimeError) as exc:
+        print(f"ERROR: gpg decrypt failed: {exc}", file=sys.stderr)
         sys.exit(2)
-    return result.stdout
 
 
 def infer_type(path: Path) -> str:
