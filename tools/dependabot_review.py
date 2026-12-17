@@ -391,13 +391,26 @@ _CREATION_FLAGS = (
 # Issue #1091: --fleet mode uses gh repo list to enumerate user-owned repos.
 # Cap at 200 — well above current ~60-repo count without paginating.
 FLEET_REPO_LIMIT = 200
-# #4750: the nightly acts only on repositories GitHub reports as PUBLIC. On a
-# private repository every approval and merge, and every @dependabot rebase
-# or recreate, runs workflows that spend GitHub Actions minutes; public
-# repositories run them free. Private repositories stay off until the
-# operator turns them on (ruling of 2026-11-13: until December). This
-# constant is the switch; --include-private turns it on for a single run.
-INCLUDE_PRIVATE_REPOS = False
+# #4750: on a private repository every approval and merge, and every
+# @dependabot rebase or recreate, runs workflows that spend GitHub Actions
+# minutes; public repositories run them free. The operator paused private
+# repositories on 2026-11-13 until December.
+# #5105: this constant is the standing switch for private repositories in a
+# fleet sweep. On (the default since #5105), a fleet sweep acts on private
+# repositories only while this calendar month's private Actions Linux minutes
+# stay strictly below PRIVATE_MINUTES_CEILING, and fails closed to public-only
+# when the billing usage cannot be read. Off, every fleet sweep is
+# public-only. A sweep of one named repository (--repo) reads no billing and
+# acts on a private repository only with --include-private, as before #5105.
+INCLUDE_PRIVATE_REPOS = True
+# #5105: the operator's ruling of 2026-12-16: 2,500 private Linux minutes per
+# calendar month, leaving 500 of the 3,000-minute allowance spare.
+# --private-minutes-ceiling overrides it for one run.
+PRIVATE_MINUTES_CEILING = 2500
+# #5105: the billing usage entries that count against the ceiling.
+BILLING_SKU = "Actions Linux"
+BILLING_UNIT = "Minutes"
+BILLING_TIMEOUT_S = 60
 VISIBILITY_TIMEOUT_S = 60
 # #4750: each repository's visibility as GitHub reported it in this run,
 # keyed by owner/name. main() empties it at the start of every run, and
@@ -3072,9 +3085,177 @@ def select_public_repos(
             kept.append(repo)
         else:
             skipped.append(repo)
-            print(f"  [SKIP] {repo}: {reason}. Private repositories are off "
-                  f"until the operator turns them on (#4750).")
+            print(f"  [SKIP] {repo}: {reason}. Private repositories are "
+                  f"skipped this run; the reason is printed above (#4750, "
+                  f"#5105).")
     return kept, skipped
+
+
+@dataclass(frozen=True)
+class PrivateBudget:
+    """#5105: this month's private Actions Linux minutes, as billing reported.
+
+    ``minutes`` is None when they could not be read, and ``reason`` says why.
+    """
+
+    minutes: float | None
+    reason: str = ""
+
+
+def private_budget_failure(reason: str) -> PrivateBudget:
+    """#5105: a billing read that failed. The minutes are unknown, so the run
+    fails closed: every private repository is skipped."""
+    return PrivateBudget(None, reason)
+
+
+def billing_month() -> tuple[int, int]:
+    """#5105: the calendar month GitHub bills in, by UTC: (year, month)."""
+    now = datetime.datetime.now(datetime.UTC)
+    return now.year, now.month
+
+
+def format_minutes(minutes: float) -> str:
+    """#5105: minutes as the startup line prints them: whole minutes with no
+    decimal point, anything else to two places."""
+    if float(minutes).is_integer():
+        return str(int(minutes))
+    return f"{minutes:.2f}"
+
+
+def read_private_minutes(user: str, year: int, month: int) -> PrivateBudget:
+    """#5105: the month-to-date Actions Linux minutes of ``user``'s private
+    repositories, summed from GitHub's billing usage report.
+
+    Each entry with ``sku`` "Actions Linux" names a repository by its bare
+    name; its visibility comes from this run's fleet listing, or from
+    ``gh repo view`` for a repository the listing did not cover. Public
+    repositories' minutes are left out. Any failure -- the call failing, JSON
+    that does not parse or has an unexpected shape, or a billed repository
+    whose visibility cannot be resolved -- returns a failure with the reason,
+    never a partial sum.
+    """
+    endpoint = (f"users/{user}/settings/billing/usage"
+                f"?year={year}&month={month}")
+    try:
+        result = run(["gh", "api", endpoint], timeout=BILLING_TIMEOUT_S,
+                     quiet_on_failure=True)
+    except OSError as exc:
+        return private_budget_failure(
+            f"the billing usage API could not be called "
+            f"({type(exc).__name__}: {exc})")
+    if result.returncode != 0:
+        detail = (result.stderr or "").strip() or f"exit {result.returncode}"
+        return private_budget_failure(
+            f"the billing usage API failed ({detail[:200]})")
+    try:
+        payload = json.loads(result.stdout or "")
+    except ValueError as exc:
+        return private_budget_failure(
+            f"the billing usage API returned malformed JSON ({exc})")
+    items = payload.get("usageItems") if isinstance(payload, dict) else None
+    if not isinstance(items, list):
+        return private_budget_failure(
+            "the billing usage API returned unexpected JSON (no usageItems "
+            "list)")
+    total = 0.0
+    for item in items:
+        if not isinstance(item, dict):
+            return private_budget_failure(
+                "the billing usage API returned unexpected JSON (an entry "
+                "that is not an object)")
+        if item.get("sku") != BILLING_SKU:
+            continue
+        name = item.get("repositoryName")
+        quantity = item.get("quantity")
+        if (not isinstance(name, str) or not name.strip()
+                or "/" in name
+                or isinstance(quantity, bool)
+                or not isinstance(quantity, (int, float))
+                or not 0 <= quantity < float("inf")
+                or item.get("unitType") != BILLING_UNIT):
+            return private_budget_failure(
+                f"the billing usage API returned unexpected JSON (an "
+                f"{BILLING_SKU} entry without a repository name, a "
+                f"non-negative quantity and the unit {BILLING_UNIT})")
+        repo = f"{user}/{name.strip()}"
+        public, _ = repo_is_public(repo)
+        if public:
+            continue
+        if repo not in _REPO_VISIBILITY:
+            return private_budget_failure(
+                "the visibility of a repository billed this month could not "
+                "be resolved")
+        total += quantity
+    return PrivateBudget(total)
+
+
+def merge_driver_unready() -> _merge_driver.DependabotLanding | None:
+    """#5105: why the external merge driver could not merge any PR tonight,
+    or None when it is configured, readable and has its Dependabot mode.
+
+    The reasons never name the driver's path.
+    """
+    try:
+        driver = _merge_driver.driver_path()
+    except _merge_driver.MergeDriverError:
+        return _merge_driver.dependabot_failure("not_configured", (
+            f"the external merge driver is not configured "
+            f"({_merge_driver.DRIVER_ENV} is unset or names no file)"))
+    try:
+        has_mode = _merge_driver.has_dependabot_mode(driver)
+    except OSError as exc:
+        return _merge_driver.dependabot_failure("driver_unreadable", (
+            f"the external merge driver could not be read "
+            f"({type(exc).__name__})"))
+    if not has_mode:
+        return _merge_driver.dependabot_failure("no_dependabot_mode", (
+            f"the external merge driver has no "
+            f"{_merge_driver.DEPENDABOT_FLAG} mode"))
+    return None
+
+
+def decide_private_repos(*, fleet: bool, public_only: bool,
+                         include_private: bool,
+                         ceiling: int) -> tuple[bool, str]:
+    """#5105: whether this run acts on private repositories, and if not, why.
+
+    A fleet sweep reads the month's private Actions Linux minutes and prints
+    them against ``ceiling`` on one line, whatever else is decided, then acts
+    on private repositories only when the switch or --include-private is on,
+    --public-only is not, the minutes were read and are strictly below the
+    ceiling, and the external merge driver can merge. A sweep of one named
+    repository reads no billing and acts on a private repository only with
+    --include-private, as before #5105.
+    """
+    if not fleet:
+        if public_only:
+            return False, "--public-only was passed"
+        if include_private:
+            return True, ""
+        return False, ("a sweep of one named repository acts on a private "
+                       "repository only with --include-private")
+    year, month = billing_month()
+    budget = read_private_minutes(GITHUB_USER, year, month)
+    shown = ("unknown" if budget.minutes is None
+             else format_minutes(budget.minutes))
+    print(f"Private Actions minutes this month (#5105): {shown} / {ceiling} "
+          f"({year}-{month:02d}, {BILLING_SKU}, private repositories only)")
+    if public_only:
+        return False, "--public-only was passed"
+    if not (INCLUDE_PRIVATE_REPOS or include_private):
+        return False, ("the INCLUDE_PRIVATE_REPOS switch is off and "
+                       "--include-private was not passed")
+    if budget.minutes is None:
+        return False, ("failing closed, this month's private minutes are "
+                       f"unknown: {budget.reason}")
+    if budget.minutes >= ceiling:
+        return False, (f"{shown} private minutes this month reached the "
+                       f"{ceiling}-minute ceiling")
+    blocker = merge_driver_unready()
+    if blocker is not None:
+        return False, (f"{blocker.detail}, so no private repository's PR "
+                       f"could be merged")
+    return True, ""
 
 
 # ---------------------------------------------------------------------------
@@ -3575,10 +3756,37 @@ def main() -> None:
             "default the tool acts only on repositories GitHub reports as "
             "PUBLIC, because on a private repository every review, merge and "
             "@dependabot command spends GitHub Actions minutes. The standing "
-            "switch is INCLUDE_PRIVATE_REPOS."
+            "switch is INCLUDE_PRIVATE_REPOS. #5105: with --repo, this is "
+            "the only way to act on a private repository; in a fleet sweep "
+            "the private-minutes ceiling still applies."
+        ),
+    )
+    parser.add_argument(
+        "--public-only", action="store_true",
+        help=(
+            "#5105: act on public repositories only, for this run, even when "
+            "this month's private Actions minutes are under the ceiling. A "
+            "fleet sweep still prints the month's private minutes."
+        ),
+    )
+    parser.add_argument(
+        "--private-minutes-ceiling", type=int,
+        default=PRIVATE_MINUTES_CEILING, metavar="MINUTES",
+        help=(
+            "#5105: a fleet sweep acts on private repositories only while "
+            "this calendar month's private Actions Linux minutes are "
+            "strictly below this many (default "
+            f"{PRIVATE_MINUTES_CEILING}, the operator's ruling). 0 skips "
+            "private repositories."
         ),
     )
     args = parser.parse_args()
+    if args.private_minutes_ceiling < 0:
+        sys.exit(f"--private-minutes-ceiling must be >= 0, got "
+                 f"{args.private_minutes_ceiling}")
+    if args.public_only and args.include_private:
+        sys.exit("--public-only and --include-private contradict each other; "
+                 "pass one")
 
     if args.audit_python:
         global AUDIT_PYTHON
@@ -3623,15 +3831,23 @@ def main() -> None:
     else:
         repos = [args.repo]
 
-    # #4750: act only on public repositories unless the switch is on. This
+    # #4750: act only on public repositories unless private ones are on. This
     # is the one point every path passes through: the pre-pass, the worker
     # pool, the sequential loop and --repo mode all take their repositories
     # from `repos` below, so a skipped repository gets no review, comment,
     # @dependabot command, merge or test run.
-    include_private = INCLUDE_PRIVATE_REPOS or args.include_private
+    # #5105: a fleet sweep turns private repositories on only under the
+    # month's private-minutes ceiling, failing closed; the reason they are
+    # off is printed once, here.
+    include_private, private_reason = decide_private_repos(
+        fleet=args.fleet, public_only=args.public_only,
+        include_private=args.include_private,
+        ceiling=args.private_minutes_ceiling)
     if include_private:
-        print("Private repositories included this run (#4750).")
+        print("Private repositories included this run (#4750, #5105).")
     else:
+        print(f"Private repositories skipped this run (#5105): "
+              f"{private_reason}.")
         print(f"Public repositories only (#4750): checking the visibility of "
               f"{len(repos)} repo(s)...")
     repos, skipped_private = select_public_repos(repos, include_private)

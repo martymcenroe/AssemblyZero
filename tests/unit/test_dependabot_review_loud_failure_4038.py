@@ -574,6 +574,14 @@ class TestPipelineProcessPrAndMainSites:
             stack.enter_context(mock.patch.object(dr, "_force_utf8_streams"))
             stack.enter_context(mock.patch.object(dr, "list_fleet_repos", return_value=["o/bad"]))
             stack.enter_context(mock.patch.object(dr, "repo_is_public", return_value=(True, "")))
+            # #5105: a fleet sweep reads the month's billing first; fail it
+            # closed here so no `gh` starts.
+            stack.enter_context(
+                mock.patch.object(
+                    dr, "read_private_minutes",
+                    return_value=dr.private_budget_failure("stubbed"),
+                )
+            )
             stack.enter_context(
                 mock.patch.object(dr, "process_repo", side_effect=SystemExit("worker crashed"))
             )
