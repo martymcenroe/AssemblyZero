@@ -26,7 +26,8 @@ For each open dependabot-authored PR:
     - `gh pr review --approve` via the invoking user's credentials (creates a
       PullRequestReview event attributed to that user)
     - Poll `mergeable_state` until clean
-    - `gh pr merge --squash`
+    - Squash-merge through the external merge driver's Dependabot mode,
+      whose path is AZ_MERGE_DRIVER (#4949); never `gh pr merge`
     - Clean up worktree + audit branch
 - On red (non-zero):
     - Comment on PR with exit code (PR + Actions output is the forensic
@@ -105,6 +106,7 @@ from assemblyzero.core.utf8_console import install as _install_utf8_console
 _install_utf8_console()
 
 from assemblyzero.core import alert as _alert
+from assemblyzero.core import merge_driver as _merge_driver
 from assemblyzero.core import projects_root
 from assemblyzero.core.pr_poll import (
     VERDICT_GONE,
@@ -125,8 +127,9 @@ class RunAlerts:
     While ``main`` runs, every failure this module alerts is still written
     loud to stderr and appended to the alerts log as it happens, but it sends
     no email: it is collected here, and the end-of-run alert carries them all
-    in one email. Outside a run (a function called on its own), an alert is
-    delivered whole, as before. Worker threads alert concurrently, so the
+    in one email. A PR the external merge driver did not merge is held here
+    too, with no alert of its own (#4949). Outside a run (a function called
+    on its own), an alert is delivered whole, as before. Worker threads alert concurrently, so the
     list is guarded by a lock.
     """
 
@@ -172,8 +175,9 @@ def _with_collected(cause: str, collected: list[dict]) -> str:
         cause,
         "",
         (
-            f"Failures alerted during this run ({len(collected)}); each was "
-            "written to the run log and the alerts log as it happened (#5108):"
+            f"Failures and unmerged PRs held for this summary ({len(collected)}); "
+            "each was written to the run log as it happened, and each alert to "
+            "the alerts log too (#5108, #4949):"
         ),
     ]
     for n, record in enumerate(collected, 1):
@@ -1493,7 +1497,7 @@ def wait_for_mergeable(pr_number: int, repo: str) -> bool:
     """Poll until the PR is in a mergeable state. Returns True on success.
 
     Issue #971: accepts both 'clean' (all checks pass) and 'unstable'
-    (only non-required checks failing — `gh pr merge --squash` succeeds
+    (only non-required checks failing — a squash merge succeeds
     in both cases). Today's pattern: legacy issue-reference checks fail
     on dependabot PRs even though the worker check passes; mergeable_state
     reports `unstable`, not `clean`. Branch protection is the actual gate.
@@ -1588,24 +1592,64 @@ def wait_for_mergeable(pr_number: int, repo: str) -> bool:
     return False
 
 
-def squash_merge(pr_number: int, repo: str) -> bool:
-    """Squash-merge the PR. Returns True iff the PR is actually merged
-    according to GitHub's `merged` field.
+def _start_merge_driver(argv: list[str], *, capture_output: bool, text: bool,
+                        check: bool, timeout: float) -> subprocess.CompletedProcess:
+    """The one process a merge starts: the external merge driver (#4949)."""
+    return subprocess.run(argv, capture_output=capture_output, text=text,
+                          check=check, timeout=timeout)
 
-    `gh pr merge --squash` returns non-zero in cases where the merge
-    actually succeeded -- e.g. gh prints a warning during cleanup, or
-    a transient connection blip drops the post-merge status response.
-    Trusting the exit code alone caused tonight's automation-scripts
-    #29 to print "ERROR: merge failed" even though the merge had
-    landed. Re-query the PR after the merge attempt to find out what
-    really happened.
+
+# #4949: how each outcome of the external merge driver's Dependabot mode is
+# recorded. Only `merged` is a merge; a hold or a refusal of its gates is a
+# stated deferral (the approval stays and the next night asks again); any
+# error is errored. None falls back to `gh pr merge`.
+_DRIVER_STATUS = {
+    _merge_driver.DEPENDABOT_MERGED: "merged",
+    _merge_driver.DEPENDABOT_HELD: "deferred",
+    _merge_driver.DEPENDABOT_REFUSED: "deferred",
+    _merge_driver.DEPENDABOT_ERROR: "errored",
+}
+_DRIVER_SAYS = {
+    _merge_driver.DEPENDABOT_MERGED: "merged by the external merge driver",
+    _merge_driver.DEPENDABOT_HELD: "held by the external merge driver, not merged",
+    _merge_driver.DEPENDABOT_REFUSED: "refused by the external merge driver, not merged",
+    _merge_driver.DEPENDABOT_ERROR: "not merged: the external merge driver failed",
+}
+
+
+def squash_merge(pr_number: int, repo: str) -> Outcome:
+    """Squash-merge the PR through the external merge driver's Dependabot
+    mode (#4949), and return the stated outcome.
+
+    The machine's `gh` wrapper refuses `gh pr merge` to everything but the
+    merge driver, so the tool never calls it. The driver's path is
+    AZ_MERGE_DRIVER; it runs once, under `/usr/bin/python3 -I`, checks the
+    PR's gates itself, merges and confirms the squash on the base. Its four
+    outcomes are recorded by `_DRIVER_STATUS`: merged only on its landed
+    verdict. A driver that is not configured, lacks the mode, cannot start
+    or fails is errored with the reason, never retried and never sent to gh.
+
+    No per-PR alert is sent: an outcome other than merged is held for the
+    run's one summary email (#5108), named there once.
     """
-    run(["gh", "pr", "merge", str(pr_number), "--repo", repo, "--squash"])
-    check = run([
-        "gh", "api", f"repos/{repo}/pulls/{pr_number}",
-        "--jq", ".merged",
-    ])
-    return (check.stdout or "").strip().lower() == "true"
+    landing = _merge_driver.land_dependabot(
+        repo_slug=repo, pr_number=pr_number, runner=_start_merge_driver,
+    )
+    for line in landing.output.splitlines():
+        print(f"    [merge driver] {line}")
+    status = _DRIVER_STATUS[landing.outcome]
+    stage = f" at stage {landing.stage}" if landing.stage else ""
+    exit_note = f", exit {landing.exit_code}" if landing.exit_code is not None else ""
+    reason = f"{_DRIVER_SAYS[landing.outcome]}{stage}{exit_note}: {landing.detail}"
+    if status != "merged":
+        RUN_ALERTS.collect({
+            "what": f"merge of {repo}#{pr_number} through the external merge driver",
+            "where": "tools/dependabot_review.py, squash_merge",
+            "cause": reason,
+            "consequence": f"PR is recorded {status}; it was not merged by this run",
+            "repo": repo,
+        })
+    return Outcome(status, reason)
 
 
 def comment_on_pr(pr_number: int, repo: str, body: str) -> bool:
@@ -2761,18 +2805,17 @@ def _process_pr_inside_worktree(
         return Outcome("deferred", f"approved, but mergeable_state "
                                    f"'{final_state}' after the wait (#1399)")
 
-    if not squash_merge(pr.number, repo):
-        msg = f"squash merge failed for {repo}#{pr.number}"
-        print(f"  ERROR: {msg}")
-        print(f"  ERROR: {msg}", file=sys.stderr)
-        alert_operator(
-            what=f"squash merge PR {repo}#{pr.number}",
-            where="tools/dependabot_review.py, _process_pr_inside_worktree",
-            cause=msg,
-            consequence="PR did not merge and is recorded errored",
-            repo=repo,
-        )
-        return Outcome("errored", "squash merge failed")
+    # #4949: the merge goes through the external merge driver; an outcome
+    # other than merged is its stated outcome, held for the run's one summary
+    # email by squash_merge, with no per-PR alert.
+    merge = squash_merge(pr.number, repo)
+    if merge == "errored":
+        print(f"  ERROR: {repo}#{pr.number} {merge.reason}")
+        print(f"  ERROR: {repo}#{pr.number} {merge.reason}", file=sys.stderr)
+        return merge
+    if merge != "merged":
+        print(f"  DEFER: {repo}#{pr.number} {merge.reason}")
+        return merge
 
     return Outcome("merged", "; ".join(gate_descs))
 
@@ -3893,7 +3936,8 @@ def main() -> None:
             where="tools/dependabot_review.py, main",
             cause=_with_collected(
                 f"dependabot review finished with no errored item, but "
-                f"{len(collected)} failure(s) were alerted during the run.",
+                f"{len(collected)} failure(s) or unmerged PR(s) were held for "
+                f"this summary.",
                 collected,
             ),
             consequence="the exit code is unchanged; each failure's own "

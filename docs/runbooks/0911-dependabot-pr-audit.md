@@ -1,8 +1,8 @@
 # 0911 - Dependabot PR Audit
 
 **Category:** Runbook / Security Maintenance
-**Version:** 2.4
-**Last Updated:** 2026-11-13
+**Version:** 2.5
+**Last Updated:** 2026-12-16
 
 ---
 
@@ -143,7 +143,11 @@ The check applies to every repo the nightly tests. A repo whose `main` has no gu
 6c. `gh pr review <N> --approve --body "..."` — PullRequestReview event
      attributed to the invoking user (Code Review profile stat accrues to that user)
 6d. Poll `mergeable_state` until `clean` (up to 5 min)
-6e. `gh pr merge <N> --squash`
+6e. Squash-merge through the external merge driver's Dependabot mode (#4949):
+     `/usr/bin/python3 -I $AZ_MERGE_DRIVER --merge-dependabot-pr <N> --repo-slug <OWNER/NAME>`,
+     started once by `squash_merge`, never `gh pr merge` (the machine's `gh`
+     wrapper refuses that to everything but the merge driver). See §Merging
+     through the external merge driver.
 
    --- every path, from process_pr's finally (#1116, #1133) ---
 6f. Evict worktree's poetry venv; `git worktree remove`; `git branch -d` the
@@ -239,13 +243,34 @@ At end of run, the tool prints:
   Review events created: 2 APPROVED + 1 COMMENTED = 3 total
 ```
 
-- **Merged:** PR passed both gates and is on main.
-- **Deferred:** PR failed a gate (test failure, poetry install failure, pytest timeout, or a head without the fake-root guard). A review comment is posted, and possibly `@dependabot rebase` or `@dependabot recreate`. Also a PR that two earlier runs began at this head and never finished; that deferral runs nothing and posts nothing (§Outcome lines and the in-flight ledger).
-- **Errored:** Infrastructure failure (couldn't create worktree, couldn't checkout PR, couldn't approve, the fake-root guard check failed, etc.), an exception while testing the PR (the operator is alerted and the sweep goes on), or an interrupt (the run then stops). Worktree is cleaned up; the PR needs manual attention.
+- **Merged:** PR passed both gates and the external merge driver reported it landed: its squash is on main.
+- **Deferred:** PR failed a gate (test failure, poetry install failure, pytest timeout, or a head without the fake-root guard). A review comment is posted, and possibly `@dependabot rebase` or `@dependabot recreate`. Also a PR that two earlier runs began at this head and never finished; that deferral runs nothing and posts nothing (§Outcome lines and the in-flight ledger). Also an approved PR the external merge driver held or refused at one of its own gates (#4949); the approval stays and the next run asks again.
+- **Errored:** Infrastructure failure (couldn't create worktree, couldn't checkout PR, couldn't approve, the fake-root guard check failed, etc.), an exception while testing the PR (the operator is alerted and the sweep goes on), an interrupt (the run then stops), or an approved PR the external merge driver did not merge for any reason but a hold or a gate refusal (#4949). Worktree is cleaned up; the PR needs manual attention.
 - **Skipped (private, #4750):** printed only when the run skipped a repository. It lists repositories, not PRs: each was private, or its visibility could not be read, and nothing was done to it (§Private repositories are skipped).
-- **Review events created:** the reviews the run posted, counted by kind as each `gh pr review` call succeeds (#4746), never inferred from the lists above. A PR approved and then deferred (its `mergeable_state` never cleared, #1399) or errored (a merge conflict, or the squash merge failed) counts as APPROVED. A deferral that posted no review counts nothing.
+- **Review events created:** the reviews the run posted, counted by kind as each `gh pr review` call succeeds (#4746), never inferred from the lists above. A PR approved and then deferred (its `mergeable_state` never cleared, #1399) or errored (a merge conflict, or the external merge driver did not merge it) counts as APPROVED. A deferral that posted no review counts nothing.
 
 The Summary prints even when the run is interrupted, and it names every PR the run touched, the one interrupted mid-test included (#4737).
+
+### Merging through the external merge driver (#4949)
+
+The tool never runs `gh pr merge`. The operator's machines refuse it to every process but the merge driver, a script kept outside this repository, so an approved PR is merged by that driver's Dependabot mode. `squash_merge` starts it once, through `assemblyzero/core/merge_driver.py` (`land_dependabot`):
+
+```
+/usr/bin/python3 -I <driver> --merge-dependabot-pr <N> --repo-slug <OWNER/NAME>
+```
+
+The driver's path is read from `AZ_MERGE_DRIVER`. **The night's environment must set `AZ_MERGE_DRIVER`** to the driver's absolute path, in the scheduled task's wrapper or the environment it runs in; nothing in this repository sets it. Unset, it is not configured, and every approved PR of the night is recorded errored with the reason and nothing is merged. The interpreter is `/usr/bin/python3`, so the night runs where that exists.
+
+The driver checks the PR itself (open, authored by Dependabot, no workflow or protected-path edits, green head checks, approval on the head SHA), merges it and confirms the squash on the base. Its outcome is recorded as:
+
+| Driver outcome | Recorded as |
+|---|---|
+| exit 0 with `[OK] stage=landed` | merged |
+| exit 3, held | deferred |
+| exit 1 at one of its gates (`dependabot_not_open`, `dependabot_not_dependabot`, `dependabot_not_approved`, `dependabot_unreadable`, `dependabot_read_timed_out`, `dependabot_checks_failed`, `dependabot_checks_pending`, `dependabot_workflow_file`, `dependabot_protected_path`) | deferred |
+| any other exit or stage (a merge that did not go through, one not confirmed on the base, a bad start), exit 0 without the landed line, not configured, no Dependabot mode, could not start, ran past 900 s | errored |
+
+None falls back to `gh`, and none is retried in the run. The driver's own lines are printed in the run log, each prefixed `[merge driver]`, and the PR's OUTCOME line carries the outcome, stage, exit code and the driver's detail. A PR that was not merged sends no alert of its own: it is held for the run's one summary email (#5108) and named there once. Its checks gate is stricter than the tool's: a PR whose non-required checks fail (`mergeable_state` `unstable`) is refused at `dependabot_checks_failed` and deferred.
 
 **One alert email per run (#5108).** A failure during a run is written loud to the run log and appended to the alerts log as it happens, but it sends no email. The end-of-run `dependabot review run` alert is the run's one email and lists every failure the run alerted. A run that stops early still sends one email, `dependabot review run ended early`, with what it collected.
 
@@ -363,3 +388,4 @@ The PowerShell wrapper (in the private orchestration repo since #2156) is the du
 | 2026-11-13 | v2.4 (#4736, #4737): Fake-root guard gate: a head without the guard `origin/main` has is deferred untested, with a rebase request when stale. The pytest timeout kills the process tree and defers. One `OUTCOME` line per PR, a Summary that survives an interrupt, and the in-flight ledger with its `REPEAT` line and two-strike deferral. |
 | 2026-11-13 | (#4744, #4745, #4746): A deferred PR's worktree is removed like every other; §Forensics on failure now points at the run log and the review comment, and the Summary's deferred heading makes no worktree claim. The audit branch is deleted with `git branch -d`, and a leftover goes to the fleet's landed-branch cleanup tool. The Summary's review-event counts are the reviews posted, recorded as each review call succeeds. |
 | 2026-11-13 | (#4750): The tool acts only on public repositories, by the operator's ruling that work costing GitHub Actions minutes stays off until December. A private repository, or one whose visibility cannot be read, is skipped before the pre-pass and listed in the Summary. `INCLUDE_PRIVATE_REPOS` is the switch, and `--include-private` turns it on for one run. |
+| 2026-12-16 | v2.5 (#4949): The merge goes through the external merge driver's Dependabot mode, never `gh pr merge`; the night's environment must set `AZ_MERGE_DRIVER`. A hold or gate refusal is deferred, any other failure errored, and an unmerged PR is named once in the run's one summary email with no alert of its own. |

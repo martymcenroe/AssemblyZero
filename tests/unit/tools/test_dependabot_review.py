@@ -1005,7 +1005,7 @@ class TestPipelineSkippedForNonPythonPR:
         monkeypatch.setattr(dependabot_review, "wait_for_mergeable",
                             lambda pr, repo: True)
         monkeypatch.setattr(dependabot_review, "squash_merge",
-                            lambda pr, repo: True)
+                            lambda pr, repo: dependabot_review.Outcome("merged", "stub"))
         monkeypatch.setattr(dependabot_review.time, "sleep", lambda s: None)
 
     def _pr(self):
@@ -1747,7 +1747,7 @@ class TestProcessPrJsFlow:
         monkeypatch.setattr(dependabot_review, "wait_for_mergeable",
                             lambda pr, repo: True)
         monkeypatch.setattr(dependabot_review, "squash_merge",
-                            lambda pr, repo: True)
+                            lambda pr, repo: dependabot_review.Outcome("merged", "stub"))
         monkeypatch.setattr(dependabot_review.time, "sleep", lambda s: None)
 
     def _pr(self):
@@ -2128,7 +2128,7 @@ class TestBaselineGateFlow:
         monkeypatch.setattr(dependabot_review, "wait_for_mergeable",
                             lambda pr, repo: True)
         monkeypatch.setattr(dependabot_review, "squash_merge",
-                            lambda pr, repo: True)
+                            lambda pr, repo: dependabot_review.Outcome("merged", "stub"))
         monkeypatch.setattr(dependabot_review.time, "sleep", lambda s: None)
         approvals: list[str] = []
         monkeypatch.setattr(

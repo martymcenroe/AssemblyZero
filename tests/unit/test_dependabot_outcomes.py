@@ -153,7 +153,10 @@ def _pipeline(tmp_path: Path, pytest_results: dict, *,
         stub("wait_for_mergeable",
              side_effect=lambda number, repo: number not in unmergeable)
         stub("squash_merge",
-             side_effect=lambda number, repo: number not in merge_fails)
+             side_effect=lambda number, repo: (
+                 dr.Outcome("errored", "not merged: the external merge driver failed")
+                 if number in merge_fails
+                 else dr.Outcome("merged", "merged by the external merge driver")))
         alert = stub("alert_operator")
         stack.enter_context(patch.object(dr.time, "sleep"))
         yield SimpleNamespace(cleanup=cleanup, tests=tests,

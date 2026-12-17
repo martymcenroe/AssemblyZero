@@ -43,7 +43,7 @@ SKIP_LABEL = "Skipped (private, #4750)"
 # has_automated_review take (number or pr, repo, ...).
 _ACTIONS = {
     "approve_pr": True,
-    "squash_merge": True,
+    "squash_merge": dr.Outcome("merged", "merged by the external merge driver"),
     "wait_for_mergeable": True,
     "comment_on_pr": None,
     "review_comment_on_pr": True,

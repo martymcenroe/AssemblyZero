@@ -156,3 +156,181 @@ class TestLand:
         with pytest.raises(md.MergeDriverError, match="not set"):
             md.land(worktree=tmp_path, branch="b", title="t", body_file=tmp_path,
                     issue=1, runner=runner, environ={})
+
+
+# ---------------------------------------------------------------------------
+# #4949: the driver's Dependabot mode, stubbed at the subprocess boundary
+# ---------------------------------------------------------------------------
+
+# The mode's lines as the driver prints them: a verdict, the detail, the run
+# record and the exit code.
+LANDED_OUTPUT = """Run r1 -> /runs/r1.jsonl
+Dependabot PR owner/name#91: reading it and its gates (#4888)
+Every gate passed: squash-merging owner/name#91 at head 0123abcd
+merged PR #91
+
+[OK] stage=landed
+PR owner/name#91 landed: squash 89abcdef is on main.
+Run record: show r1
+exit_code=0
+"""
+
+
+def _verdict_output(verdict: str, stage: str, detail: str, code: int) -> str:
+    return (f"Run r2 -> /runs/r2.jsonl\n\n[{verdict}] stage={stage}\n{detail}\n"
+            f"Run record: show r2\nexit_code={code}\n")
+
+
+class TestDependabotMode:
+    def _driver(self, tmp_path: Path, text: str = "") -> dict[str, str]:
+        driver = tmp_path / "driver.py"
+        driver.write_text(text or 'p.add_argument("--merge-dependabot-pr")\n',
+                          encoding="utf-8")
+        return {md.DRIVER_ENV: str(driver)}
+
+    def _land(self, tmp_path: Path, code: int, stdout: str, calls: list | None = None):
+        def runner(argv, **kwargs):
+            if calls is not None:
+                calls.append((argv, kwargs))
+            return subprocess.CompletedProcess(argv, code, stdout=stdout, stderr="")
+
+        return md.land_dependabot(repo_slug="owner/name", pr_number=91, runner=runner,
+                                  environ=self._driver(tmp_path))
+
+    def test_the_argv_is_the_modes_own_shape(self, tmp_path):
+        calls: list = []
+        self._land(tmp_path, 0, LANDED_OUTPUT, calls)
+        assert len(calls) == 1
+        argv, kwargs = calls[0]
+        assert argv == ["/usr/bin/python3", "-I", str(tmp_path / "driver.py"),
+                        "--merge-dependabot-pr", "91", "--repo-slug", "owner/name"]
+        assert kwargs["timeout"] == md.DEPENDABOT_TIMEOUT_S
+        assert not any(a in ("gh", "merge") for a in argv), "nothing here calls gh"
+
+    def test_a_zero_exit_with_the_landed_line_is_merged(self, tmp_path):
+        landing = self._land(tmp_path, 0, LANDED_OUTPUT)
+        assert landing.outcome == md.DEPENDABOT_MERGED
+        assert landing.merged
+        assert landing.stage == "landed"
+        assert landing.detail == "PR owner/name#91 landed: squash 89abcdef is on main."
+        assert landing.exit_code == 0
+
+    def test_a_zero_exit_without_the_landed_line_is_an_error(self, tmp_path):
+        landing = self._land(tmp_path, 0, "merged PR #91\nexit_code=0\n")
+        assert landing.outcome == md.DEPENDABOT_ERROR
+        assert not landing.merged
+        assert "not counted as merged" in landing.detail
+
+    @pytest.mark.parametrize("stage", sorted(md.DEPENDABOT_REFUSAL_STAGES))
+    def test_a_gate_refusal_is_refused(self, tmp_path, stage):
+        landing = self._land(tmp_path, 1, _verdict_output(
+            "FAIL", stage, f"refused at {stage}. Nothing was merged.", 1))
+        assert landing.outcome == md.DEPENDABOT_REFUSED
+        assert landing.stage == stage
+        assert landing.detail == f"refused at {stage}. Nothing was merged."
+        assert not landing.merged
+
+    @pytest.mark.parametrize("stage", ["dependabot_merge_failed",
+                                       "dependabot_merged_unverified",
+                                       "a_stage_not_yet_known"])
+    def test_a_failure_after_the_gates_is_an_error(self, tmp_path, stage):
+        landing = self._land(tmp_path, 1, _verdict_output("FAIL", stage, "it said why", 1))
+        assert landing.outcome == md.DEPENDABOT_ERROR
+        assert landing.stage == stage
+        assert landing.detail == "it said why"
+
+    def test_a_bad_start_is_an_error(self, tmp_path):
+        landing = self._land(tmp_path, 2, _verdict_output(
+            "FAIL", "dependabot_bad_start", "the driver was not started isolated", 2))
+        assert landing.outcome == md.DEPENDABOT_ERROR
+        assert landing.stage == "dependabot_bad_start"
+        assert landing.exit_code == 2
+
+    def test_an_argument_error_with_no_verdict_is_an_error(self, tmp_path):
+        landing = self._land(tmp_path, 2, "")
+        assert landing.outcome == md.DEPENDABOT_ERROR
+        assert "exit 2" in landing.detail
+
+    def test_a_hold_is_held(self, tmp_path):
+        landing = self._land(tmp_path, 3, _verdict_output(
+            "HELD", "held_for_operator", "waiting in the guard queue", 3))
+        assert landing.outcome == md.DEPENDABOT_HELD
+        assert landing.stage == "held_for_operator"
+        assert not landing.merged
+
+    def test_an_unknown_exit_is_an_error(self, tmp_path):
+        landing = self._land(tmp_path, 9, "")
+        assert landing.outcome == md.DEPENDABOT_ERROR
+        assert "exited 9" in landing.detail
+
+    def test_an_unconfigured_driver_never_runs_anything(self):
+        def runner(argv, **kwargs):  # pragma: no cover
+            raise AssertionError("the runner must not be reached")
+
+        landing = md.land_dependabot(repo_slug="o/r", pr_number=1, runner=runner, environ={})
+        assert landing.outcome == md.DEPENDABOT_ERROR
+        assert landing.stage == "not_configured"
+        assert md.DRIVER_ENV in landing.detail
+
+    def test_a_driver_without_the_mode_never_runs(self, tmp_path):
+        def runner(argv, **kwargs):  # pragma: no cover
+            raise AssertionError("the runner must not be reached")
+
+        landing = md.land_dependabot(
+            repo_slug="o/r", pr_number=1, runner=runner,
+            environ=self._driver(tmp_path, text="p.add_argument('--repo')\n"))
+        assert landing.outcome == md.DEPENDABOT_ERROR
+        assert landing.stage == "no_dependabot_mode"
+
+    def test_a_driver_that_cannot_start_is_an_error(self, tmp_path):
+        def runner(argv, **kwargs):
+            raise FileNotFoundError("no /usr/bin/python3")
+
+        landing = md.land_dependabot(repo_slug="o/r", pr_number=1, runner=runner,
+                                     environ=self._driver(tmp_path))
+        assert landing.outcome == md.DEPENDABOT_ERROR
+        assert landing.stage == "could_not_start"
+
+    def test_reading_a_driver_that_cannot_be_read_raises(self, tmp_path):
+        # A directory cannot be read as text: the read fails, and the failure is
+        # raised, never answered as "this driver has no mode".
+        with pytest.raises(OSError):
+            md.has_dependabot_mode(tmp_path)
+
+    def test_a_driver_that_cannot_be_read_is_an_error_and_never_runs(
+            self, tmp_path, monkeypatch):
+        def runner(argv, **kwargs):  # pragma: no cover
+            raise AssertionError("the runner must not be reached")
+
+        def unreadable(driver):
+            raise PermissionError(13, "Permission denied", str(driver))
+
+        monkeypatch.setattr(md, "has_dependabot_mode", unreadable)
+        landing = md.land_dependabot(repo_slug="o/r", pr_number=1, runner=runner,
+                                     environ=self._driver(tmp_path))
+        assert landing.outcome == md.DEPENDABOT_ERROR
+        assert not landing.merged
+        assert landing.stage == "driver_unreadable"
+        assert "Permission denied" in landing.detail
+        assert "nothing was merged" in landing.detail
+
+    def test_a_failure_before_the_verdict_is_always_the_errored_outcome(self):
+        landing = md.dependabot_failure("timed_out", "why", ["a", "b"])
+        assert landing.outcome == md.DEPENDABOT_ERROR
+        assert not landing.merged
+        assert (landing.stage, landing.detail, landing.argv) == ("timed_out", "why", ["a", "b"])
+        assert landing.exit_code is None
+
+    def test_a_driver_that_runs_too_long_is_an_error_that_may_have_merged(self, tmp_path):
+        def runner(argv, **kwargs):
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+        landing = md.land_dependabot(repo_slug="o/r", pr_number=1, runner=runner,
+                                     environ=self._driver(tmp_path))
+        assert landing.outcome == md.DEPENDABOT_ERROR
+        assert landing.stage == "timed_out"
+        assert "may have merged" in landing.detail
+
+    def test_a_pr_number_below_one_is_refused_before_any_run(self, tmp_path):
+        with pytest.raises(ValueError):
+            md.build_dependabot_argv(tmp_path, repo_slug="o/r", pr_number=0)
