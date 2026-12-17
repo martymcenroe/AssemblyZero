@@ -49,4 +49,6 @@ After the lookups changed, a first targeted run failed one test origin/main alre
 
 Targeted run on the final code: `test_projects_root.py`, `test_dependabot_multi_root_4779.py`, `test_fail_open_audit.py`, `test_projects_roots.py`, `test_projects_roots_conversion_4774.py`: 173 passed. The callers' test files (`test_audit_gitignore_drift.py`, both `test_backfill_telemetry_*`, `test_batch_deploy_hooks_refuses_and_dry_run_3137.py`, `test_fix_branch_protections_audit_targets_3166.py`, both `test_harvest_*`, `test_lint_per_repo_claude_md.py`, the three `test_repo_drift_*`, `test_new_repo.py`, `test_dependabot_review.py`, `test_set_projects_roots_file.py`): 412 passed. Ruff on the changed Python files: the same 5 `DTZ005` findings as origin/main.
 
-FULL_SUITE_RUNS
+- Run 3, about 11:49 to 12:03 CST 2026-12-17, `poetry run pytest -q -p no:cacheprovider` on 68d71c35 (the final code, rebased onto origin/main 76495719): `18430 passed, 66 skipped, 107 deselected, 6 xfailed` in 827.36s, exit code 0. The home-state guard did not trip, and the #5121 test passed.
+
+The commits after run 3 change only this report and add the archived lineage; no code or test changed.
