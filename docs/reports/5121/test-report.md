@@ -35,3 +35,9 @@ On origin/main's `bundle.py` (4b1592de) with the new tests: `2 failed, 14 passed
 `poetry run pytest -q -p no:cacheprovider` on 8d2cfcf9 (the fix and its tests), US Central, 2026-12-17:
 
 - Run 1, about 16:41 to 16:56: `18495 passed, 66 skipped, 107 deselected, 6 xfailed, 39 warnings in 861.74s`, exit code 0.
+- Run 2: `18495 passed, 66 skipped, 107 deselected, 6 xfailed, 39 warnings in 797.87s`, exit code 0.
+- Run 3: `18495 passed, 66 skipped, 107 deselected, 6 xfailed, 39 warnings in 832.31s`, exit code 0.
+- Run 4: `18495 passed, 66 skipped, 107 deselected, 6 xfailed, 39 warnings in 676.34s`, exit code 0.
+- Run 5: `18495 passed, 66 skipped, 107 deselected, 6 xfailed, 39 warnings in 816.81s`, exit code 0.
+
+Five of five full-suite runs passed, so `wait_pass_rate` is 100% (requirement 1). Output is in `data/full-suite-5121-run1.txt` to `run5.txt`.
