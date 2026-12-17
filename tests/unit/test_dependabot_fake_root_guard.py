@@ -177,7 +177,8 @@ def _wire(monkeypatch, *, head_has_guard: bool, stale: bool = False,
         lambda n, r, desc: calls["approvals"].append(desc) or True)
     monkeypatch.setattr(dependabot_review, "wait_for_mergeable",
                         lambda n, r: True)
-    monkeypatch.setattr(dependabot_review, "squash_merge", lambda n, r: True)
+    monkeypatch.setattr(dependabot_review, "squash_merge",
+                        lambda n, r: dependabot_review.Outcome("merged", "stub"))
     monkeypatch.setattr(dependabot_review.time, "sleep", lambda s: None)
     return calls
 

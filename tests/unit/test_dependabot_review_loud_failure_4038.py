@@ -7,6 +7,7 @@ stop/error classification where required, and alert_operator delivery.
 
 from __future__ import annotations
 
+import ast
 import importlib.util
 import io
 import subprocess
@@ -63,6 +64,28 @@ def alerts(monkeypatch) -> list[dict]:
     recorded: list[dict] = []
     monkeypatch.setattr(dr, "alert_operator", lambda **kw: recorded.append(kw))
     return recorded
+
+
+def _merge_driver_env(tmp_path: Path, monkeypatch) -> Path:
+    """#4949: AZ_MERGE_DRIVER naming a stand-in file that carries the
+    Dependabot mode's flag. It is never started: the process boundary,
+    `_start_merge_driver`, is stubbed in every test that uses it."""
+    driver = tmp_path / "driver.py"
+    driver.write_text('p.add_argument("--merge-dependabot-pr")\n', encoding="utf-8")
+    monkeypatch.setenv("AZ_MERGE_DRIVER", str(driver))
+    return driver
+
+
+def _driver_answer(code: int, verdict: str, stage: str, detail: str, calls: list | None = None):
+    """A stand-in for the driver process: it records the argv and answers as
+    the Dependabot mode prints, a verdict line, the detail and the exit code."""
+    def answer(argv, **kwargs):
+        if calls is not None:
+            calls.append(list(argv))
+        stdout = (f"Run r1 -> /runs/r1.jsonl\n\n[{verdict}] stage={stage}\n{detail}\n"
+                  f"Run record: show r1\nexit_code={code}\n")
+        return subprocess.CompletedProcess(argv, code, stdout=stdout, stderr="")
+    return answer
 
 
 class TestTeeAndLoggingSites:
@@ -337,7 +360,7 @@ class TestPipelineProcessPrAndMainSites:
     """Sites :1564, :1573, :1591, :1594, :1678, :1701, :1725, :1752, :1793,
     :1850, :1866, :1922, :1961, :2034, :2041, :2051, :2302, :2402."""
 
-    def _base_stubs(self, stack: ExitStack) -> None:
+    def _base_stubs(self, stack: ExitStack, *, stub_merge: bool = True) -> None:
         stack.enter_context(mock.patch.object(dr, "checkout_pr_into_worktree", return_value=True))
         stack.enter_context(mock.patch.object(dr, "_pr_changed_files", return_value=["poetry.lock"]))
         stack.enter_context(mock.patch.object(dr, "fake_root_guard_gap", return_value=([], "")))
@@ -349,7 +372,9 @@ class TestPipelineProcessPrAndMainSites:
         stack.enter_context(mock.patch.object(dr, "inject_no_issue", return_value=True))
         stack.enter_context(mock.patch.object(dr, "approve_pr", return_value=True))
         stack.enter_context(mock.patch.object(dr, "wait_for_mergeable", return_value=True))
-        stack.enter_context(mock.patch.object(dr, "squash_merge", return_value=True))
+        if stub_merge:
+            stack.enter_context(mock.patch.object(
+                dr, "squash_merge", return_value=dr.Outcome("merged", "stub")))
         stack.enter_context(mock.patch.object(dr.time, "sleep"))
 
     def test_site_1564_checkout_failure_stderr_and_alerts(self, tmp_path, capsys, alerts) -> None:
@@ -419,16 +444,26 @@ class TestPipelineProcessPrAndMainSites:
         assert "ERROR: failed to query final mergeable_state" in capsys.readouterr().err
         assert len(alerts) == 1
 
-    def test_site_1752_squash_merge_failure_stderr_and_alerts(
-        self, tmp_path, capsys, alerts
+    def test_site_1752_merge_driver_failure_is_loud_with_no_per_pr_alert(
+        self, tmp_path, capsys, alerts, monkeypatch
     ) -> None:
+        # #4949: the merge goes through the external merge driver; a failure
+        # is errored and loud on stderr, and held for the run's one summary
+        # email instead of an alert of its own.
+        driver = _merge_driver_env(tmp_path, monkeypatch)
         with ExitStack() as stack:
-            self._base_stubs(stack)
-            stack.enter_context(mock.patch.object(dr, "squash_merge", return_value=False))
+            self._base_stubs(stack, stub_merge=False)
+            stack.enter_context(mock.patch.object(
+                dr, "_start_merge_driver",
+                side_effect=_driver_answer(1, "FAIL", "dependabot_merge_failed",
+                                           "the squash merge did not go through")))
             out = dr._process_pr_inside_worktree(_pr(), "o/r", tmp_path)
         assert out == "errored"
-        assert "ERROR: squash merge failed" in capsys.readouterr().err
-        assert len(alerts) == 1
+        assert "at stage dependabot_merge_failed, exit 1" in out.reason
+        err = capsys.readouterr().err
+        assert "ERROR: o/r#42 not merged: the external merge driver failed" in err
+        assert alerts == []
+        assert driver.is_file()
 
     def test_site_1793_cleanup_failure_flips_pr_to_errored_and_alerts(
         self, tmp_path, capsys, alerts
@@ -549,3 +584,155 @@ class TestPipelineProcessPrAndMainSites:
         assert "ERROR: worker for o/bad raised: SystemExit: worker crashed" in err
         assert "ERROR: dependabot review finished with 1 errored item(s)" in err
         assert len(alerts) == 2
+
+
+# ---------------------------------------------------------------------------
+# #4949: every merge goes through the external merge driver's Dependabot mode
+# ---------------------------------------------------------------------------
+
+
+def _merge_argvs(tree: ast.AST) -> list[list[str]]:
+    """Every list literal in ``tree`` that starts with the strings gh, pr, merge."""
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.List) and len(node.elts) >= 3:
+            head = [e.value for e in node.elts[:3] if isinstance(e, ast.Constant)]
+            if head == ["gh", "pr", "merge"]:
+                found.append(head)
+    return found
+
+
+class TestMergeThroughTheExternalDriver4949:
+    """Issue #4949, under the operator's ruling: `squash_merge` starts the
+    external merge driver's Dependabot mode and never `gh pr merge`."""
+
+    def _process(self, tmp_path, monkeypatch, answer) -> tuple:
+        """Run one PR through `_process_pr_inside_worktree` with the driver
+        process stubbed by ``answer`` and every `run` command recorded."""
+        _merge_driver_env(tmp_path, monkeypatch)
+        commands: list[list[str]] = []
+
+        def record(cmd, *args, **kwargs):
+            commands.append(list(cmd))
+            return _completed(0)
+
+        with ExitStack() as stack:
+            TestPipelineProcessPrAndMainSites()._base_stubs(stack, stub_merge=False)
+            stack.enter_context(mock.patch.object(dr, "run", side_effect=record))
+            stack.enter_context(mock.patch.object(dr, "_start_merge_driver", side_effect=answer))
+            out = dr._process_pr_inside_worktree(_pr(91), "o/r", tmp_path)
+        return out, commands
+
+    def test_the_driver_is_started_with_the_modes_own_argv(self, tmp_path, monkeypatch) -> None:
+        calls: list = []
+        out, commands = self._process(tmp_path, monkeypatch, _driver_answer(
+            0, "OK", "landed", "PR o/r#91 landed: squash 89abcdef is on main.", calls))
+        assert out == "merged"
+        assert calls == [["/usr/bin/python3", "-I", str(tmp_path / "driver.py"),
+                          "--merge-dependabot-pr", "91", "--repo-slug", "o/r"]]
+        assert [c for c in commands if c[:3] == ["gh", "pr", "merge"]] == []
+
+    @pytest.mark.parametrize(
+        ("code", "verdict", "stage", "status", "says"),
+        [
+            pytest.param(3, "HELD", "held_for_operator", "deferred",
+                         "held by the external merge driver, not merged", id="held"),
+            pytest.param(1, "FAIL", "dependabot_checks_pending", "deferred",
+                         "refused by the external merge driver, not merged", id="refused"),
+            pytest.param(1, "FAIL", "dependabot_workflow_file", "deferred",
+                         "refused by the external merge driver, not merged",
+                         id="refused-workflow-file"),
+            pytest.param(1, "FAIL", "dependabot_merged_unverified", "errored",
+                         "not merged: the external merge driver failed", id="unverified"),
+            pytest.param(2, "FAIL", "dependabot_bad_start", "errored",
+                         "not merged: the external merge driver failed", id="bad-start"),
+        ],
+    )
+    def test_each_driver_outcome_is_stated_with_no_per_pr_alert(
+        self, tmp_path, monkeypatch, capsys, alerts, code, verdict, stage, status, says
+    ) -> None:
+        dr.RUN_ALERTS.start()
+        try:
+            out, commands = self._process(tmp_path, monkeypatch, _driver_answer(
+                code, verdict, stage, f"the driver's detail for {stage}"))
+        finally:
+            collected = dr.RUN_ALERTS.stop()
+        assert out == status
+        assert out.reason == (f"{says} at stage {stage}, exit {code}: "
+                              f"the driver's detail for {stage}")
+        assert alerts == []
+        assert [c["what"] for c in collected] == [
+            "merge of o/r#91 through the external merge driver"]
+        assert [c for c in commands if c[:3] == ["gh", "pr", "merge"]] == []
+
+    @pytest.mark.parametrize(
+        ("environ", "driver_text", "stage"),
+        [
+            pytest.param(False, "", "not_configured", id="not-configured"),
+            pytest.param(True, "p.add_argument('--repo')\n", "no_dependabot_mode",
+                         id="no-dependabot-mode"),
+        ],
+    )
+    def test_a_driver_that_cannot_merge_is_errored_and_never_started(
+        self, tmp_path, monkeypatch, alerts, environ, driver_text, stage
+    ) -> None:
+        monkeypatch.delenv("AZ_MERGE_DRIVER", raising=False)
+        if environ:
+            driver = tmp_path / "old_driver.py"
+            driver.write_text(driver_text, encoding="utf-8")
+            monkeypatch.setenv("AZ_MERGE_DRIVER", str(driver))
+        started = mock.Mock(side_effect=AssertionError("the driver must not start"))
+        commands: list[list[str]] = []
+        with ExitStack() as stack:
+            TestPipelineProcessPrAndMainSites()._base_stubs(stack, stub_merge=False)
+            stack.enter_context(mock.patch.object(
+                dr, "run", side_effect=lambda cmd, *a, **k: commands.append(list(cmd))
+                or _completed(0)))
+            stack.enter_context(mock.patch.object(dr, "_start_merge_driver", started))
+            out = dr._process_pr_inside_worktree(_pr(91), "o/r", tmp_path)
+        assert out == "errored"
+        assert f"at stage {stage}" in out.reason
+        started.assert_not_called()
+        assert alerts == []
+        assert [c for c in commands if c[:3] == ["gh", "pr", "merge"]] == []
+
+    def test_r1_a_refused_night_has_no_wrapper_block_and_no_merge_alert(
+        self, tmp_path, monkeypatch, capsys, alerts
+    ) -> None:
+        # R1: zero `BLOCKED by the gh wrapper` lines and no `squash merge PR`
+        # alert for a refusal; the PR reaches a stated deferred outcome.
+        out, _ = self._process(tmp_path, monkeypatch, _driver_answer(
+            1, "FAIL", "dependabot_checks_pending", "checks still running. Nothing was merged."))
+        printed = capsys.readouterr()
+        assert out == "deferred"
+        assert "BLOCKED by the gh wrapper" not in printed.out + printed.err
+        assert [a for a in alerts if str(a.get("what", "")).startswith("squash merge PR")] == []
+        assert "[merge driver] [FAIL] stage=dependabot_checks_pending" in printed.out
+
+    def test_the_summary_names_each_unmerged_pr_once(self, tmp_path, monkeypatch) -> None:
+        _merge_driver_env(tmp_path, monkeypatch)
+        answers = {
+            1: _driver_answer(0, "OK", "landed", "landed"),
+            2: _driver_answer(3, "HELD", "held_for_operator", "held"),
+            3: _driver_answer(1, "FAIL", "dependabot_not_approved", "no approval"),
+            4: _driver_answer(1, "FAIL", "dependabot_merge_failed", "did not go through"),
+        }
+
+        def by_pr(argv, **kwargs):
+            return answers[int(argv[4])](argv, **kwargs)
+
+        dr.RUN_ALERTS.start()
+        try:
+            with mock.patch.object(dr, "_start_merge_driver", side_effect=by_pr):
+                statuses = [str(dr.squash_merge(n, "o/r")) for n in (1, 2, 3, 4)]
+        finally:
+            collected = dr.RUN_ALERTS.stop()
+        assert statuses == ["merged", "deferred", "deferred", "errored"]
+        summary = dr._with_collected("dependabot review finished", collected)
+        assert "o/r#1 " not in summary
+        for n in (2, 3, 4):
+            assert summary.count(f"o/r#{n} ") == 1, summary
+
+    def test_no_code_path_in_the_tool_builds_gh_pr_merge(self) -> None:
+        source = (TOOLS_DIR / "dependabot_review.py").read_text(encoding="utf-8")
+        assert _merge_argvs(ast.parse(source)) == []
