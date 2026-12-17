@@ -275,8 +275,8 @@ class TestRefusedFilesFallBack:
 
     @pytest.mark.parametrize("content", REFUSED_FILES)
     def test_a_refused_file_gives_no_entry_and_prints_none_of_it(
-            self, capsys, labels_file, content):
-        labels_file(content)
+            self, capsys, labels_file, content, operator_alerts):
+        path = labels_file(content)
 
         assert _pat_session._worksheet_entry(Path("/x/classic-pat.gpg")) is None
 
@@ -285,6 +285,21 @@ class TestRefusedFilesFallBack:
         assert "Worksheet labels not used:" in captured.err
         assert PLANTED not in captured.err
         assert LABEL not in captured.err
+        # Standard 0034: the refusal reaches the operator alert, naming the
+        # file and the reason, and none of the file's text (independent review).
+        [alert_call] = operator_alerts
+        assert alert_call["where"] == "tools/_pat_session.py _worksheet_entry"
+        assert str(path) in alert_call["cause"] and "was refused because" in alert_call["cause"]
+        assert "no worksheet number" in alert_call["consequence"]
+        assert not any(PLANTED in str(value) or LABEL in str(value) for value in alert_call.values())
+
+    def test_an_absent_file_or_a_missing_entry_alerts_nobody(
+            self, tmp_path, monkeypatch, labels_file, operator_alerts):
+        monkeypatch.setattr(_pat_session, "DEFAULT_LABELS_PATH", tmp_path / "absent.json")
+        assert _pat_session._worksheet_entry(Path("/x/classic-pat.gpg")) is None
+        labels_file({"some-other-file.gpg": _entry()})
+        assert _pat_session._worksheet_entry(Path("/x/classic-pat.gpg")) is None
+        assert operator_alerts == []
 
     @pytest.mark.parametrize("session, filename, name", SESSIONS)
     def test_a_refused_file_leaves_the_box_as_it_was(

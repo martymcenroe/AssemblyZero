@@ -30,8 +30,10 @@ Module contract (what this code needs to exist and hold):
     - `~/.secrets/labels.json`, optional (#5115): non-secret metadata naming
       each encrypted file's number on the operator's master worksheet. When
       it has an entry for the file, the box, the banner and an `Unlocked`
-      line give `#NN <label>` and `Created <YYYY-MM-DD>.`; absent, unreadable
-      or not the shape _read_labels accepts, the box keeps its plain text.
+      line give `#NN <label>` and `Created <YYYY-MM-DD>.`; absent, or with no
+      entry for the file, the box keeps its plain text. Present but unreadable
+      or not the shape _read_labels accepts, the box keeps its plain text and
+      the refusal reaches alert_operator.
 
 Creating and ROTATING that file is an operator procedure and is
 deliberately not documented here — it lives in the operator's private
@@ -363,13 +365,20 @@ def _read_labels(labels_path: Path) -> dict[str, WorksheetEntry]:
 
 
 def _labels_failed(labels_path: Path, reason: str) -> None:
-    """Say on stderr that the labels file was not used, and why; then nothing.
+    """Report that the labels file was refused, and why; then nothing.
 
     `reason` is a fixed phrase from this module. The file's text is never
-    printed, not even the part that was wrong: the caller's box falls back to
-    the text it had before #5115, and the operator is told why the number is
-    missing.
+    printed or sent, not even the part that was wrong. The refusal reaches
+    alert_operator (standard 0034), so a broken file is never just a missing
+    number. Nothing that follows depends on the labels: the box, the banner
+    and the stderr lines leave the number out and the decrypt goes on.
     """
+    alert.alert_operator(
+        what="read the master worksheet labels",
+        where="tools/_pat_session.py _worksheet_entry",
+        cause=f"{labels_path} was refused because {reason}",
+        consequence="the passphrase box, banner and Unlocked line show no worksheet number",
+    )
     print(
         f"Worksheet labels not used: {labels_path} was refused because {reason}. "
         "The passphrase box shows no worksheet number.",
@@ -381,9 +390,9 @@ def _worksheet_entry(path: Path, labels_path: Path | None = None) -> WorksheetEn
     """The master worksheet's entry for the encrypted file `path`, or None (#5115).
 
     Matched on `path.name`. None, silently, when the labels file is absent or
-    has no entry for this file; None, with one line on stderr naming the
-    reason and none of the file's text, when the file is there but could not
-    be read or is not the shape it must be. `labels_path` defaults to
+    has no entry for this file; None, with an operator alert and one line on
+    stderr naming the reason and none of the file's text, when the file is
+    there but could not be read or is not the shape it must be. `labels_path` defaults to
     DEFAULT_LABELS_PATH, looked up at call time so tests point it elsewhere.
     """
     labels_path = DEFAULT_LABELS_PATH if labels_path is None else labels_path
