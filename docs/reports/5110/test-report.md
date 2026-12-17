@@ -1,8 +1,8 @@
-# Test report: #5110, the dependabot nightly honors live_copies
+# Test report: #5110, the dependabot nightly and the repository lookups honor live_copies
 
 ## New tests
 
-Sixteen tests, written before the code. On origin/main (726dd863) fifteen of them fail and the sixteenth, a guard that `locate_repo` and the roots are unchanged, passes; the 18 tests already in the two files pass unchanged.
+The first draft had sixteen tests, written before the code. On origin/main (726dd863) fifteen of them failed and the sixteenth, a guard that `locate_repo` and the roots were unchanged, passed; the 18 tests already in the two files pass unchanged. That guard was later replaced (below).
 
 `tests/unit/test_dependabot_multi_root_4779.py`, class `TestDependabotLiveCopies5110`, with invented repository names under `tmp_path` roots:
 
@@ -18,7 +18,17 @@ Sixteen tests, written before the code. On origin/main (726dd863) fifteen of the
 - `test_an_entry_naming_a_folder_that_is_not_a_copy_found_is_refused`
 - `test_an_entry_naming_a_copy_that_is_not_a_git_checkout_is_refused`
 - `test_a_malformed_live_copies_entry_is_refused_naming_the_setting`, six cases: `live_copies` not an object, an entry not an object, no `path`, a `path` that is not a string, a relative path, a path holding `..`.
-- `test_live_copies_leaves_the_roots_and_locate_repo_as_they_were`: with a mapped entry configured, `read_roots_setting` and `PROJECTS_ROOTS` give the same roots and `locate_repo` still refuses the name.
+
+The first draft also had `test_live_copies_leaves_the_roots_and_locate_repo_as_they_were`, which locked in that `locate_repo` still refused a mapped name. The ruling comment does not confine the change to the nightly, so that test was replaced by these, each with a mapped or unmapped entry in a configured setting under `tmp_path`, and each lookup called with no roots and with the configured roots passed (11 test items):
+
+- `test_locate_repo_gives_the_live_copy_of_a_mapped_repository`: `locate_repo` returns the named copy; `read_roots_setting` and `PROJECTS_ROOTS` still give the same two roots.
+- `test_locate_repo_still_refuses_an_unmapped_duplicate`: `DuplicateCopies` naming both copies, with `more than one Projects root` in the message as before.
+- `test_repositories_lists_only_the_live_copy_of_a_mapped_repository`: `found` holds the named copy in its root's place and the other copy not at all; `twice` is empty.
+- `test_repositories_still_holds_back_an_unmapped_duplicate`: `found` leaves the name out and `twice` maps it to both roots.
+- `test_each_lookup_refuses_a_bad_live_copies_entry_with_its_reason`, for each lookup and three entries (malformed: a relative path; a folder that is not one of the copies found; a copy that is not a git checkout): `LiveCopyRefused` naming the setting and the reason.
+- `test_roots_other_than_the_configured_ones_read_no_live_copies`: over roots that are not the configured ones, a mapped name is refused by `locate_repo` and held in `twice` by `repositories`; a subset of the configured roots, passed in another order, still reads the entry.
+
+Every test origin/main already had in `test_projects_root.py`, `test_projects_roots.py` and `test_projects_roots_conversion_4774.py` is unchanged and passes.
 
 ## Targeted run
 
@@ -35,4 +45,8 @@ Two runs of `poetry run pytest -q -p no:cacheprovider` on c99ac5b3 (code, tests 
 - Run 1, about 11:12 to 11:25 CST: `1 failed, 18333 passed, 66 skipped, 107 deselected, 6 xfailed`. The failure was `tests/unit/test_visual_gate_loop.py::TestApproveLetsTheRunProceed::test_the_cycle_render_serve_approve_stamp`, `TimeoutError: no feedback.json in .../round-001 after 30s`. Run alone straight after, that file gave 13 passed. It names no changed code. Filed as #5121 (see #2743, closed, for the same timeout).
 - Run 2, about 11:27 to 11:40 CST: `18334 passed, 66 skipped, 107 deselected, 6 xfailed`, exit code 1, from the home-state guard (#3531): `FAIL: the suite wrote into the operator's home state`, naming `telemetry-buffer/2026-11-11.jsonl` (237201 to 237195 bytes), `hourglass/history.json` (191598 to 191592 bytes) changed and `workflow_state/testing-1.json` removed. The real files changed between 11:31:02 and 11:31:13 CST while test suites from other sessions were running on the machine. Run 1, on the same code, did not trip the guard. No changed file reads or writes those paths.
 
-A clean full pass on the final head is still owed before the push.
+After the lookups changed, a first targeted run failed one test origin/main already has: `test_projects_roots_conversion_4774.py::TestT3ConvertedLocators::test_t3_github_protection_audit_finds_second_root_and_refuses_duplicate` was refused for `not one of the copies found` instead of `more than one Projects root`, because the lookup read this machine's real `live_copies`, whose entry shares a name with the test's temporary duplicate. The lookups now read the entries only over the configured roots (`_setting_for`), and the test passes unchanged.
+
+Targeted run on the final code: `test_projects_root.py`, `test_dependabot_multi_root_4779.py`, `test_fail_open_audit.py`, `test_projects_roots.py`, `test_projects_roots_conversion_4774.py`: 173 passed. The callers' test files (`test_audit_gitignore_drift.py`, both `test_backfill_telemetry_*`, `test_batch_deploy_hooks_refuses_and_dry_run_3137.py`, `test_fix_branch_protections_audit_targets_3166.py`, both `test_harvest_*`, `test_lint_per_repo_claude_md.py`, the three `test_repo_drift_*`, `test_new_repo.py`, `test_dependabot_review.py`, `test_set_projects_roots_file.py`): 412 passed. Ruff on the changed Python files: the same 5 `DTZ005` findings as origin/main.
+
+FULL_SUITE_RUNS
