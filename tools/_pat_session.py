@@ -457,11 +457,15 @@ def _ask_passphrase(text: str, error: str | None, secret_name: str) -> bytes:
     lines.append(
         f"GET_PASSPHRASE X {_assuan(error) if error else 'X'} {_assuan('Passphrase:')} {_assuan(text)}"
     )
+    # UTF-8 whatever the locale (#5115): a worksheet label may hold non-ASCII
+    # text, and pinentry reads the description as UTF-8. Under a Windows code
+    # page it would go out as other bytes, or not encode at all.
     answer = subprocess.run(
         ["gpg-connect-agent"],
         input="\n".join(lines) + "\n/bye\n",
         capture_output=True,
-        text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=GPG_TIMEOUT_S,
         check=False,
     )

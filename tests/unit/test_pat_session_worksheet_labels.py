@@ -181,7 +181,13 @@ class TestMatchingEntry:
         with _pat_session.classic_pat_session(secret_file):
             pass
 
-        assert _pat_session._assuan(f"#08 {label}") in run_mock.call_args_list[0].kwargs["input"]
+        agent_call = run_mock.call_args_list[0]
+        assert _pat_session._assuan(f"#08 {label}") in agent_call.kwargs["input"]
+        # Independent review, question b: the line goes to gpg-connect-agent as
+        # UTF-8 whatever the locale's code page, never as other bytes.
+        assert agent_call.args[0] == ["gpg-connect-agent"]
+        assert agent_call.kwargs["encoding"] == "utf-8"
+        assert "text" not in agent_call.kwargs
         err = capsys.readouterr().err
         err.encode("ascii")  # the stderr lines stay ASCII-only (#1853)
         assert "#08 Invented label \\xe9t\\xe9" in err
@@ -232,6 +238,11 @@ REFUSED_FILES = [
     pytest.param(_json(_good(label=f"{PLANTED}\x7f")), id="label-delete"),
     pytest.param(_json(_good(label=f"{PLANTED} sep")), id="label-line-separator"),
     pytest.param(_json(_good(label=f"{PLANTED}\u202eedis")), id="label-bidi-override"),
+    pytest.param(_json(_good(label=f"{PLANTED}\u2029para")), id="label-paragraph-separator"),
+    pytest.param(_json(_good(label=f"{PLANTED}\u0085nel")), id="label-next-line"),
+    pytest.param(_json(_good(label=f"{PLANTED}\u200bzwsp")), id="label-zero-width-space"),
+    pytest.param(_json(_good(label=f"{PLANTED}\ufeffbom")), id="label-zero-width-no-break"),
+    pytest.param(_json(_good(created="2026\u201101\u201102")), id="created-non-ascii-hyphens"),
     pytest.param(_json(_good(label=f"{PLANTED}\x00nul")), id="label-nul"),
     pytest.param(_json(_good(label=PLANTED + "x" * 81)), id="label-over-80"),
     pytest.param(_json({PLANTED: _entry(label="")}), id="label-empty"),
