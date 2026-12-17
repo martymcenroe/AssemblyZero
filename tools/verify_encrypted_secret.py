@@ -5,8 +5,8 @@ passphrase box every session uses, with the file's master worksheet number
 when ``~/.secrets/labels.json`` has one, no time limit on the wait, an
 immediate stop on Cancel or when no box can be shown, and the passphrase
 handed to gpg on a pipe. Then it reports structural metadata only -- the
-character count and line count of the value as the sessions hand it to their
-callers (surrounding whitespace stripped), and type-specific checks. The
+character count and line count of the decrypted text exactly as gpg wrote it
+(nothing stripped), and type-specific checks. The
 decrypted content never reaches stdout/stderr and never lands on disk. No
 line of it is printed, not even the first or last: a token is one line, so
 those two prints were the whole credential, twice (#3278). Follows the same
@@ -86,7 +86,10 @@ def _decrypt(path: Path) -> str:
     which carries gpg's stderr and never the passphrase or plaintext.
     """
     try:
-        with _pat_session.gpg_secret_session(path, secret_name(path), VERIFY_REASON) as value:
+        # strip=False: check_pem and check_text measure the text exactly as
+        # gpg wrote it, trailing newline included, as they did before #5115.
+        with _pat_session.gpg_secret_session(
+                path, secret_name(path), VERIFY_REASON, strip=False) as value:
             return value
     except (OSError, RuntimeError) as exc:
         print(f"ERROR: gpg decrypt failed: {exc}", file=sys.stderr)

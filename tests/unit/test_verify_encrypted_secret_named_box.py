@@ -82,15 +82,48 @@ class TestDecryptGoesThroughTheSession:
         opened: list[tuple] = []
 
         @contextmanager
-        def session(path, name, reason=None):
-            opened.append((path, name, reason))
+        def session(path, name, reason=None, *, strip=True):
+            opened.append((path, name, reason, strip))
             yield DUMMY_VALUE
 
         monkeypatch.setattr(_pat_session, "gpg_secret_session", session)
 
         assert verify_encrypted_secret._decrypt(secret_file) == DUMMY_VALUE
         assert opened == [(secret_file, "encrypted secret token.gpg",
-                           verify_encrypted_secret.VERIFY_REASON)]
+                           verify_encrypted_secret.VERIFY_REASON, False)]
+
+    def test_decrypt_hands_the_checks_the_text_as_gpg_wrote_it(self, tmp_path, monkeypatch):
+        # Independent review, question e: check_pem's size and check_text's
+        # non-empty measured gpg's raw output before #5115; stripping it would
+        # change their verdict at the edges.
+        secret_file = _secret(tmp_path)
+        boundary = _Boundary(_completed(stdout="OK 7479706564\n"), _completed(stdout="value\n\n"))
+        monkeypatch.setattr(_pat_session.subprocess, "run", boundary)
+
+        assert verify_encrypted_secret._decrypt(secret_file) == "value\n\n"
+
+    @pytest.mark.parametrize("secret_type, plaintext, checks", [
+        pytest.param("text", "\n", ["  non_empty: True"], id="text-only-a-newline-is-non-empty"),
+        # 28 + 16 + 22 * 65 + 26 = 1500 characters, the low edge of the range,
+        # with the trailing newline; stripped it would be 1499 and fail.
+        pytest.param("pem", "-----BEGIN PRIVATE KEY-----\n" + "A" * 15 + "\n" + ("A" * 64 + "\n") * 22
+                     + "-----END PRIVATE KEY-----\n",
+                     ["  size_in_typical_range: True", "  line_count_in_typical_range: True"],
+                     id="pem-of-1500-with-its-newline"),
+    ])
+    def test_main_gives_the_verdict_it_gave_on_the_raw_text(
+            self, tmp_path, monkeypatch, capsys, secret_type, plaintext, checks):
+        secret_file = _secret(tmp_path)
+        boundary = _Boundary(_completed(stdout="OK 7479706564\n"), _completed(stdout=plaintext))
+        monkeypatch.setattr(_pat_session.subprocess, "run", boundary)
+
+        assert verify_encrypted_secret.main([str(secret_file), "--type", secret_type]) == 0
+
+        out = capsys.readouterr().out
+        assert f"Total bytes:  {len(plaintext)}" in out
+        for check in checks:
+            assert check in out
+        assert "VERDICT: VALID" in out
 
     @pytest.mark.parametrize("path, name", [
         (_pat_session.DEFAULT_PAT_PATH, _pat_session.SECRET_CLASSIC_PAT),

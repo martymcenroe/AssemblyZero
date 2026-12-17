@@ -895,6 +895,8 @@ def gpg_secret_session(
     path: Path,
     secret_name: str,
     reason: str | None = None,
+    *,
+    strip: bool = True,
 ) -> Iterator[str]:
     """Yield any gpg-decrypted secret, under the same rules as the sessions above.
 
@@ -911,9 +913,13 @@ def gpg_secret_session(
         path: The gpg-encrypted file.
         secret_name: Human name printed on the banner, e.g. "read-only CI token".
         reason: What this decrypt is for on this run.
+        strip: False yields gpg's output as it was written, trailing newline
+            and all, for a caller whose checks measure it
+            (verify_encrypted_secret.py, #5115).
 
     Yields:
-        The decrypted value, stripped. Lives only in this generator's scope.
+        The decrypted value, stripped unless strip is False. Lives only in
+        this generator's scope.
 
     Raises:
         FileNotFoundError: If the encrypted file does not exist.
@@ -937,7 +943,7 @@ def gpg_secret_session(
         result = _decrypt_once(secret_name, path, reason, error, entry)
         if result.returncode == 0:
             _announce_unlocked(secret_name, entry)
-            value = result.stdout.strip()
+            value = result.stdout.strip() if strip else result.stdout
             try:
                 yield value
             finally:
