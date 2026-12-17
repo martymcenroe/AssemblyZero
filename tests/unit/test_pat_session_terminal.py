@@ -40,6 +40,10 @@ _REPORT_REFUSAL = (
     "import sys\n"
     "from pathlib import Path\n"
     "sys.path.insert(0, %r)\n"
+    "import _pat_session\n"
+    # #5115: the child reads a labels path under the test's tmp_path, never
+    # the operator's home; the root conftest cannot reach a child process.
+    "_pat_session.DEFAULT_LABELS_PATH = Path(sys.argv[2])\n"
     "from _pat_session import PinentryUnavailable, classic_pat_session\n"
     "try:\n"
     "    with classic_pat_session(Path(sys.argv[1])):\n"
@@ -71,7 +75,7 @@ class TestNoPromptAdvice:
         env.pop("GPG_TTY", None)
 
         result = subprocess.run(
-            [sys.executable, str(script), str(secret)],
+            [sys.executable, str(script), str(secret), str(tmp_path / "labels.json")],
             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60, env=env,
             check=False,
         )

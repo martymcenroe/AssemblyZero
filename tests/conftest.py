@@ -580,6 +580,29 @@ def operator_alerts(request, monkeypatch):
     return calls
 
 
+@pytest.fixture(scope="session")
+def _no_labels_dir(tmp_path_factory):
+    """One empty directory for the whole run; nothing is ever written in it."""
+    return tmp_path_factory.mktemp("no-secret-labels")
+
+
+@pytest.fixture(autouse=True)
+def _secret_labels_never_from_home(_no_labels_dir, monkeypatch):
+    """No test reads the operator's master worksheet labels (#5115).
+
+    ``tools/_pat_session.py`` reads ``~/.secrets/labels.json`` before every
+    passphrase box. Here every test's ``DEFAULT_LABELS_PATH`` is a file that
+    does not exist, under the run's own temporary directory, so the box,
+    banner and stderr keep the plain text the existing tests pin. A test of
+    the labels writes its own file under ``tmp_path`` and points the name
+    there. A test that drives a session in a child process injects the path
+    in that child itself.
+    """
+    import _pat_session
+
+    monkeypatch.setattr(_pat_session, "DEFAULT_LABELS_PATH", _no_labels_dir / "labels.json")
+
+
 @pytest.fixture
 def mock_file_size(monkeypatch):
     """Factory fixture that patches os.path.getsize to return specified sizes for given paths.
