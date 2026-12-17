@@ -265,11 +265,22 @@ class DependabotLanding:
 
 
 def has_dependabot_mode(driver: Path) -> bool:
-    """Whether the driver at ``driver`` carries the Dependabot mode's flag."""
-    try:
-        return DEPENDABOT_FLAG in driver.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return False
+    """Whether the driver at ``driver`` carries the Dependabot mode's flag.
+
+    A driver that cannot be read raises ``OSError``: an unreadable driver is not
+    one without the mode, and `land_dependabot` reports it as its own failure.
+    """
+    return DEPENDABOT_FLAG in driver.read_text(encoding="utf-8", errors="replace")
+
+
+def dependabot_failure(stage: str, detail: str,
+                       argv: list[str] | None = None) -> DependabotLanding:
+    """The errored outcome for a failure before the driver gave a verdict.
+
+    Every such failure in `land_dependabot` is built here, so each one is the
+    same thing: outcome `error`, never merged, the stage it failed at and why.
+    """
+    return DependabotLanding(DEPENDABOT_ERROR, stage, detail, argv=list(argv or []))
 
 
 def build_dependabot_argv(driver: Path, *, repo_slug: str, pr_number: int) -> list[str]:
@@ -334,16 +345,23 @@ def land_dependabot(
     """Run the driver's Dependabot mode once for PR ``pr_number`` of ``repo_slug``.
 
     Nothing is retried and nothing falls back: a driver that is not configured,
-    lacks the mode, cannot start, runs past ``timeout`` or does not land is an
-    outcome other than merged, carrying why. Only exit 0 with the driver's own
-    `[OK] stage=landed` line is merged.
+    cannot be read, lacks the mode, cannot start, runs past ``timeout`` or does
+    not land is an outcome other than merged, carrying why. Only exit 0 with the
+    driver's own `[OK] stage=landed` line is merged.
     """
     reason = check_configured(environ)
     if reason:
-        return DependabotLanding(DEPENDABOT_ERROR, "not_configured", reason)
+        return dependabot_failure("not_configured", reason)
     driver = driver_path(environ)
-    if not has_dependabot_mode(driver):
-        return DependabotLanding(DEPENDABOT_ERROR, "no_dependabot_mode", (
+    try:
+        has_mode = has_dependabot_mode(driver)
+    except OSError as e:
+        return dependabot_failure("driver_unreadable", (
+            f"the merge driver at {DRIVER_ENV} could not be read ({e}), so nothing "
+            "was merged"
+        ))
+    if not has_mode:
+        return dependabot_failure("no_dependabot_mode", (
             f"the merge driver at {DRIVER_ENV} has no {DEPENDABOT_FLAG} mode, so "
             "nothing was merged"
         ))
@@ -351,13 +369,13 @@ def land_dependabot(
     try:
         proc = runner(argv, capture_output=True, text=True, check=False, timeout=timeout)
     except subprocess.TimeoutExpired:
-        return DependabotLanding(DEPENDABOT_ERROR, "timed_out", (
+        return dependabot_failure("timed_out", (
             f"the merge driver ran past {timeout:g}s and was stopped; it may have "
             f"merged {repo_slug}#{pr_number}: check the PR by hand"
-        ), argv=argv)
+        ), argv)
     except OSError as e:
-        return DependabotLanding(DEPENDABOT_ERROR, "could_not_start",
-                                 f"the merge driver could not start: {e}", argv=argv)
+        return dependabot_failure("could_not_start",
+                                  f"the merge driver could not start: {e}", argv)
     output = (proc.stdout or "") + (("\n" + proc.stderr) if proc.stderr else "")
     outcome, stage, detail = classify_dependabot(proc.returncode, proc.stdout or "")
     return DependabotLanding(outcome, stage, detail, exit_code=proc.returncode,

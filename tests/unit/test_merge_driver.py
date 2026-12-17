@@ -291,6 +291,36 @@ class TestDependabotMode:
         assert landing.outcome == md.DEPENDABOT_ERROR
         assert landing.stage == "could_not_start"
 
+    def test_reading_a_driver_that_cannot_be_read_raises(self, tmp_path):
+        # A directory cannot be read as text: the read fails, and the failure is
+        # raised, never answered as "this driver has no mode".
+        with pytest.raises(OSError):
+            md.has_dependabot_mode(tmp_path)
+
+    def test_a_driver_that_cannot_be_read_is_an_error_and_never_runs(
+            self, tmp_path, monkeypatch):
+        def runner(argv, **kwargs):  # pragma: no cover
+            raise AssertionError("the runner must not be reached")
+
+        def unreadable(driver):
+            raise PermissionError(13, "Permission denied", str(driver))
+
+        monkeypatch.setattr(md, "has_dependabot_mode", unreadable)
+        landing = md.land_dependabot(repo_slug="o/r", pr_number=1, runner=runner,
+                                     environ=self._driver(tmp_path))
+        assert landing.outcome == md.DEPENDABOT_ERROR
+        assert not landing.merged
+        assert landing.stage == "driver_unreadable"
+        assert "Permission denied" in landing.detail
+        assert "nothing was merged" in landing.detail
+
+    def test_a_failure_before_the_verdict_is_always_the_errored_outcome(self):
+        landing = md.dependabot_failure("timed_out", "why", ["a", "b"])
+        assert landing.outcome == md.DEPENDABOT_ERROR
+        assert not landing.merged
+        assert (landing.stage, landing.detail, landing.argv) == ("timed_out", "why", ["a", "b"])
+        assert landing.exit_code is None
+
     def test_a_driver_that_runs_too_long_is_an_error_that_may_have_merged(self, tmp_path):
         def runner(argv, **kwargs):
             raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
