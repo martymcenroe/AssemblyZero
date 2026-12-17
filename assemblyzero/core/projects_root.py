@@ -15,9 +15,10 @@ sets with ``tools/set_projects_roots_file.py``. With no pointer, the one root
 is the checkout's parent, as before.
 
 The same setting may hold ``live_copies``, naming for a repository held under
-two roots the copy the operator named as the live one. ``live_copy`` uses that
-copy, and refuses when no copy is named or the one named cannot be used (#5110).
-``locate_repo`` and ``repositories`` do not read it.
+two roots the copy the operator named as the live one. ``live_copy``,
+``locate_repo`` and ``repositories`` use that copy; they refuse a repository
+under two roots when no copy is named, and refuse when the one named cannot be
+used (#5110).
 
 ``PROJECTS_ROOTS`` (every root) and ``PROJECTS`` (the first) are read when they
 are asked for, never at import: a tool that imports this module only for
@@ -243,13 +244,20 @@ def repositories(roots: list[Path] | list[str] | None = None) -> tuple[list[Path
     """Every primary checkout under every root, and every name held under more than one.
 
     Returns ``(found, twice)``. ``found`` lists each folder whose ``.git`` is a
-    directory, in root order and sorted by name within a root, leaving out any
-    name held under two or more roots. ``twice`` maps each such name to the
-    roots holding it: no tool judges it until the operator removes one copy.
+    directory, in root order and sorted by name within a root. A name held
+    under two or more roots is listed only by the copy the configured roots
+    setting's ``live_copies`` names for it (#5110); with no entry it is left
+    out, and ``twice`` maps it to the roots holding it: no tool judges it until
+    the operator removes one copy or names the live one.
 
     ``roots`` defaults to ``projects_roots()``; with no pointer configured, one
     line saying so goes to stderr. Any missing root raises RuntimeError naming
-    every missing root before anything is listed.
+    every missing root before anything is listed. A ``live_copies`` entry for a
+    name held twice that cannot be used raises LiveCopyRefused naming the
+    reason, before anything is listed: no copy is chosen by guess. The entries
+    are read whenever every root searched is one of the configured setting's
+    roots, passed or not (most callers pass them); over other roots a name held
+    twice stays in ``twice`` as before.
     """
     if roots is None:
         given, source = _resolve(None)
@@ -268,8 +276,23 @@ def repositories(roots: list[Path] | list[str] | None = None) -> tuple[list[Path
         per_root.append(here)
         for child in here:
             held.setdefault(child.name, []).append(root)
-    twice = {name: where for name, where in held.items() if len(where) > 1}
-    found = [child for here in per_root for child in here if child.name not in twice]
+    held_twice = {name: where for name, where in held.items() if len(where) > 1}
+    setting = _setting_for(given) if held_twice else None
+    twice: dict[str, list[Path]] = {}
+    chosen: dict[str, Path] = {}
+    for name, where in held_twice.items():
+        copies = [root / name for root in given if (root / name).exists()]
+        live = _chosen_copy(name, copies, setting)
+        if live is None:
+            twice[name] = where
+        else:
+            chosen[name] = live
+    found = [
+        child
+        for here in per_root
+        for child in here
+        if child.name not in twice and chosen.get(child.name, child) == child
+    ]
     return found, twice
 
 
@@ -278,19 +301,36 @@ def locate_repo(name: str, roots: list[Path] | list[str] | None = None) -> Path:
 
     Held under one root: that path. Under none: ``roots[0] / name``, so a
     caller's own missing-repository check still speaks. Under more than one:
-    RuntimeError naming every copy. A missing root raises too, since a second
-    copy could be under it.
+    the copy the configured roots setting's ``live_copies`` names (#5110);
+    with no entry, DuplicateCopies naming every copy, and with an entry that
+    cannot be used, LiveCopyRefused naming the reason. A missing root raises
+    too, since a second copy could be under it. The entries are read whenever
+    every root searched is one of the configured setting's roots, passed or not
+    (most callers pass them); over other roots a duplicate is refused as before.
     """
     given = projects_roots() if roots is None else [Path(root) for root in roots]
     _require_all(given)
     copies = [root / name for root in given if (root / name).exists()]
     if len(copies) > 1:
-        raise RuntimeError(
-            f"the repository {name} is under more than one Projects root: "
-            + ", ".join(str(copy) for copy in copies)
-            + "; no tool judges it until one copy is removed"
-        )
+        return live_copy(name, copies, _setting_for(given))
     return copies[0] if copies else given[0] / name
+
+
+def _setting_for(given: list[Path]) -> Path | None:
+    """The configured roots setting, when every root in ``given`` is one of its roots (#5110).
+
+    Its ``live_copies`` names copies under its own roots, so a lookup over
+    other roots (a test's, or a tool's ``--root``) reads none and refuses a
+    repository under two of them as before. A setting that cannot be read
+    raises RuntimeError naming the file and the reason.
+    """
+    setting = projects_roots_file()
+    if setting is None:
+        return None
+    configured = read_roots_setting(setting)
+    if all(any(_same_folder(root, mine) for mine in configured) for root in given):
+        return setting
+    return None
 
 
 class DuplicateCopies(RuntimeError):
@@ -361,13 +401,27 @@ def live_copy(
     no ``.git`` folder: LiveCopyRefused naming the entry and the reason. No
     copy is ever chosen by guess.
     """
+    chosen = _chosen_copy(name, copies, setting, windows)
+    if chosen is None:
+        raise DuplicateCopies(
+            f"the repository {name} is under more than one Projects root: "
+            + ", ".join(str(copy) for copy in copies)
+            + f"; the Projects roots setting names no live copy of it under {LIVE_COPIES_KEY}"
+        )
+    return chosen
+
+
+def _chosen_copy(
+    name: str,
+    copies: list[Path],
+    setting: Path | str | None,
+    windows: bool | None = None,
+) -> Path | None:
+    """The copy of ``name`` the setting names, ``None`` when it names none, or LiveCopyRefused (#5110)."""
     listed = ", ".join(str(copy) for copy in copies)
     named = None if setting is None else live_copy_named(setting, name, windows)
     if named is None:
-        raise DuplicateCopies(
-            f"the repository {name} is under more than one Projects root: {listed}; "
-            f"the Projects roots setting names no live copy of it under {LIVE_COPIES_KEY}"
-        )
+        return None
     matches = [copy for copy in copies if _same_folder(copy, named)]
     if not matches:
         raise LiveCopyRefused(
