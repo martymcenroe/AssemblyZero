@@ -2210,6 +2210,15 @@ def cleanup_worktree(target_repo: Path, worktree: Path, branch: str) -> bool:
 class DuplicateTargetRepoError(RuntimeError):
     """#4779 R2: repository exists under more than one Projects root."""
 
+    #: What process_repo records after ``<repo>#`` (#5110).
+    tag = "duplicate-clone"
+
+
+class LiveCopyRefusedError(DuplicateTargetRepoError):
+    """#5110: the live_copies entry for a repository under two roots cannot be used."""
+
+    tag = "live-copy-refused"
+
 
 class TargetRootsConfigError(RuntimeError):
     """#4779 R1/R2: Projects roots setting is broken or names a missing root."""
@@ -2906,6 +2915,30 @@ def _search_roots(default_parent: Path, roots: list[Path] | None = None) -> list
     return [default_parent.parent]
 
 
+def _live_copy(repo_name: str, copies: list[Path], roots: list[Path] | None) -> Path:
+    """#5110: the copy the Projects roots setting's live_copies names for a repository under two roots.
+
+    Only a configured roots setting names live copies; with ``roots`` passed
+    explicitly none is named. No entry raises DuplicateTargetRepoError, as
+    #4779 R2 refuses; an entry that cannot be used raises LiveCopyRefusedError
+    naming why; a setting that cannot be read raises TargetRootsConfigError.
+    """
+    try:
+        setting = None if roots is not None else projects_root.projects_roots_file()
+        return projects_root.live_copy(repo_name, copies, setting)
+    except projects_root.DuplicateCopies as exc:
+        raise DuplicateTargetRepoError(
+            f"the repository {repo_name} exists under more than one Projects root: "
+            + ", ".join(str(c) for c in copies)
+            + "; remove one copy, or name the live one under live_copies in the "
+            "Projects roots setting, before the nightly tests or merges it (#4779, #5110)"
+        ) from exc
+    except projects_root.LiveCopyRefused as exc:
+        raise LiveCopyRefusedError(f"{exc} (#5110)") from exc
+    except RuntimeError as exc:
+        raise TargetRootsConfigError(str(exc)) from exc
+
+
 def resolve_target_repo_dir(
     repo_full: str,
     default_parent: Path,
@@ -2922,8 +2955,12 @@ def resolve_target_repo_dir(
     2. Require every configured root to exist on disk (`TargetRootsConfigError`
        if any root is missing so a second copy cannot hide under it).
     3. Find all copies `<root>/<short_name>` across every root. If more than
-       one root holds `<short_name>`, raise `DuplicateTargetRepoError` naming
-       every copy — never silently pick a stale copy or test/merge (#4779 R2).
+       one root holds `<short_name>`, return the copy the Projects roots
+       setting's `live_copies` names for it (#5110). With no entry, raise
+       `DuplicateTargetRepoError` naming every copy — never silently pick a
+       stale copy or test/merge (#4779 R2). An entry naming a folder that is
+       not one of the copies, or is not a git checkout, raises
+       `LiveCopyRefusedError` naming why; no copy is picked by guess.
     4. If exactly one copy exists, return it when `<copy>/.git` exists, else None.
     5. If no copy exists under any searched root and `<short_name>` matches
        `default_parent.name` with a `.git`, return `default_parent` (the
@@ -2952,11 +2989,7 @@ def resolve_target_repo_dir(
         copies.append(candidate)
 
     if len(copies) > 1:
-        raise DuplicateTargetRepoError(
-            f"the repository {repo_name} exists under more than one Projects root: "
-            + ", ".join(str(c) for c in copies)
-            + "; remove one copy before the nightly tests or merges it (#4779)"
-        )
+        return _live_copy(repo_name, copies, roots)
     if len(copies) == 1:
         return copies[0] if (copies[0] / ".git").exists() else None
 
@@ -3307,9 +3340,12 @@ def process_repo(
     print(f"{'=' * 60}")
 
     # #1360, #4779: resolve the target repo's local clone across all configured
-    # Projects roots. A repository held under two roots is refused and counted
-    # (#duplicate-clone); a broken/missing root is counted (#roots-config-error);
-    # a repository under no root stays counted (#missing-clone).
+    # Projects roots. A repository held under two roots is processed from the
+    # copy live_copies names (#5110); with no entry it is refused and counted
+    # (#duplicate-clone), and an entry that cannot be used is refused and
+    # counted (#live-copy-refused); a broken/missing root is counted
+    # (#roots-config-error); a repository under no root stays counted
+    # (#missing-clone).
     try:
         target_repo = (
             resolve_target_repo_dir(repo, main_repo)
@@ -3318,7 +3354,7 @@ def process_repo(
         )
     except DuplicateTargetRepoError as exc:
         print(f"  ERROR: {exc}", file=sys.stderr)
-        sub["errored"].append(f"{repo}#duplicate-clone")
+        sub["errored"].append(f"{repo}#{exc.tag}")
         return sub
     except TargetRootsConfigError as exc:
         print(f"  ERROR: {exc}", file=sys.stderr)

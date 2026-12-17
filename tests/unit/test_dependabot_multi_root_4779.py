@@ -213,3 +213,137 @@ class TestDependabotMultiRoot4779:
         assert len(seen_cmds) == 1
         assert str(ext4_repo) in seen_cmds[0]
         assert str(root1 / "moved-repo") not in seen_cmds[0]
+
+
+def _configure_two_roots_with_live_copies(
+    tmp_path: Path, monkeypatch, root1: Path, root2: Path, live_copies: dict,
+) -> None:
+    """As _configure_two_roots, with a live_copies map in the roots setting (#5110)."""
+    _configure_two_roots(tmp_path, monkeypatch, root1, root2)
+    setting = tmp_path / "projects-roots.json"
+    setting.write_text(
+        json.dumps({"roots": [str(root1), str(root2)], "live_copies": live_copies}),
+        encoding="utf-8",
+    )
+
+
+class TestDependabotLiveCopies5110:
+    """#5110: a repository under two roots is processed from the copy live_copies names."""
+
+    def test_live_copies_entry_is_processed_from_the_named_copy(self, tmp_path, monkeypatch, capsys):
+        root1 = tmp_path / "root_c"
+        root2 = tmp_path / "root_ext4"
+        root1.mkdir()
+        root2.mkdir()
+        default_parent = _mk_git_repo(root1, "AssemblyZero-scheduled")
+        old_copy = _mk_git_repo(root1, "twin-repo")
+        live = _mk_git_repo(root2, "twin-repo")
+        _configure_two_roots_with_live_copies(
+            tmp_path, monkeypatch, root1, root2,
+            {"twin-repo": {"path": str(live), "word": "a test ruling"}},
+        )
+
+        assert dependabot_review.resolve_target_repo_dir("owner/twin-repo", default_parent) == live
+
+        canaried: list[Path] = []
+        listed: list[str] = []
+
+        def fake_canary(target):
+            canaried.append(target)
+            return []
+
+        def fake_list(repo):
+            listed.append(repo)
+            return []
+
+        with (
+            patch.object(dependabot_review, "check_for_orphan_worktrees", side_effect=fake_canary),
+            patch.object(dependabot_review, "list_dependabot_prs", side_effect=fake_list),
+        ):
+            sub = dependabot_review.process_repo("owner/twin-repo", default_parent)
+
+        err = capsys.readouterr().err
+        assert sub["errored"] == []
+        assert canaried == [live]
+        assert old_copy not in canaried
+        assert listed == ["owner/twin-repo"]
+        assert "more than one Projects root" not in err
+
+    def test_no_live_copies_entry_is_still_refused_and_counted_once(self, tmp_path, monkeypatch, capsys):
+        root1 = tmp_path / "root_c"
+        root2 = tmp_path / "root_ext4"
+        root1.mkdir()
+        root2.mkdir()
+        default_parent = _mk_git_repo(root1, "AssemblyZero-scheduled")
+        copy1 = _mk_git_repo(root1, "dup-repo")
+        copy2 = _mk_git_repo(root2, "dup-repo")
+        _configure_two_roots_with_live_copies(
+            tmp_path, monkeypatch, root1, root2,
+            {"another-repo": {"path": str(root2 / "another-repo")}},
+        )
+
+        with pytest.raises(dependabot_review.DuplicateTargetRepoError) as exc_info:
+            dependabot_review.resolve_target_repo_dir("owner/dup-repo", default_parent)
+        assert not isinstance(exc_info.value, dependabot_review.LiveCopyRefusedError)
+        assert str(copy1) in str(exc_info.value)
+        assert str(copy2) in str(exc_info.value)
+
+        with patch.object(
+            dependabot_review, "list_dependabot_prs",
+            side_effect=AssertionError("must not list or test PRs on an unmapped duplicate"),
+        ):
+            sub = dependabot_review.process_repo("owner/dup-repo", default_parent)
+
+        err = capsys.readouterr().err
+        assert sub["errored"] == ["owner/dup-repo#duplicate-clone"]
+        # #5107: one repository-level entry, which the pre-pass records so the
+        # sweep does not count it a second time.
+        assert dependabot_review._repo_level_errors("owner/dup-repo", sub) == ["owner/dup-repo#duplicate-clone"]
+        assert "more than one Projects root" in err
+        assert str(copy1) in err and str(copy2) in err
+
+    @pytest.mark.parametrize("named", ["not_a_copy_found", "not_a_git_checkout"])
+    def test_live_copies_entry_that_cannot_be_used_is_refused_with_a_stated_outcome(
+        self, tmp_path, monkeypatch, capsys, named,
+    ):
+        root1 = tmp_path / "root_c"
+        root2 = tmp_path / "root_ext4"
+        root1.mkdir()
+        root2.mkdir()
+        default_parent = _mk_git_repo(root1, "AssemblyZero-scheduled")
+        _mk_git_repo(root1, "twin-repo")
+        if named == "not_a_copy_found":
+            _mk_git_repo(root2, "twin-repo")
+            entry = _mk_git_repo(tmp_path / "root_other", "twin-repo")
+            reason = "not one of the copies found"
+        else:
+            entry = root2 / "twin-repo"
+            entry.mkdir()
+            reason = "not a git checkout"
+        _configure_two_roots_with_live_copies(
+            tmp_path, monkeypatch, root1, root2, {"twin-repo": {"path": str(entry)}},
+        )
+
+        with pytest.raises(dependabot_review.LiveCopyRefusedError) as exc_info:
+            dependabot_review.resolve_target_repo_dir("owner/twin-repo", default_parent)
+        assert reason in str(exc_info.value)
+
+        with (
+            patch.object(
+                dependabot_review, "check_for_orphan_worktrees",
+                side_effect=AssertionError("must not pick a copy by guess"),
+            ),
+            patch.object(
+                dependabot_review, "list_dependabot_prs",
+                side_effect=AssertionError("must not list or test PRs when the live copy cannot be used"),
+            ),
+        ):
+            sub = dependabot_review.process_repo("owner/twin-repo", default_parent)
+
+        err = capsys.readouterr().err
+        assert sub["merged"] == []
+        assert sub["deferred"] == []
+        assert sub["errored"] == ["owner/twin-repo#live-copy-refused"]
+        assert dependabot_review._repo_level_errors("owner/twin-repo", sub) == ["owner/twin-repo#live-copy-refused"]
+        assert str(entry) in err
+        assert reason in err
