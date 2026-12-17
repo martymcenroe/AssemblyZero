@@ -25,4 +25,22 @@ The mode is deployed: the external merge driver's file holds the fixed string `m
 | exit 1 at a gate-refusal stage | refused |
 | exit 0 without the landed line, exit 1 at any other stage, exit 2, any other exit, not configured, no Dependabot mode, could not start, timed out | error |
 
-`tools/dependabot_review.py`: see the section below, filled in with the tool's change.
+`tools/dependabot_review.py`:
+
+- `squash_merge(pr_number, repo)` calls `land_dependabot` with `_start_merge_driver`, the tool's one process boundary for a merge, and returns an `Outcome`: merged becomes `merged`; held and refused become `deferred` (the approval stays and the next night asks again, as R1's "stated deferred outcome" reads); error becomes `errored`. The reason names the outcome, the driver's stage, its exit code and its detail. The driver's lines are printed into the run log, each prefixed `[merge driver]`. The `gh pr merge` call and the `gh api .../pulls/N --jq .merged` re-read after it are gone: the driver confirms the squash on the base itself.
+- An outcome other than merged sends no alert. `squash_merge` holds one record for it in `RUN_ALERTS`, so the night's one summary email (#5108) names the PR once; outside a run nothing is held and nothing is emailed. The summary's heading now reads "Failures and unmerged PRs held for this summary", and the no-errored-item email says "failure(s) or unmerged PR(s)".
+- `_process_pr_inside_worktree` prints `ERROR:` to stdout and stderr for an errored merge, `DEFER:` for a deferred one, and returns the driver's outcome; the `squash merge PR` alert is gone.
+- No `gh pr merge` call remains in the tool; the module docstring and the `wait_for_mergeable` docstring no longer describe one.
+
+`docs/runbooks/0911-dependabot-pr-audit.md` (v2.5): step 6e, the Summary's outcome descriptions, a new section "Merging through the external merge driver" with the outcome table, and a history row. It says the night's environment must set `AZ_MERGE_DRIVER`.
+
+## Not changed
+
+- The `gh` wrapper, by the ruling.
+- The version, as PR #5102 left it.
+
+## Found, not changed
+
+- Nothing in this repository sets `AZ_MERGE_DRIVER` for the night: the scheduled task's wrapper lives outside it (runbook 0911 §Daily Schedule, #2156). Until the night's environment sets it, every approved PR is recorded errored as not configured, and nothing merges.
+- The mode starts under `/usr/bin/python3`, as the ruling says. Runbook 0911 still describes the night as a Windows scheduled task; a night run where `/usr/bin/python3` does not exist records every approved PR errored at `could_not_start`.
+- The driver's checks gate is stricter than the tool's `mergeable_state` wait: a PR whose non-required checks fail (`unstable`) is refused at `dependabot_checks_failed` and deferred, where `gh pr merge` used to merge it.
