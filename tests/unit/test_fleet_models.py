@@ -184,30 +184,44 @@ def test_t6_the_real_file_says_how_to_go_back_to_codex():
 SCRIPT = Path(fleet_models.__file__).resolve()
 FABLE_ENTRY = 'id = "claude-fable-5-2"\nstatus = "live"'
 
+# The CLI takes no path, so the subprocess points the module at this repository's file and at an
+# installed path that holds nothing, then runs its own main(). No installed copy is read (#5101).
+CLI_CODE = (
+    "import sys; from pathlib import Path; from assemblyzero import fleet_models as f; "
+    "f.FILE = Path(sys.argv[1]); f.INSTALLED = Path(sys.argv[1]).parent / 'no-installed-copy-here.toml'; "
+    "sys.exit(f.main(sys.argv[2:]))"
+)
+
+
+def run_cli(*args):
+    return subprocess.run(
+        [sys.executable, "-c", CLI_CODE, str(fleet_models.FILE), *args],
+        capture_output=True, text=True, check=False, cwd=SCRIPT.parent.parent,
+    )
+
 
 def test_5098_t1_the_real_file_has_a_live_claude_fable_entry_no_policy_refuses():
-    table = fleet_models.load()
+    table = fleet_models.load(fleet_models.FILE)
     entry = table["models"]["claude-fable"]
 
     assert entry["provider"] == "claude"
     assert entry["id"] == "claude-fable-5-2"
     assert entry["status"] == "live"
-    assert not [family for family in fleet_models.forbidden() if family.lower() in entry["id"].lower()]
+    assert not [family for family in fleet_models.forbidden(fleet_models.FILE) if family.lower() in entry["id"].lower()]
     assert fleet_models.fault(table, "claude-session", "claude-fable") is None
 
 
 def test_5098_t2_the_claude_session_role_is_played_by_claude_fable():
-    assert model_for("claude-session") == Model(
+    assert model_for("claude-session", fleet_models.FILE) == Model(
         role="claude-session", name="claude-fable", provider="claude", id="claude-fable-5-2"
     )
 
 
 def test_5098_t3_the_check_passes_and_the_cli_prints_the_session_model():
-    assert problems() == []
+    assert problems(fleet_models.FILE) == []
 
-    check = subprocess.run([sys.executable, str(SCRIPT), "--check"], capture_output=True, text=True, check=False)
-    role = subprocess.run([sys.executable, str(SCRIPT), "claude-session"], capture_output=True, text=True,
-                          check=False)
+    check = run_cli("--check")
+    role = run_cli("claude-session")
 
     assert check.returncode == 0, check.stdout + check.stderr
     assert "NO LIVE MODEL" not in check.stdout
@@ -230,9 +244,32 @@ def test_5098_t3_retiring_claude_fable_stops_the_session_role_with_no_fallback(t
 
 
 def test_5098_t4_the_subagent_and_headless_claude_roles_are_unchanged():
-    roles = fleet_models.load()["roles"]
+    roles = fleet_models.load(fleet_models.FILE)["roles"]
 
     assert roles["harness-test"] == "claude-haiku"
     assert roles["writer-deep"] == "claude-opus"
     assert roles["writer-fast"] == "claude-sonnet"
     assert roles["writer-light"] == "claude-haiku"
+
+
+# #5101: the #5098 tests read this repository's file, never an installed copy. INSTALLED is pointed at a
+# valid file that holds none of the #5098 entries, then each test's assertions are run.
+
+NO_5098_ENTRIES = (
+    '[roles]\njudge = "fast"\nharness-test = "fast"\nwriter-deep = "fast"\n\n'
+    '[models.fast]\nprovider = "agy"\nid = "x"\nstatus = "live"\n'
+)
+
+
+def test_5101_the_5098_tests_pass_with_an_installed_copy_lacking_their_entries(tmp_path, monkeypatch):
+    installed = tmp_path / "fleet-models.toml"
+    installed.write_text(NO_5098_ENTRIES, encoding="utf-8")
+    monkeypatch.setattr(fleet_models, "INSTALLED", installed)
+    assert fleet_models.default_file() == installed
+    with pytest.raises(ModelSwitchError):
+        model_for("claude-session")
+
+    test_5098_t1_the_real_file_has_a_live_claude_fable_entry_no_policy_refuses()
+    test_5098_t2_the_claude_session_role_is_played_by_claude_fable()
+    test_5098_t3_the_check_passes_and_the_cli_prints_the_session_model()
+    test_5098_t4_the_subagent_and_headless_claude_roles_are_unchanged()
