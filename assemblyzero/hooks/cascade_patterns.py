@@ -17,7 +17,10 @@ from typing import Literal, TypedDict
 logger = logging.getLogger(__name__)
 
 # Default config file location resolved from the checkout root (#4277), never cwd.
-_DEFAULT_CONFIG_PATH = Path("data/unleashed/cascade_block_patterns.json")
+# Tracked under config/ (#5137): data/unleashed is the session wrapper's
+# transcript folder, which no tool removes, so a tracked file there kept every
+# landed worktree from being cleaned up. The old path is not read.
+_DEFAULT_CONFIG_PATH = Path("config/cascade_block_patterns.json")
 _DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[2] / _DEFAULT_CONFIG_PATH
 
 # Per-process cache keyed by resolved path -> ((mtime_ns, size), tuple_of_patterns) (#4276).
@@ -223,7 +226,7 @@ def load_user_patterns(
 
     Args:
         config_path: Path to user config. If None, uses default location
-                     at data/unleashed/cascade_block_patterns.json.
+                     at config/cascade_block_patterns.json in this checkout.
 
     Returns:
         Merged list of patterns (user overrides take precedence).
