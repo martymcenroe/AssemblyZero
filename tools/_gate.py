@@ -145,12 +145,23 @@ def require_confirmation(operation: str, target: str, *, stream=None) -> None:
             file=sys.stderr,
         )
     print("Aborting. No changes made.", file=sys.stderr)
-    alert.alert_operator(
-        what=f"typed-confirmation gate refused '{operation}' on '{target}'",
-        where="tools/_gate.py:require_confirmation",
-        cause=cause,
-        consequence="aborted with exit 2; no changes made",
-    )
+    try:
+        alert.alert_operator(
+            what=f"typed-confirmation gate refused '{operation}' on '{target}'",
+            where="tools/_gate.py:require_confirmation",
+            cause=cause,
+            consequence="aborted with exit 2; no changes made",
+        )
+    except alert.AlertDeliveryError as exc:
+        # alert_operator already named the undelivered step on stderr and
+        # wrote its log record before raising. The refusal itself holds, so
+        # it ends with the refusal code, not a traceback (#5093).
+        print(
+            f"ERROR: the refusal alert was NOT DELIVERED in full ({exc}); "
+            f"the refusal still holds, exiting {EXIT_REFUSED}.",
+            file=sys.stderr,
+        )
+        sys.exit(EXIT_REFUSED)
     sys.exit(EXIT_REFUSED)
 
 
