@@ -213,8 +213,7 @@ class ReviewAuditLog:
         # has already read.
         if self.active_dir.exists():
             for shard in self.active_dir.glob("*.jsonl"):
-                with open(shard, encoding="utf-8") as f:
-                    entries.extend(_entries(shard, f.readlines(), first=1))
+                entries.extend(_shard_entries(shard))
 
         # Sort by timestamp (shards may interleave with history tail)
         entries.sort(key=lambda e: e.get("timestamp", ""))
@@ -281,6 +280,45 @@ class ReviewAuditLog:
             Count of log entries.
         """
         return len(self.tail(n=0))
+
+
+def merged_path(shard: Path) -> Path:
+    """``<shard>.merged``: the count of the shard's leading bytes already in the history (#5078)."""
+    return shard.with_name(shard.name + ".merged")
+
+
+def merged_bytes(shard: Path) -> int:
+    """The count an earlier consolidation recorded when it left ``shard`` in place, else 0.
+
+    One reader for the consolidator and for ``ReviewAuditLog.tail`` (#5132).
+
+    Raises ValueError when the record does not hold a byte count.
+    """
+    record = merged_path(shard)
+    if not record.exists():
+        return 0
+    text = record.read_text(encoding="utf-8").strip()
+    if not (text.isascii() and text.isdigit()):
+        raise ValueError(f"{record} does not hold a byte count: {text!r}")
+    return int(text)
+
+
+def _shard_entries(shard: Path) -> list[ReviewLogEntry]:
+    """The entries of ``shard`` that are not yet in the history (#5132).
+
+    The leading bytes its ``.merged`` record counts are in the history
+    already, so they are skipped. Raises ValueError, naming the record, when
+    it is past the shard's end.
+    """
+    merged = merged_bytes(shard)
+    data = shard.read_bytes()
+    if merged > len(data):
+        raise ValueError(
+            f"{merged_path(shard)} records {merged} merged byte(s), but the shard "
+            f"{shard} holds {len(data)}"
+        )
+    lines = data[merged:].decode("utf-8").split("\n")
+    return _entries(shard, lines, first=data[:merged].count(b"\n") + 1)
 
 
 def _entries(path: Path, lines: list[str], first: int) -> list[ReviewLogEntry]:
