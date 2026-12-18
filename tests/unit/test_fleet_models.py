@@ -273,3 +273,28 @@ def test_5101_the_5098_tests_pass_with_an_installed_copy_lacking_their_entries(t
     test_5098_t2_the_claude_session_role_is_played_by_claude_fable()
     test_5098_t3_the_check_passes_and_the_cli_prints_the_session_model()
     test_5098_t4_the_subagent_and_headless_claude_roles_are_unchanged()
+
+
+# #5142: #5101 required the #5098 tests to fail when the repository file loses its claude-session role.
+# FILE is pointed at a copy of the repository file with that one line removed, and the tests are run.
+
+SESSION_ROLE = 'claude-session = "claude-fable"\n'
+
+
+def test_5142_the_5098_tests_fail_when_the_repository_file_loses_the_claude_session_role(tmp_path, monkeypatch):
+    text = fleet_models.FILE.read_text(encoding="utf-8")
+    assert text.count(SESSION_ROLE) == 1
+    copy = tmp_path / "fleet-models.toml"
+    copy.write_text(text.replace(SESSION_ROLE, ""), encoding="utf-8")
+    assert copy.read_text(encoding="utf-8").splitlines() == [
+        line for line in text.splitlines() if line != SESSION_ROLE.strip()
+    ]
+    monkeypatch.setattr(fleet_models, "FILE", copy)
+
+    with pytest.raises(ModelSwitchError) as t2:
+        test_5098_t2_the_claude_session_role_is_played_by_claude_fable()
+    assert "claude-session" in str(t2.value)
+
+    with pytest.raises(AssertionError) as t3:
+        test_5098_t3_the_check_passes_and_the_cli_prints_the_session_model()
+    assert "claude-session" in str(t3.value)
