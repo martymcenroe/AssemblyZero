@@ -75,20 +75,34 @@ def pytest_sessionstart(session):
     alone. A second call with a stand-in session (test_drive_root_guard.py)
     neither re-installs nor removes it, and a nested suite that set its own
     HOME keeps it instead of getting a stand-in linked into the real home.
-    A first install that fails stops the run, naming #4948."""
+    An inherited marker is checked first (#5090): when the isolation behind
+    it is not in place (HOME missing or the real home, the site folder not
+    first on PYTHONPATH, an AWS credential variable set), the session installs
+    it again, keeping a HOME of its own that is not the real home. An install
+    that fails stops the run, naming #4948.
+
+    Then every Python child a test starts with an explicit env must have a
+    temp HOME, and a child whose alert module could not be patched fails the
+    session (#5090, tests/alert_isolation.py)."""
     from tests import alert_isolation
 
-    if alert_isolation.ALERT_DIR_ENV not in os.environ:
+    inherited = alert_isolation.ALERT_DIR_ENV in os.environ
+    gaps = alert_isolation.gaps() if inherited else []
+    if not inherited or gaps:
         try:
             previous = alert_isolation.install(
-                session.config._tmp_path_factory.mktemp("alert-isolation")
+                session.config._tmp_path_factory.mktemp("alert-isolation"),
+                keep_home=inherited and alert_isolation.home_gap() is None,
             )
         except Exception as exc:
+            again = f" again ({'; '.join(gaps)})" if gaps else ""
             raise RuntimeError(
-                "#4948: the alert isolation could not be installed, so the run "
+                f"#4948: the alert isolation could not be installed{again}, so the run "
                 f"stops before a test can reach the operator's alert channel: {exc!r}"
             ) from exc
         session.config._alert_isolation_restore = previous
+    if hasattr(session.config, "_tmp_path_factory"):
+        alert_isolation.watch_children(session.config)
 
     from tests import drive_root_guard, fake_root_guard, home_state_guard
     from tests.checkout_telemetry_guard import GUARDED_FILES
@@ -182,10 +196,11 @@ def pytest_sessionfinish(session, exitstatus):
     fake_root_guard.fail_session_on_leaks(session)
     home_state_guard.fail_session_on_reads(session)
 
+    from tests import alert_isolation
+
+    alert_isolation.fail_session_on_children(session)
     previous = getattr(session.config, "_alert_isolation_restore", None)
     if previous is not None:
-        from tests import alert_isolation
-
         alert_isolation.restore(previous)
 
 
