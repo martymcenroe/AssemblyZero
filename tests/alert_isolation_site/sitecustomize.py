@@ -22,6 +22,12 @@ Stdlib only, and it never raises: a child under the system interpreter, which
 cannot import assemblyzero, starts as before. A child that skips this file
 (``-I``, ``-E``, ``-S``) is covered by the environment ``alert_isolation``
 sets. The next ``sitecustomize`` on the path, if any, still runs.
+
+A patch that fails leaves the child with the real alert module and carries
+on as the child would have without this file, but never silently (#5090): it
+says so on stderr, naming #4948, and adds a line to
+``$ASSEMBLYZERO_TEST_ALERT_DIR/patch-failures.jsonl``, which fails the pytest
+session watching that folder.
 """
 
 import os
@@ -30,6 +36,7 @@ import sys
 _TARGET = "assemblyzero.core.alert"
 _ALERT_DIR_ENV = "ASSEMBLYZERO_TEST_ALERT_DIR"
 _REAL_HOME_ENV = "ASSEMBLYZERO_TEST_REAL_HOME"
+_PATCH_FAILURES = "patch-failures.jsonl"  # tests/alert_isolation.PATCH_FAILURES
 _HERE = os.path.dirname(os.path.abspath(__file__))
 
 
@@ -37,19 +44,40 @@ class SesBlockedUnderPytest(RuntimeError):
     """A child process of a pytest run asked for the real SES client."""
 
 
-def _record(kind):
+def _append(name, record):
+    """Add ``record`` as one JSON line to ``name`` in the alert folder; True
+    when it was written."""
     folder = os.environ.get(_ALERT_DIR_ENV)
     if not folder:
-        return
+        return False
     try:
         import json
 
         os.makedirs(folder, exist_ok=True)
-        line = json.dumps({"blocked": kind, "pid": os.getpid(), "argv": sys.argv[:3]})
-        with open(os.path.join(folder, "ses-stand-in.jsonl"), "a", encoding="utf-8") as handle:
-            handle.write(line + "\n")
+        with open(os.path.join(folder, name), "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record) + "\n")
     except Exception:
-        pass
+        return False
+    return True
+
+
+def _record(kind):
+    _append("ses-stand-in.jsonl", {"blocked": kind, "pid": os.getpid(), "argv": sys.argv[:3]})
+
+
+def _report_patch_failure(exc):
+    """Make a failed patch visible to the pytest session (#5090)."""
+    error = f"{type(exc).__name__}: {exc}"
+    recorded = _append(_PATCH_FAILURES, {"pid": os.getpid(), "argv": sys.argv[:3], "error": error})
+    unrecorded = "" if recorded else "; it could not be recorded for the pytest session"
+    try:
+        sys.stderr.write(
+            f"#4948: the alert isolation could not patch {_TARGET} in this child "
+            f"(pid {os.getpid()}, {sys.argv[:3]!r}), which keeps the real alert "
+            f"module: {error}{unrecorded}\n"
+        )
+    except Exception:
+        pass  # no stderr left to write to; the record above is the report
 
 
 class _StandInSesClient:
@@ -114,8 +142,8 @@ class _PatchingLoader:
         self._loader.exec_module(module)
         try:
             _patch(module)
-        except Exception:
-            pass
+        except Exception as exc:
+            _report_patch_failure(exc)
 
     def __getattr__(self, name):
         return getattr(self._loader, name)
