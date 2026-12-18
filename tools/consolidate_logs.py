@@ -15,6 +15,14 @@ the counts, alerts once and exits 1. A malformed line in the history file
 still refuses the whole run (#4036): rewriting the history without it would
 destroy it.
 
+A live session appends to its shard on every log call, so a line can land
+after the shard is read and before it is deleted or moved aside (#5078). A
+shard is deleted or moved aside only if its size is unchanged since it was
+read. A shard that grew is left in `logs/active/`, and the count of its
+leading bytes already merged is recorded beside it in `<name>.merged`, so the
+next run merges only the lines after them: every line reaches the history
+once.
+
 Issue #57: Distributed Session-Sharded Logging Architecture
 """
 
@@ -72,8 +80,8 @@ def read_jsonl(path: Path) -> list[dict]:
     return entries
 
 
-def read_shard(path: Path) -> tuple[list[dict], list[int]]:
-    """Read a session shard: its entries and the line numbers of malformed lines.
+def read_shard(path: Path, merged: int = 0) -> tuple[list[dict], list[int], int, int]:
+    """Read a session shard: (entries, malformed line numbers, size read, bytes merged).
 
     A line that is not valid UTF-8, not valid JSON, or not a JSON object is
     malformed (#3144). A process killed mid-write leaves a truncated last
@@ -81,23 +89,96 @@ def read_shard(path: Path) -> tuple[list[dict], list[int]]:
     ``json.JSONDecodeError`` and ``UnicodeDecodeError`` are ``ValueError``.
     Nothing is raised for a bad line: the caller counts it and keeps the
     whole shard aside.
+
+    ``merged`` is the count of the shard's leading bytes an earlier run
+    already merged (#5078): a good line starting inside them is not returned
+    again. Malformed lines are numbered and counted over the whole shard, so a
+    shard left in place still goes aside whole.
+
+    The third value is the shard's size as read, which the caller compares
+    with its size before deleting it or moving it aside. The fourth is the
+    count of leading bytes merged once this read's entries are in the
+    history: every byte read, except a last line with no newline that did
+    not parse, which a live write may still be finishing.
+
+    Raises ValueError when ``merged`` is past the shard's end: the shard was
+    cut or replaced, so its lines cannot be matched with the history.
     """
     entries: list[dict] = []
     malformed: list[int] = []
     with open(path, "rb") as f:
-        for line_no, raw_line in enumerate(f, start=1):
-            line = raw_line.strip()
-            if not line:
-                continue
+        data = f.read()
+    if merged > len(data):
+        raise ValueError(
+            f"shard {path} holds {len(data)} byte(s), fewer than the {merged} already merged"
+        )
+    through = len(data)
+    start = 0
+    line_no = 0
+    while start < len(data):
+        newline = data.find(b"\n", start)
+        end = len(data) if newline == -1 else newline + 1
+        line_no += 1
+        line = data[start:end].strip()
+        if line:
             try:
                 entry = json.loads(line)
             except ValueError:
                 entry = None
             if isinstance(entry, dict):
-                entries.append(entry)
+                if start >= merged:
+                    entries.append(entry)
             else:
                 malformed.append(line_no)
-    return entries, malformed
+                if newline == -1:
+                    through = start
+        start = end
+    return entries, malformed, len(data), through
+
+
+def _merged_path(shard: Path) -> Path:
+    """``<shard>.merged``: the count of the shard's leading bytes already in the history (#5078)."""
+    return shard.with_name(shard.name + ".merged")
+
+
+def _merged_bytes(shard: Path) -> int:
+    """The count an earlier run recorded when it left ``shard`` in place, else 0.
+
+    Raises ValueError when the record does not hold a byte count.
+    """
+    record = _merged_path(shard)
+    if not record.exists():
+        return 0
+    text = record.read_text(encoding="utf-8").strip()
+    if not (text.isascii() and text.isdigit()):
+        raise ValueError(f"{record} does not hold a byte count: {text!r}")
+    return int(text)
+
+
+def _left_because_grown(shard: Path, size: int, through: int) -> bool:
+    """Whether ``shard`` grew since it was read, in which case it is left in place (#5078).
+
+    A shard whose size is unchanged may be deleted or moved aside; its merged
+    record, if any, is removed first, so a crash between the two repeats
+    lines on the next run rather than losing them. A shard that grew stays in
+    ``logs/active/`` with ``through``, its leading bytes now in the history,
+    recorded beside it by rename, so the next run merges only what follows.
+    """
+    record = _merged_path(shard)
+    if shard.stat().st_size == size:
+        if record.exists():
+            record.unlink()
+        return False
+    fd, temp = tempfile.mkstemp(dir=shard.parent, prefix=f".{shard.name}.", suffix=".tmp")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(f"{through}\n")
+    os.replace(temp, record)
+    print(
+        f"NOTE: {shard.name} grew after it was read; left in logs/active/ for the "
+        f"next run, which merges only what follows its first {through} byte(s)",
+        file=sys.stderr,
+    )
+    return True
 
 
 def _aside_path(shard: Path) -> Path:
@@ -111,21 +192,22 @@ def _aside_path(shard: Path) -> Path:
 
 
 def _keep_bad_shards_aside(
-    bad_shards: list[tuple[Path, list[int], int]],
+    bad_shards: list[tuple[Path, list[int], int, int, int]],
     shard_count: int,
     merged: int,
 ) -> None:
     """Move each shard holding a malformed line aside, report it, alert once and raise.
 
     Runs after the history is written (or when nothing new parsed), so a
-    failed write leaves every shard where it was. Returns only when no shard
-    held a malformed line.
+    failed write leaves every shard where it was. A shard that grew since it
+    was read is left in place for the next run instead (#5078), so no line
+    appended after the read ends up only in ``<name>.bad``. Returns only when
+    no shard was moved aside.
     """
-    if not bad_shards:
-        return
-
     kept: list[tuple[Path, list[int], int, Path]] = []
-    for shard, malformed, good in bad_shards:
+    for shard, malformed, good, size, through in bad_shards:
+        if _left_because_grown(shard, size, through):
+            continue
         target = _aside_path(shard)
         try:
             shard.rename(target)
@@ -140,6 +222,8 @@ def _keep_bad_shards_aside(
             )
             raise _ShardDeleteError(cause) from exc
         kept.append((shard, malformed, good, target))
+    if not kept:
+        return
 
     reports: list[str] = []
     for shard, malformed, good, target in kept:
@@ -204,7 +288,9 @@ def consolidate(repo_root: Path) -> int:
 
     Raises:
         OSError: If atomic write fails.
-        ValueError: If the history file holds a malformed line (#4036).
+        ValueError: If the history file holds a malformed line (#4036), or
+            a shard's ``.merged`` record is not a byte count or is past the
+            shard's end (#5078).
         _MalformedLinesKept: After the merge, when any shard line was
             malformed; each such shard is moved aside to ``<name>.bad``.
     """
@@ -229,20 +315,23 @@ def _consolidate(repo_root: Path) -> tuple[int, int]:
 
     # Read all shards; a shard holding a malformed line is kept apart (#3144)
     new_entries: list[dict] = []
-    clean_shards: list[Path] = []
-    bad_shards: list[tuple[Path, list[int], int]] = []
+    # A shard an earlier run left in place is read past its merged bytes (#5078).
+    clean_shards: list[tuple[Path, int, int]] = []
+    bad_shards: list[tuple[Path, list[int], int, int, int]] = []
     for shard in shards:
-        entries, malformed = read_shard(shard)
+        entries, malformed, size, through = read_shard(shard, _merged_bytes(shard))
         new_entries.extend(entries)
         if malformed:
-            bad_shards.append((shard, malformed, len(entries)))
+            bad_shards.append((shard, malformed, len(entries), size, through))
         else:
-            clean_shards.append(shard)
+            clean_shards.append((shard, size, through))
 
     if len(new_entries) == 0:
-        # Shards exist but hold no good line - clean up the empty ones
-        for shard in clean_shards:
-            shard.unlink()
+        # Shards exist but hold no new good line - clean up the empty ones,
+        # leaving any that grew since the read (#5078)
+        for shard, size, through in clean_shards:
+            if not _left_because_grown(shard, size, through):
+                shard.unlink()
         _keep_bad_shards_aside(bad_shards, len(shards), 0)
         return len(shards), 0
 
@@ -301,8 +390,11 @@ def _consolidate(repo_root: Path) -> tuple[int, int]:
                     consequence="stray temp file left in logs directory",
                 )
 
-    # Delete processed shards only after successful atomic write
-    for shard in clean_shards:
+    # Delete processed shards only after successful atomic write, and only
+    # those unchanged since the read (#5078)
+    for shard, size, through in clean_shards:
+        if _left_because_grown(shard, size, through):
+            continue
         try:
             shard.unlink()
         except OSError as exc:
