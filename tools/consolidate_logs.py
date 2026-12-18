@@ -38,6 +38,8 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from assemblyzero.core import alert
+from assemblyzero.core.audit import merged_bytes as _merged_bytes
+from assemblyzero.core.audit import merged_path as _merged_path
 from assemblyzero.core.config import DEFAULT_AUDIT_LOG_PATH
 
 
@@ -134,25 +136,6 @@ def read_shard(path: Path, merged: int = 0) -> tuple[list[dict], list[int], int,
                     through = start
         start = end
     return entries, malformed, len(data), through
-
-
-def _merged_path(shard: Path) -> Path:
-    """``<shard>.merged``: the count of the shard's leading bytes already in the history (#5078)."""
-    return shard.with_name(shard.name + ".merged")
-
-
-def _merged_bytes(shard: Path) -> int:
-    """The count an earlier run recorded when it left ``shard`` in place, else 0.
-
-    Raises ValueError when the record does not hold a byte count.
-    """
-    record = _merged_path(shard)
-    if not record.exists():
-        return 0
-    text = record.read_text(encoding="utf-8").strip()
-    if not (text.isascii() and text.isdigit()):
-        raise ValueError(f"{record} does not hold a byte count: {text!r}")
-    return int(text)
 
 
 def _left_because_grown(shard: Path, size: int, through: int) -> bool:
