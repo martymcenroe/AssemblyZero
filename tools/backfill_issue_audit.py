@@ -467,7 +467,8 @@ def get_audit_dir(issue: Issue, repo_root: Path) -> Path:
     slug = generate_issue_slug(issue.title)
     dir_name = f"{issue.number}-{slug}"
 
-    if issue.state == "open":
+    # gh spells the state OPEN / CLOSED (#5071)
+    if issue.state.lower() == "open":
         return repo_root / AUDIT_ACTIVE_DIR / dir_name
     else:
         return repo_root / AUDIT_DONE_DIR / dir_name
@@ -705,7 +706,7 @@ def backfill_repo(
     # Process each issue
     for i, issue in enumerate(issues, 1):
         if not quiet:
-            state_indicator = "[OPEN]" if issue.state == "open" else "[CLOSED]"
+            state_indicator = "[OPEN]" if issue.state.lower() == "open" else "[CLOSED]"
             print(f"[{i}/{len(issues)}] {state_indicator} #{issue.number}: {issue.title[:50]}...")
 
         result = backfill_issue(
