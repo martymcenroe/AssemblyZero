@@ -23,9 +23,10 @@ repository's checkout left its prompt-failure log there, rows reading
 the run started in.
 
 A fourth path is guarded beside the logs (#4249):
-``data/unleashed/cascade_block_patterns.json``, the cascade detector's user
-config, which ``assemblyzero.hooks.cascade_patterns`` reads at a path relative
-to the working directory. It is tracked, and nothing in the code writes it;
+``config/cascade_block_patterns.json`` (under ``data/unleashed`` before
+#5137), the cascade detector's user config, which
+``assemblyzero.hooks.cascade_patterns`` reads at a path relative to the
+checkout (#4277). It is tracked, and nothing in the code writes it;
 #4249 took a worktree's creation time for a test's write. What the redirect
 fixes is the read: a test that loaded patterns with no path read whatever the
 checkout's copy held, which an operator may edit, so it now reads a per-test
@@ -63,9 +64,9 @@ TELEMETRY_FILES: tuple[Path, ...] = (
     Path("data") / "telemetry" / "hallucination-log.jsonl",
 )
 
-#: The cascade detector's default user config, relative to the working
-#: directory (``cascade_patterns._DEFAULT_CONFIG_PATH``, #4249).
-CASCADE_CONFIG = Path("data") / "unleashed" / "cascade_block_patterns.json"
+#: The cascade detector's default user config, relative to the checkout
+#: (``cascade_patterns._DEFAULT_CONFIG_PATH``, #4249, #5137).
+CASCADE_CONFIG = Path("config") / "cascade_block_patterns.json"
 
 #: What a real run writes under the checkout's ``data/``, or under the start
 #: directory's, and a test must not, plus the tracked cascade config no test

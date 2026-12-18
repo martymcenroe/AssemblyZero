@@ -17,7 +17,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from tests.checkout_telemetry_guard import CHECKOUT, GUARDED_FILES
+from tests.checkout_telemetry_guard import CASCADE_CONFIG, CHECKOUT, GUARDED_FILES
 from tests.home_state_guard import changes, snapshot
 
 SINK = "checkout-telemetry"
@@ -144,7 +144,7 @@ def test_4249_t1_patterns_loaded_with_no_path_come_from_tmp(tmp_path):
 
     checkout_copy = CHECKOUT / _cascade_default_as_written()
     before = _stat(checkout_copy)
-    mine = tmp_path / SINK / "data" / "unleashed" / "cascade_block_patterns.json"
+    mine = tmp_path / SINK / CASCADE_CONFIG
     mine.parent.mkdir(parents=True)
     mine.write_text(json.dumps({"enabled": True, "patterns": [{
         "id": "CP-4249", "category": "scope_expansion", "regex": "t4249",
@@ -180,7 +180,7 @@ def test_4249_loading_and_detecting_write_no_config(tmp_path):
     assert cascade_patterns.load_user_patterns() == []
     detect_cascade_risk("Should I continue with the next issue?")
 
-    assert not (tmp_path / SINK / "data" / "unleashed").exists()
+    assert not (tmp_path / SINK / CASCADE_CONFIG).exists()
     assert _stat(checkout_copy) == before
 
 
