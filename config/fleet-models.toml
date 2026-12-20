@@ -25,7 +25,7 @@ second-eye = "codex-sol"
 # Describes and compares pictures.
 vision = "gemini-neon-high"
 # Hears recordings and transcribes them.
-listener = "gemini-neon-high"
+listener = "gemini-hydrogen-low"
 # The cheapest call that proves the transport answers.
 preflight = "gemini-hydrogen-low"
 # Sorts a large input down before a judge reads it.
