@@ -29,7 +29,11 @@ FORBIDDEN_MODELS = list(forbidden())
 # The catalog's other Gemini is Argon, which is forbidden, and it lists no Pro.
 # Every GeminiProvider.MODEL_MAP value must be one of these; when agy's catalog
 # changes, re-record the fixture and update the switch.
-AGY_GEMINI_MODELS = frozenset(of_provider("agy"))
+# agy also reaches models that are not Gemini: the switch lists two Claude ids
+# for the worker roles (#5149). Those stay out of this set, by the same
+# `gemini-` prefix GeminiClient requires, so a reply that names one is still
+# not an allowed Gemini model.
+AGY_GEMINI_MODELS = frozenset(i for i in of_provider("agy") if i.startswith("gemini-"))
 
 # =============================================================================
 # Credential Paths

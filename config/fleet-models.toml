@@ -44,6 +44,10 @@ harness-test = "claude-haiku"
 writer-deep = "claude-opus"
 writer-fast = "claude-sonnet"
 writer-light = "claude-haiku"
+# Worker sessions on Claude reached through agy, on the Google AI Ultra third-party pool: depth, then
+# speed.
+worker-3p = "agy-claude-opus-high"
+worker-3p-fast = "agy-claude-sonnet-high"
 # Interactive Claude Code sessions launched across the fleet.
 claude-session = "claude-fable"
 
@@ -118,6 +122,18 @@ status = "live"
 [models.claude-fable]
 provider = "claude"
 id = "claude-fable-5-2"
+status = "live"
+
+# Claude reached through agy. These spend the Google AI Ultra third-party pool, not the Gemini pool,
+# and only the worker roles name them (#5149).
+[models.agy-claude-opus-high]
+provider = "agy"
+id = "claude-opus-5-5-high"
+status = "live"
+
+[models.agy-claude-sonnet-high]
+provider = "agy"
+id = "claude-sonnet-5-5-high"
 status = "live"
 
 # Never used, whatever a role says. A family entry refuses every id that contains it.

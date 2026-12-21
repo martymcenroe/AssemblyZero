@@ -252,6 +252,137 @@ def test_5098_t4_the_subagent_and_headless_claude_roles_are_unchanged():
     assert roles["writer-light"] == "claude-haiku"
 
 
+# Worker sessions on Claude reached through agy read their model from the switch, under the worker-3p
+# and worker-3p-fast roles (#5149). The tests below read this repository's file by its path, so removing
+# or misconfiguring an entry fails them whatever an installed copy holds.
+
+WORKERS = [
+    ("worker-3p", "agy-claude-opus-high", "claude-opus-5-5-high"),
+    ("worker-3p-fast", "agy-claude-sonnet-high", "claude-sonnet-5-5-high"),
+]
+# The roles #5149 names as unchanged, each with the model it had before.
+ROLES_BEFORE_5149 = {
+    "reviewer": "gemini-neon-high",
+    "workflow": "gemini-neon-high",
+    "judge": "gemini-neon-high",
+    "vision": "gemini-neon-high",
+    "listener": "gemini-hydrogen-low",
+    "claude-session": "claude-fable",
+}
+AGY_CATALOG = Path(__file__).parent.parent / "fixtures" / "agy_models.txt"
+
+# config's Gemini id set is built when config is imported, from whichever switch is read then. The
+# subprocess points the module at this repository's file, builds the set again and prints it.
+GEMINI_IDS_CODE = (
+    "import importlib, sys; from pathlib import Path; from assemblyzero import fleet_models as f; "
+    "f.FILE = Path(sys.argv[1]); f.INSTALLED = Path(sys.argv[1]).parent / 'no-installed-copy-here.toml'; "
+    "from assemblyzero.core import config; config = importlib.reload(config); "
+    "print('\\n'.join(sorted(config.AGY_GEMINI_MODELS)))"
+)
+
+
+@pytest.mark.parametrize(("role", "name", "model_id"), WORKERS)
+def test_5149_t1_the_real_file_has_each_agy_claude_entry_live_allowed_and_in_agys_catalog(role, name, model_id):
+    table = fleet_models.load(fleet_models.FILE)
+    catalog = {
+        line.partition("\t")[0].strip()
+        for line in AGY_CATALOG.read_text(encoding="utf-8").splitlines() if "\t" in line
+    }
+
+    assert table["models"][name] == {"provider": "agy", "id": model_id, "status": "live"}
+    assert not [family for family in fleet_models.forbidden(fleet_models.FILE) if family.lower() in model_id.lower()]
+    assert fleet_models.fault(table, role, name) is None
+    assert model_id in catalog
+
+
+@pytest.mark.parametrize(("role", "name", "model_id"), WORKERS)
+def test_5149_t2_each_worker_role_is_played_by_its_agy_claude_model(role, name, model_id):
+    assert model_for(role, fleet_models.FILE) == Model(role=role, name=name, provider="agy", id=model_id)
+
+    printed = run_cli(role)
+
+    assert printed.returncode == 0, printed.stdout + printed.stderr
+    assert printed.stdout == f"agy {model_id}\n"
+
+
+def test_5149_t2_the_check_passes_with_the_worker_roles():
+    assert problems(fleet_models.FILE) == []
+
+    check = run_cli("--check")
+
+    assert check.returncode == 0, check.stdout + check.stderr
+    assert "NO LIVE MODEL" not in check.stdout
+
+
+@pytest.mark.parametrize(("role", "name", "model_id"), WORKERS)
+def test_5149_t2_retiring_a_worker_model_stops_its_role_with_no_fallback(role, name, model_id, tmp_path):
+    text = fleet_models.FILE.read_text(encoding="utf-8")
+    live = f'id = "{model_id}"\nstatus = "live"'
+    assert text.count(live) == 1
+    copy = tmp_path / "fleet-models.toml"
+    copy.write_text(text.replace(live, f'id = "{model_id}"\nstatus = "retired"'), encoding="utf-8")
+
+    with pytest.raises(ModelSwitchError) as stopped:
+        model_for(role, copy)
+
+    assert f"role {role!r}" in str(stopped.value)
+    assert model_id in str(stopped.value)
+    assert "retired" in str(stopped.value)
+    assert [problem for problem in problems(copy) if f"role {role!r}" in problem]
+
+
+def test_5149_t3_no_named_role_changes_and_only_the_worker_roles_name_the_new_models():
+    table = fleet_models.load(fleet_models.FILE)
+    roles = table["roles"]
+
+    assert {role: roles[role] for role in ROLES_BEFORE_5149} == ROLES_BEFORE_5149
+    new_models = {name for _, name, _ in WORKERS}
+    assert {role for role in roles if new_models & set(fleet_models.names_of(table, role))} == {
+        role for role, _, _ in WORKERS
+    }
+
+
+def test_5149_t4_the_gemini_id_set_holds_no_claude_id_so_a_claude_reply_is_still_refused(monkeypatch):
+    from assemblyzero.core import config
+    from assemblyzero.workflows.testing.adversarial_gemini import (
+        AdversarialGeminiClient,
+        GeminiModelDowngradeError,
+    )
+
+    built = subprocess.run(
+        [sys.executable, "-c", GEMINI_IDS_CODE, str(fleet_models.FILE)],
+        capture_output=True, text=True, check=False, cwd=SCRIPT.parent.parent,
+    )
+    assert built.returncode == 0, built.stdout + built.stderr
+    gemini_ids = set(built.stdout.split())
+    agy_ids = set(fleet_models.of_provider("agy", fleet_models.FILE))
+    claude_ids = {model_id for _, _, model_id in WORKERS}
+    workflow_id = model_for("workflow", fleet_models.FILE).id
+
+    assert claude_ids <= agy_ids
+    assert gemini_ids == agy_ids - claude_ids
+    assert workflow_id in gemini_ids
+
+    monkeypatch.setattr(config, "AGY_GEMINI_MODELS", frozenset(gemini_ids))
+    client = AdversarialGeminiClient.__new__(AdversarialGeminiClient)
+    for model_id in sorted(claude_ids):
+        with pytest.raises(GeminiModelDowngradeError):
+            client.verify_model_is_pro({"model": model_id})
+    assert client.verify_model_is_pro({"model": workflow_id}) is True
+
+
+def test_5149_t4_the_check_report_keeps_every_column_apart():
+    table = fleet_models.load(fleet_models.FILE)
+    lines = fleet_models.report(fleet_models.FILE)
+
+    assert len(lines) == sum(len(fleet_models.names_of(table, role)) for role in table["roles"])
+    for line in lines:
+        role, name, provider, model_id, status = line.split()
+        assert name in fleet_models.names_of(table, role)
+        entry = table["models"][name]
+        assert (provider, model_id, status) == (entry["provider"], entry["id"], entry["status"])
+
+
 # #5101: the #5098 tests read this repository's file, never an installed copy. INSTALLED is pointed at a
 # valid file that holds none of the #5098 entries, then each test's assertions are run.
 
