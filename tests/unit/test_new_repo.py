@@ -1567,7 +1567,7 @@ class TestProjectTypeStubs:
         text = _project_specific_context("pypi", "myrepo")
         assert "PyPI" in text
         assert "release.yml" in text
-        assert "[tool.poetry.scripts]" in text
+        assert "[project.scripts]" in text
         assert "runbook 0934" in text
         assert "ADR 0219" in text
 

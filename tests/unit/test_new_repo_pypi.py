@@ -50,14 +50,14 @@ def test_package_main_body_has_main_entry_point():
 
 
 def test_pyproject_pypi_block_has_required_sections():
-    """The injected pyproject block contains [tool.poetry.scripts] + [urls]."""
+    """The injected pyproject block contains PEP 621 [project.scripts] + [project.urls]."""
     rendered = _PYPROJECT_PYPI_BLOCK.format(
         module="boostgauge",
         github_user_repo="martymcenroe/boostgauge",
     )
-    assert "[tool.poetry.scripts]" in rendered
+    assert "[project.scripts]" in rendered
     assert 'boostgauge = "boostgauge.__main__:main"' in rendered
-    assert "[tool.poetry.urls]" in rendered
+    assert "[project.urls]" in rendered
     assert 'Homepage = "https://github.com/martymcenroe/boostgauge"' in rendered
     assert 'Source = "https://github.com/martymcenroe/boostgauge"' in rendered
     assert 'Issues = "https://github.com/martymcenroe/boostgauge/issues"' in rendered
