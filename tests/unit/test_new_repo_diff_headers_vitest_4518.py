@@ -98,7 +98,7 @@ class TestNewRepoPoetryLock4518:
         final_pyproject = (project / "pyproject.toml").read_text(encoding="utf-8")
         assert pyproject_at_lock == final_pyproject
         assert "[tool.pytest.ini_options]" in pyproject_at_lock
-        assert ('[tool.poetry.scripts]' in pyproject_at_lock) is enable_pypi
+        assert ('[project.scripts]' in pyproject_at_lock) is enable_pypi
 
     @pytest.mark.skipif(shutil.which("poetry") is None, reason="poetry not installed")
     @pytest.mark.parametrize("enable_pypi", [False, True], ids=["no-pypi", "with-pypi"])

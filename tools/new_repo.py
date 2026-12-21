@@ -27,12 +27,11 @@ import copy
 import json
 import logging
 import os
-import re
 import subprocess
 import sys
 import tomllib
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -418,7 +417,11 @@ def validate_name(name: str) -> tuple[bool, str]:
     if not name:
         return False, "Name cannot be empty"
 
-    if not re.match(r'^[a-zA-Z][a-zA-Z0-9_-]*$', name):
+    if not (
+        name[0].isascii()
+        and name[0].isalpha()
+        and all(ch.isascii() and (ch.isalnum() or ch in "_-") for ch in name[1:])
+    ):
         return False, "Name must start with a letter and contain only letters, numbers, hyphens, and underscores"
 
     if len(name) > 100:
@@ -757,7 +760,7 @@ def _project_specific_context(project_type: str, name: str) -> str:
             "**Stack:** Python (Poetry); pytest suite at `tests/`. Layout details in\n"
             "the TODO block below.\n"
             "\n"
-            "_TODO: Add source layout (single-package under `src/{name}/`, script\n"
+            f"_TODO: Add source layout (single-package under `src/{name}/`, script\n"
             "collection in `tools/`, or another shape), architecture notes, key modules,\n"
             "project-specific gotchas, and any workflow overrides. The universal CLAUDE.md\n"
             "(auto-loaded) covers fleet-wide rules -- only add what's true for THIS repo\n"
@@ -781,7 +784,7 @@ def _project_specific_context(project_type: str, name: str) -> str:
             "## Project-Specific Context\n"
             "\n"
             f"**Stack:** Python (Poetry), published to PyPI. Source under `src/{name}/`,\n"
-            "entry points in `[tool.poetry.scripts]`, release via\n"
+            "entry points in `[project.scripts]`, release via\n"
             "`.github/workflows/release.yml` on tag push. Pending-publisher registration\n"
             "on PyPI documented in runbook 0934.\n"
             "\n"
@@ -905,14 +908,24 @@ The `-g` is for git-tracked. If a file is here because you downloaded it, it bel
     return content
 
 
-def create_readme(project_path: Path, name: str) -> None:
+_LICENSE_DISPLAY = {
+    "polyform": "PolyForm Noncommercial 1.0.0",
+    "mit": "MIT",
+}
+
+
+def create_readme(
+    project_path: Path, name: str, license_id: str = "polyform"
+) -> None:
     """
     Create the README.md file.
 
     Args:
         project_path: Path to the project root
         name: Project name
+        license_id: License choice ("polyform" or "mit")
     """
+    license_label = _LICENSE_DISPLAY.get(license_id, "PolyForm Noncommercial 1.0.0")
     content = f"""# {name}
 
 > One-line description of what this project does.
@@ -964,7 +977,7 @@ This project follows [AssemblyZero](https://github.com/martymcenroe/AssemblyZero
 
 ## License
 
-PolyForm Noncommercial 1.0.0 - See LICENSE file.
+{license_label} - See LICENSE file.
 
 ---
 
@@ -982,7 +995,7 @@ def create_license(project_path: Path, github_user: str) -> None:
         project_path: Path to the project root
         github_user: GitHub username for copyright notice
     """
-    year = datetime.now().year
+    year = datetime.now(tz=UTC).year
     content = f"""# PolyForm Noncommercial License 1.0.0
 
 <https://polyformproject.org/licenses/noncommercial/1.0.0>
@@ -1128,7 +1141,7 @@ def create_mit_license(project_path: Path, github_user: str) -> None:
 
     Issue #755: Alternative license for open-source projects.
     """
-    year = datetime.now().year
+    year = datetime.now(tz=UTC).year
     content = f"""MIT License
 
 Copyright (c) {year} {github_user}
@@ -1377,7 +1390,9 @@ absorbing downloads because this directory did not exist.)
     (data_dl / "README.md").write_text(dl_readme, encoding="utf-8", newline="")
 
 
-def create_file_inventory(project_path: Path, name: str) -> None:
+def create_file_inventory(
+    project_path: Path, name: str, license_id: str = "polyform"
+) -> None:
     """
     Create the docs/00003-file-inventory.md file.
 
@@ -1386,12 +1401,15 @@ def create_file_inventory(project_path: Path, name: str) -> None:
     Args:
         project_path: Path to the project root
         name: Project name
+        license_id: License choice ("polyform" or "mit")
     """
+    license_label = _LICENSE_DISPLAY.get(license_id, "PolyForm Noncommercial 1.0.0")
+    today = datetime.now(tz=UTC).strftime('%Y-%m-%d')
     content = f"""# 00003 - {name} File Inventory
 
 **Status:** Active
-**Created:** {datetime.now().strftime('%Y-%m-%d')}
-**Last Updated:** {datetime.now().strftime('%Y-%m-%d')}
+**Created:** {today}
+**Last Updated:** {today}
 
 ---
 
@@ -1442,7 +1460,7 @@ This document provides a complete inventory of files in the {name} project, orga
 ├── tools/                      # Development utilities
 ├── CLAUDE.md                   # Claude agent instructions
 ├── README.md                   # Project overview
-├── LICENSE                     # PolyForm Noncommercial 1.0.0
+├── LICENSE                     # {license_label}
 ├── .gitignore                  # Git ignore rules
 └── .unleashed.json             # Unleashed wrapper config
 ```
@@ -1556,17 +1574,17 @@ _POETRY_LICENSE_MAP = {
     "mit": "MIT",
 }
 
-# PyPI publishing extension (#1074). Appended to pyproject.toml when
-# --no-pypi is NOT passed AND github_user is known. Wires:
-#   - poetry packages directive (src-layout — matches conftest's sys.path)
-#   - [tool.poetry.scripts] entry point so `pip install <pkg> && <pkg>` runs
-#   - [tool.poetry.urls] for the PyPI page
+# PyPI publishing extension (#1074, #5151). Appended to pyproject.toml when
+# --pypi is passed AND github_user is known. Wires:
+#   - [tool.poetry] packages directive (src-layout — matches conftest's sys.path)
+#   - PEP 621 [project.scripts] entry point so `pip install <pkg> && <pkg>` runs
+#   - PEP 621 [project.urls] for the PyPI page (zero Poetry 2.x deprecation warnings)
 # Placeholders {module} and {github_user_repo} are .format()ed in.
 _PYPROJECT_PYPI_BLOCK = """
-[tool.poetry.scripts]
+[project.scripts]
 {module} = "{module}.__main__:main"
 
-[tool.poetry.urls]
+[project.urls]
 Homepage = "https://github.com/{github_user_repo}"
 Source = "https://github.com/{github_user_repo}"
 Issues = "https://github.com/{github_user_repo}/issues"
@@ -1591,22 +1609,76 @@ if __name__ == "__main__":
 '''
 
 
-_REQUIRES_PYTHON_CARET = re.compile(
-    r'(requires-python\s*=\s*")\^(\d+)\.(\d+)(?:\.\d+)?(")'
-)
-_LICENSE_TABLE_RE = re.compile(
-    r'^(\s*)license\s*=\s*\{\s*text\s*=\s*(["\'])([^"\']+)\2\s*\}\s*$',
-    re.MULTILINE,
-)
-_LICENSE_STRING_RE = re.compile(
-    r'^(\s*)license\s*=\s*(["\'])([^"\']+)\2\s*$',
-    re.MULTILINE,
-)
-_LICENSE_FILES_RE = re.compile(r'^\s*license-files\s*=', re.MULTILINE)
+def _split_line_ending(line: str) -> tuple[str, str]:
+    """Split a line into (body, eol) preserving CRLF, LF, or empty ending."""
+    if line.endswith("\r\n"):
+        return line[:-2], "\r\n"
+    if line.endswith("\n"):
+        return line[:-1], "\n"
+    return line, ""
+
+
+def _parse_quoted_literal(raw: str) -> str | None:
+    """Return the unquoted value of a single- or double-quoted TOML string, or None."""
+    if len(raw) < 2 or raw[0] not in ('"', "'") or raw[-1] != raw[0]:
+        return None
+    quote = raw[0]
+    inner = raw[1:-1]
+    if quote in inner:
+        return None
+    return inner
+
+
+def _parse_license_table_value(stripped: str) -> str | None:
+    """Parse `license = { text = "<id>" }` without regex; return <id> or None."""
+    if not stripped.startswith("license"):
+        return None
+    rest = stripped[len("license"):]
+    if rest and rest[0] not in (" ", "\t", "="):
+        return None
+    rest = rest.lstrip(" \t")
+    if not rest.startswith("="):
+        return None
+    rest = rest[1:].lstrip(" \t")
+    if not (rest.startswith("{") and rest.endswith("}")):
+        return None
+    inner = rest[1:-1].strip(" \t")
+    if not inner.startswith("text"):
+        return None
+    after_text = inner[len("text"):]
+    if after_text and after_text[0] not in (" ", "\t", "="):
+        return None
+    after_text = after_text.lstrip(" \t")
+    if not after_text.startswith("="):
+        return None
+    return _parse_quoted_literal(after_text[1:].strip(" \t"))
+
+
+def _parse_license_string_value(stripped: str) -> str | None:
+    """Parse `license = "<id>"` without regex; return <id> or None."""
+    if not stripped.startswith("license"):
+        return None
+    rest = stripped[len("license"):]
+    if rest and rest[0] not in (" ", "\t", "="):
+        return None
+    rest = rest.lstrip(" \t")
+    if not rest.startswith("="):
+        return None
+    return _parse_quoted_literal(rest[1:].strip(" \t"))
+
+
+def _is_license_files_line(stripped: str) -> bool:
+    """Return True when a stripped TOML line assigns `license-files`."""
+    if not stripped.startswith("license-files"):
+        return False
+    rest = stripped[len("license-files"):]
+    if rest and rest[0] not in (" ", "\t", "="):
+        return False
+    return rest.lstrip(" \t").startswith("=")
 
 
 def _normalize_requires_python(pyproject_text: str) -> str:
-    """Rewrite a Poetry-style caret requires-python to valid PEP 440 (#1573).
+    """Rewrite a Poetry-style caret requires-python to valid PEP 440 (#1573, #5151).
 
     `poetry init` writes `requires-python = "^X.Y"` into the PEP 621 [project]
     table -- `^` plus whatever floor it was handed, `FLEET_PYTHON_FLOOR` here
@@ -1615,35 +1687,116 @@ def _normalize_requires_python(pyproject_text: str) -> str:
     pyproject.toml at all. `^X.Y` means `>=X.Y,<(X+1).0`, so rewrite to that
     faithful, valid form. An already-valid specifier is returned unchanged.
     """
-    def _repl(m):
-        major = int(m.group(2))
-        minor = m.group(3)
-        return f'{m.group(1)}>={major}.{minor},<{major + 1}.0{m.group(4)}'
-
-    return _REQUIRES_PYTHON_CARET.sub(_repl, pyproject_text)
+    out: list[str] = []
+    for line in pyproject_text.splitlines(keepends=True):
+        body, eol = _split_line_ending(line)
+        key = "requires-python"
+        idx = body.find(key)
+        if idx != -1:
+            after_key = body[idx + len(key):]
+            ws1_len = len(after_key) - len(after_key.lstrip(" \t"))
+            after_ws1 = after_key[ws1_len:]
+            if after_ws1.startswith("="):
+                after_eq = after_ws1[1:]
+                ws2_len = len(after_eq) - len(after_eq.lstrip(" \t"))
+                after_ws2 = after_eq[ws2_len:]
+                if after_ws2.startswith('"'):
+                    close_q = after_ws2.find('"', 1)
+                    if close_q != -1:
+                        spec = after_ws2[1:close_q]
+                        if spec.startswith("^"):
+                            parts = spec[1:].split(".")
+                            if (
+                                len(parts) in (2, 3)
+                                and all(p.isascii() and p.isdigit() for p in parts)
+                            ):
+                                major = int(parts[0])
+                                minor = parts[1]
+                                prefix = body[: idx + len(key) + ws1_len + 1 + ws2_len + 1]
+                                suffix = after_ws2[close_q:]
+                                body = f"{prefix}>={major}.{minor},<{major + 1}.0{suffix}"
+        out.append(body + eol)
+    return "".join(out)
 
 
 def _normalize_license(pyproject_text: str) -> str:
-    """Rewrite Poetry's deprecated [project.license] table to SPDX string + license-files (#4818).
+    """Rewrite Poetry's deprecated [project.license] table to SPDX string + license-files (#4818, #5151).
 
     Older Poetry 2.x writes `license = {text = "<id>"}` into [project], which
     Poetry 2.5+ warns is deprecated. Rewrites the table form to `license = "<id>"`
     and ensures `license-files = ["LICENSE"]` sits beneath it. Idempotent.
     """
-    text = _LICENSE_TABLE_RE.sub(
-        lambda m: f'{m.group(1)}license = "{m.group(3)}"',
-        pyproject_text,
+    rewritten: list[str] = []
+    for line in pyproject_text.splitlines(keepends=True):
+        body, eol = _split_line_ending(line)
+        indent_len = len(body) - len(body.lstrip(" \t"))
+        indent = body[:indent_len]
+        stripped = body[indent_len:].rstrip(" \t")
+        table_val = _parse_license_table_value(stripped)
+        if table_val is not None:
+            rewritten.append(f'{indent}license = "{table_val}"{eol}')
+        else:
+            rewritten.append(line)
+
+    has_license_files = any(
+        _is_license_files_line(_split_line_ending(line)[0].strip(" \t"))
+        for line in rewritten
     )
-    if not _LICENSE_FILES_RE.search(text):
-        text = _LICENSE_STRING_RE.sub(
-            lambda m: (
-                f'{m.group(1)}license = "{m.group(3)}"\n'
-                f'{m.group(1)}license-files = ["LICENSE"]'
-            ),
-            text,
-            count=1,
-        )
-    return text
+    if has_license_files:
+        return "".join(rewritten)
+
+    inserted = False
+    final_lines: list[str] = []
+    for line in rewritten:
+        if not inserted:
+            body, eol = _split_line_ending(line)
+            indent_len = len(body) - len(body.lstrip(" \t"))
+            indent = body[:indent_len]
+            stripped = body[indent_len:].rstrip(" \t")
+            str_val = _parse_license_string_value(stripped)
+            if str_val is not None:
+                final_lines.append(
+                    f'{indent}license = "{str_val}"\n'
+                    f'{indent}license-files = ["LICENSE"]{eol}'
+                )
+                inserted = True
+                continue
+        final_lines.append(line)
+    return "".join(final_lines)
+
+
+def _inject_poetry_packages(pyproject_text: str, module_name: str) -> str | None:
+    """Place `packages = [{include = "<module>", from = "src"}]` under [tool.poetry] (#5151).
+
+    Poetry 2.x `poetry init` emits a PEP 621 `[project]` table with no
+    `[tool.poetry]` table. Injecting `packages` into `[project]` produces
+    invalid PEP 621 metadata; placing it under `[tool.poetry]` works on both
+    Poetry 1.x and Poetry 2.x.
+
+    Returns None when neither `[tool.poetry]` nor `[project]` is present so the
+    caller fails loud on a malformed pyproject.toml.
+    """
+    packages_line = f'packages = [{{include = "{module_name}", from = "src"}}]'
+    if packages_line in pyproject_text:
+        return pyproject_text
+
+    lines = pyproject_text.splitlines(keepends=True)
+    tool_poetry_idx = next(
+        (i for i, line in enumerate(lines) if line.strip() == "[tool.poetry]"),
+        None,
+    )
+    if tool_poetry_idx is not None:
+        header_body, header_eol = _split_line_ending(lines[tool_poetry_idx])
+        sep = header_eol or "\n"
+        lines[tool_poetry_idx] = header_body + sep
+        lines.insert(tool_poetry_idx + 1, packages_line + sep)
+        return "".join(lines)
+
+    has_project = any(line.strip() == "[project]" for line in lines)
+    if not has_project:
+        return None
+
+    return pyproject_text.rstrip() + f"\n\n[tool.poetry]\n{packages_line}\n"
 
 
 def create_python_project(
@@ -1845,33 +1998,25 @@ def create_python_project(
         try:
             current = pyproject.read_text(encoding="utf-8")
 
-            # (a) Inject packages directive after the description line.
-            # poetry init always emits `description = "..."` in [tool.poetry].
-            packages_line = (
-                f'packages = [{{include = "{module_name}", from = "src"}}]'
-            )
-            if packages_line not in current:
-                new_text, n_subs = re.subn(
-                    r'(^description\s*=.*$)',
-                    lambda m: m.group(1) + "\n" + packages_line,
-                    current,
-                    count=1,
-                    flags=re.MULTILINE,
+            # (a) Place `packages = [{include = "<module>", from = "src"}]`
+            # under [tool.poetry] (creating that section on Poetry 2.x PEP 621
+            # output rather than injecting an invalid key into [project], #5151).
+            injected = _inject_poetry_packages(current, module_name)
+            if injected is None:
+                return _bootstrap_fail(
+                    "inject packages directive",
+                    "pyproject.toml has neither [project] nor [tool.poetry] section for packages directive",
                 )
-                if n_subs == 0:
-                    return _bootstrap_fail(
-                        "inject packages directive",
-                        "could not find description line in pyproject.toml to anchor packages directive",
-                    )
-                current = new_text
+            current = injected
 
-            # (b) + (c) Append scripts + urls blocks.
-            github_user_repo = f"{github_user}/{package_name}"
+            # (b) + (c) Append PEP 621 scripts + urls blocks with case-preserved
+            # repository name (#5151).
+            github_user_repo = f"{github_user}/{name}"
             block = _PYPROJECT_PYPI_BLOCK.format(
                 module=module_name,
                 github_user_repo=github_user_repo,
             )
-            if "[tool.poetry.scripts]" not in current:
+            if "[project.scripts]" not in current and "[tool.poetry.scripts]" not in current:
                 current = current.rstrip() + "\n" + block
 
             pyproject.write_text(current, encoding="utf-8")
@@ -1963,10 +2108,10 @@ jobs:
     runs-on: ubuntu-latest
     environment: pypi  # Must match the environment registered on PyPI.
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "__FLEET_PYTHON_CI__"
 
@@ -2663,7 +2808,7 @@ def audit_structure(project_path: Path, name: str) -> int:
 
     # Load audit decisions (allowed exceptions) from 0011
     assemblyzero_root = Path(config.assemblyzero_root(fmt='auto'))
-    decisions_file =assemblyzero_root / "docs" / "standards" / "0011-audit-decisions.md"
+    decisions_file = assemblyzero_root / "docs" / "standards" / "0011-audit-decisions.md"
     allowed_missing = set()
 
     if decisions_file.exists():
@@ -3819,7 +3964,7 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
 
     # Step 8: Create README.md
     print("\n8. Creating README.md...")
-    create_readme(project_path, args.name)
+    create_readme(project_path, args.name, license_id=args.license)
     print("  Created README.md")
 
     # Step 9: Create LICENSE
@@ -3838,7 +3983,7 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
 
     # Step 11: Create file inventory (required per 0009 standard)
     print("\n11. Creating docs/00003-file-inventory.md...")
-    create_file_inventory(project_path, args.name)
+    create_file_inventory(project_path, args.name, license_id=args.license)
     print("  Created file inventory")
 
     # Step 11a: Create the two non-ephemeral data directories (#1563, #2485).
@@ -3926,8 +4071,8 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
         cwd=project_path,
     )
     run_command(
-        ["git", "commit", "-m", "chore: initialize project with AssemblyZero\n\nCo-Authored-By: Claude Opus 4.7 <noreply@anthropic.com>"],
-        cwd=project_path
+        ["git", "commit", "-m", "chore: initialize project with AssemblyZero"],
+        cwd=project_path,
     )
     print("  Created initial commit (workflows deferred — go via Contents API)")
 
@@ -4043,10 +4188,12 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
             probe_res = subprocess.run(
                 ["git", "check-ignore", "-q", "data-dl/.ignore-probe"],
                 cwd=project_path, capture_output=True, text=True, check=False,
+                timeout=DEFAULT_COMMAND_TIMEOUT_SECONDS, stdin=subprocess.DEVNULL,
             )
             readme_res = subprocess.run(
                 ["git", "check-ignore", "-q", "data-dl/README.md"],
                 cwd=project_path, capture_output=True, text=True, check=False,
+                timeout=DEFAULT_COMMAND_TIMEOUT_SECONDS, stdin=subprocess.DEVNULL,
             )
             if probe_res.returncode not in (0, 1):
                 detail = (probe_res.stderr or probe_res.stdout or "").strip()

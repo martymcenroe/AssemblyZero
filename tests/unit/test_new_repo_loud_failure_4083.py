@@ -225,10 +225,10 @@ class TestPythonBootstrapLoudFailure:
     ):
         monkeypatch.setattr(new_repo, "run_command", lambda *a, **k: _completed(0))
 
-        # :1641 missing description anchor
+        # :1641 missing [project]/[tool.poetry] section for packages directive (#5151)
         proj_anchor = tmp_path / "AnchorFail"
         proj_anchor.mkdir()
-        (proj_anchor / "pyproject.toml").write_text("[tool.poetry]\nname = 'x'\n", encoding="utf-8")
+        (proj_anchor / "pyproject.toml").write_text('name = "x"\n', encoding="utf-8")
         assert new_repo.create_python_project(proj_anchor, "AnchorFail", "mit", enable_pypi=True) is False
         assert "ERROR:" in capsys.readouterr().err
         assert len(operator_alerts) == 1
