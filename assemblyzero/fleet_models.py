@@ -160,7 +160,8 @@ def report(path: Path | None = None) -> list[str]:
     for role in table.get("roles") or {}:
         for name in names_of(table, role):
             entry = (table.get("models") or {}).get(name) or {}
-            lines.append(f"{role:16}{name:22}{entry.get('provider', '?'):12}{entry.get('id', '?')}"
+            # A space stands between the columns, so a name as wide as its column stays apart (#5149).
+            lines.append(f"{role:16} {name:22} {entry.get('provider', '?'):12} {entry.get('id', '?')}"
                          f"  {entry.get('status', '?')}")
     return lines + [f"NO LIVE MODEL: {problem}" for problem in problems(path)]
 
