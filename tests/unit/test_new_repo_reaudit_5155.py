@@ -191,6 +191,12 @@ class TestGitignoreDataDir5155:
         assert check_ignore("data-g/README.md") == 1
         assert check_ignore("data-dl/README.md") == 1
         assert check_ignore("data-dl/paper.pdf") == 0
+        assert check_ignore("data-dl/audio/.gitkeep") == 1
+        assert check_ignore("data-dl/transcripts/.gitkeep") == 1
+        assert check_ignore("data-dl/reference/.gitkeep") == 1
+        assert check_ignore("data-dl/audio/recording.mp3") == 0
+        assert check_ignore("data-dl/transcripts/whisper.txt") == 0
+        assert check_ignore("data-dl/reference/contract.pdf") == 0
 
 
 class TestClassicPatRestSteps14_18_19_5155:
