@@ -9,13 +9,12 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
-from enable_dependabot import (  # noqa: E402
+from enable_dependabot import (
     GROUPED_SECURITY_SWITCH_NOTE,
     dependabot_lane,
     enable_dependabot_for_repo,
     list_fleet_repos,
 )
-
 
 # ────────────────────────────────────────────────────────────────────
 # enable_dependabot_for_repo — dry-run path
@@ -26,13 +25,15 @@ _NOT_SENT = object()
 
 
 def _mock_get_response(
-    status_code: int = 200, sa: dict | None = None, private: object = False,
+    status_code: int = 200,
+    sa: dict | None = _NOT_SENT,
+    private: object = False,
 ) -> MagicMock:
     """GET /repos answer. `private` is the visibility field GitHub always
-    sends; pass _NOT_SENT to leave it out."""
+    sends; pass _NOT_SENT to leave it out. Pass sa=None to model JSON null."""
     r = MagicMock()
     r.status_code = status_code
-    body: dict = {"security_and_analysis": sa or {}}
+    body: dict = {"security_and_analysis": {} if sa is _NOT_SENT else sa}
     if private is not _NOT_SENT:
         body["private"] = private
     r.json.return_value = body
@@ -49,8 +50,10 @@ def _mock_put_or_patch_response(status_code: int = 204) -> MagicMock:
 
 def _routed_get(
     *,
-    first_sa: dict | None = None,
-    after_sa: dict | None = None,
+    first_sa: object = _NOT_SENT,
+    after_sa: object = _NOT_SENT,
+    private: object = False,
+    after_repo_status: int = 200,
     alerts_status: int = 204,
     fixes_status: int = 200,
     fixes_enabled: bool | None = True,
@@ -61,9 +64,11 @@ def _routed_get(
     GET /repos returns `after_sa` (the read-back). Defaults model a repo
     where every setting applied.
     """
-    after_sa = after_sa if after_sa is not None else {
-        "dependabot_security_updates": {"status": "enabled"},
-    }
+    resolved_after_sa = (
+        {"dependabot_security_updates": {"status": "enabled"}}
+        if after_sa is _NOT_SENT
+        else after_sa
+    )
     repo_gets = {"n": 0}
 
     def fake_get(url, **_kwargs):
@@ -76,7 +81,11 @@ def _routed_get(
             )
             return r
         repo_gets["n"] += 1
-        return _mock_get_response(sa=first_sa if repo_gets["n"] == 1 else after_sa)
+        if repo_gets["n"] == 1:
+            return _mock_get_response(sa=first_sa, private=private)
+        return _mock_get_response(
+            status_code=after_repo_status, sa=resolved_after_sa, private=private,
+        )
 
     return fake_get
 
@@ -244,6 +253,92 @@ def test_apply_read_back_mismatch_fails_and_names_it(
     """Writes returned success, but a setting reads back wrong: the repo
     fails, and the action line names the setting, expected and observed."""
     mock_requests.get.side_effect = _routed_get(first_sa={}, **routing)
+    mock_requests.patch.return_value = _mock_put_or_patch_response(200)
+    mock_requests.put.return_value = _mock_put_or_patch_response(204)
+    result = enable_dependabot_for_repo("owner", "repo", pat="fake", apply=True)
+    assert result.ok is False
+    detail = result.actions["READ-BACK"]
+    assert detail.startswith("FAILED READ-BACK: ")
+    assert expected_fragment in detail
+
+
+@pytest.mark.parametrize("after_sa", [None, {}])
+@patch("enable_dependabot.requests")
+def test_apply_read_back_private_repo_null_sa_verified_via_fixes(
+    mock_requests: MagicMock, after_sa: dict | None,
+) -> None:
+    """GitHub omits security_and_analysis (null) on personal private repos.
+    When vulnerability-alerts and automated-security-fixes both read back
+    enabled, read-back succeeds (#5153)."""
+    mock_requests.get.side_effect = _routed_get(
+        first_sa=None, after_sa=after_sa, private=True,
+    )
+    mock_requests.patch.return_value = _mock_put_or_patch_response(200)
+    mock_requests.put.return_value = _mock_put_or_patch_response(204)
+    result = enable_dependabot_for_repo("owner", "repo", pat="fake", apply=True)
+    assert result.ok is True
+    assert result.actions["READ-BACK"] == (
+        "verified: dependabot_security_updates=omitted-on-private"
+        "(verified via automated-security-fixes=enabled), "
+        "vulnerability-alerts=enabled, automated-security-fixes=enabled"
+    )
+
+
+@patch("enable_dependabot.requests")
+def test_apply_read_back_private_repo_populated_sa_enabled(
+    mock_requests: MagicMock,
+) -> None:
+    """Private repo with security_and_analysis populated (e.g., GHAS org) still
+    reports standard verified line (#5153)."""
+    mock_requests.get.side_effect = _routed_get(
+        first_sa={},
+        after_sa={"dependabot_security_updates": {"status": "enabled"}},
+        private=True,
+    )
+    mock_requests.patch.return_value = _mock_put_or_patch_response(200)
+    mock_requests.put.return_value = _mock_put_or_patch_response(204)
+    result = enable_dependabot_for_repo("owner", "repo", pat="fake", apply=True)
+    assert result.ok is True
+    assert result.actions["READ-BACK"] == (
+        "verified: dependabot_security_updates=enabled, "
+        "vulnerability-alerts=enabled, automated-security-fixes=enabled"
+    )
+
+
+@pytest.mark.parametrize(
+    ("routing", "expected_fragment"),
+    [
+        (
+            {"private": False, "after_sa": None},
+            "dependabot_security_updates expected enabled, got absent",
+        ),
+        (
+            {
+                "private": True,
+                "after_sa": {"dependabot_security_updates": {"status": "disabled"}},
+            },
+            "dependabot_security_updates expected enabled, got disabled",
+        ),
+        (
+            {"private": True, "after_sa": None, "after_repo_status": 500},
+            "dependabot_security_updates expected enabled, got HTTP 500",
+        ),
+        (
+            {"private": True, "after_sa": None, "alerts_status": 404},
+            "vulnerability-alerts expected enabled, got disabled",
+        ),
+        (
+            {"private": True, "after_sa": None, "fixes_enabled": False},
+            "automated-security-fixes expected enabled, got disabled",
+        ),
+    ],
+)
+@patch("enable_dependabot.requests")
+def test_apply_read_back_private_and_public_failure_modes_still_fail(
+    mock_requests: MagicMock, routing: dict, expected_fragment: str,
+) -> None:
+    """Every genuine mismatch still fails loud on both private and public repos (#5153)."""
+    mock_requests.get.side_effect = _routed_get(first_sa=None, **routing)
     mock_requests.patch.return_value = _mock_put_or_patch_response(200)
     mock_requests.put.return_value = _mock_put_or_patch_response(204)
     result = enable_dependabot_for_repo("owner", "repo", pat="fake", apply=True)
