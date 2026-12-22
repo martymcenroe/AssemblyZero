@@ -9,12 +9,18 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
+import enable_dependabot
 from enable_dependabot import (
     GROUPED_SECURITY_SWITCH_NOTE,
     dependabot_lane,
     enable_dependabot_for_repo,
     list_fleet_repos,
 )
+
+
+@pytest.fixture(autouse=True)
+def _no_retry_sleep(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(enable_dependabot.time, "sleep", lambda _s: None)
 
 # ────────────────────────────────────────────────────────────────────
 # enable_dependabot_for_repo — dry-run path

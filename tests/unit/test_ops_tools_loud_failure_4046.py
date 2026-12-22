@@ -76,6 +76,10 @@ OUTLIER_PROTECTION = {
 
 
 class TestEnableDependabotLoudFailure:
+    @pytest.fixture(autouse=True)
+    def _no_retry_sleep(self, monkeypatch) -> None:
+        monkeypatch.setattr(enable_dependabot.time, "sleep", lambda _s: None)
+
     def test_enable_dependabot_112_get_non_200_alerts_and_logs_stderr(
         self, monkeypatch, capsys, operator_alerts
     ) -> None:
@@ -170,7 +174,10 @@ class TestEnableDependabotLoudFailure:
 
         res = enable_dependabot.enable_dependabot_for_repo("owner", "repo", "pat", apply=True)
         assert res.ok is False
-        assert put_mock.call_count == 1
+        assert put_mock.call_count == 1 + len(enable_dependabot._TRANSIENT_RETRY_DELAYS_S)
+        assert all(
+            c.args[0].endswith("/vulnerability-alerts") for c in put_mock.call_args_list
+        )
         assert "PUT automated-security-fixes" not in res.actions
         assert "ERROR:" in capsys.readouterr().err
         assert operator_alerts
@@ -193,7 +200,10 @@ class TestEnableDependabotLoudFailure:
 
         res = enable_dependabot.enable_dependabot_for_repo("owner", "repo", "pat", apply=True)
         assert res.ok is False
-        assert put_mock.call_count == 1
+        assert put_mock.call_count == 1 + len(enable_dependabot._TRANSIENT_RETRY_DELAYS_S)
+        assert all(
+            c.args[0].endswith("/vulnerability-alerts") for c in put_mock.call_args_list
+        )
         assert "PUT automated-security-fixes" not in res.actions
         assert "ERROR:" in capsys.readouterr().err
         assert operator_alerts
@@ -233,12 +243,17 @@ class TestEnableDependabotLoudFailure:
         monkeypatch.setattr(
             enable_dependabot.requests, "patch", mock.Mock(return_value=_resp(200))
         )
-        put_mock = mock.Mock(side_effect=[_resp(204), requests.Timeout("fixes timeout")])
+        def _put_fixes_timeout(url: str, **_kwargs: object) -> mock.MagicMock:
+            if url.endswith("/vulnerability-alerts"):
+                return _resp(204)
+            raise requests.Timeout("fixes timeout")
+
+        put_mock = mock.Mock(side_effect=_put_fixes_timeout)
         monkeypatch.setattr(enable_dependabot.requests, "put", put_mock)
 
         res = enable_dependabot.enable_dependabot_for_repo("owner", "repo", "pat", apply=True)
         assert res.ok is False
-        assert put_mock.call_count == 2
+        assert put_mock.call_count == 1 + (1 + len(enable_dependabot._TRANSIENT_RETRY_DELAYS_S))
         err = capsys.readouterr().err
         assert "ERROR:" in err
         assert "Timeout" in err

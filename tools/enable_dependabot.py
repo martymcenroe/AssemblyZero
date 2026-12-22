@@ -51,11 +51,19 @@ import argparse
 import json
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import requests
+
+# Captured at import time so exception handlers keep working even when unit
+# tests patch `enable_dependabot.requests` with a MagicMock.
+_REQUEST_EXCEPTION = requests.RequestException
+_TRANSIENT_RETRY_DELAYS_S: tuple[float, ...] = (1.0, 2.0, 4.0)
+_READ_BACK_RETRY_DELAYS_S: tuple[float, ...] = (1.0, 2.0)
+_MAX_RETRY_AFTER_S = 30
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
@@ -125,6 +133,84 @@ class EnableResult:
     ok: bool  # True iff all actions succeeded (or all were dry-run)
 
 
+def _is_transient_response(resp: Any) -> bool:
+    """True when an HTTP response is transient and worth retrying."""
+    status = getattr(resp, "status_code", 0)
+    if status >= 500 or status == 429:
+        return True
+    if status == 403:
+        headers = getattr(resp, "headers", None)
+        if isinstance(headers, dict):
+            for key, value in headers.items():
+                if key.lower() == "x-ratelimit-remaining" and str(value).strip() == "0":
+                    return True
+    return False
+
+
+def _retry_delay_for_response(resp: Any, default_delay: float) -> float:
+    """Honor numeric Retry-After on 429 (bounded), else use default_delay."""
+    headers = getattr(resp, "headers", None)
+    if isinstance(headers, dict):
+        for key, value in headers.items():
+            if key.lower() == "retry-after":
+                raw = str(value).strip()
+                if raw.isascii() and raw.isdigit():
+                    return float(min(int(raw), _MAX_RETRY_AFTER_S))
+    return default_delay
+
+
+def _http_with_retry(verb: str, url: str, **kwargs: Any) -> Any:
+    """Call `requests.<verb>` with bounded backoff on transient 5xx/429/network errors.
+
+    Routes through module-level `requests.<verb>` so existing tests that patch
+    `enable_dependabot.requests` keep exercising the same seam. Permanent 4xx
+    responses (404, non-ratelimit 403, 422) return immediately on attempt 1.
+    """
+    call = getattr(requests, verb)
+    last_resp: Any = None
+    for attempt in range(len(_TRANSIENT_RETRY_DELAYS_S) + 1):
+        try:
+            resp = call(url, **kwargs)
+        except _REQUEST_EXCEPTION:
+            if attempt >= len(_TRANSIENT_RETRY_DELAYS_S):
+                raise
+            time.sleep(_TRANSIENT_RETRY_DELAYS_S[attempt])
+            continue
+        last_resp = resp
+        if not _is_transient_response(resp) or attempt >= len(_TRANSIENT_RETRY_DELAYS_S):
+            return resp
+        time.sleep(_retry_delay_for_response(resp, _TRANSIENT_RETRY_DELAYS_S[attempt]))
+    return last_resp
+
+
+def _evaluate_read_back(observed: dict[str, str], private: bool) -> tuple[bool, list[str]]:
+    """Evaluate read-back settings; return (private_sa_omitted, mismatches)."""
+    private_sa_omitted = (
+        private
+        and observed.get("dependabot_security_updates") == "absent"
+        and observed.get("vulnerability-alerts") == "enabled"
+        and observed.get("automated-security-fixes") == "enabled"
+    )
+    mismatches = [
+        f"{setting} expected enabled, got {state}"
+        for setting, state in observed.items()
+        if state != "enabled"
+        and not (private_sa_omitted and setting == "dependabot_security_updates")
+    ]
+    return private_sa_omitted, mismatches
+
+
+def _is_read_back_propagation_lag(observed: dict[str, str], private: bool) -> bool:
+    """True when mismatches look like transient disabled/absent lag, not an HTTP error."""
+    bad_states = [
+        state
+        for setting, state in observed.items()
+        if state != "enabled"
+        and not (private and setting == "dependabot_security_updates" and state == "absent")
+    ]
+    return bool(bad_states) and all(state in ("disabled", "absent") for state in bad_states)
+
+
 def _fail_repo_step(repo: str, endpoint: str, detail: str, consequence: str) -> None:
     """Emit a loud stderr ERROR and alert the operator for a failed repo step."""
     print(f"ERROR: enable_dependabot {repo} ({endpoint}): {detail}", file=sys.stderr)
@@ -162,7 +248,8 @@ def enable_dependabot_for_repo(
     actions: dict[str, str] = {}
     before: dict[str, Any] = {}
     try:
-        r = requests.get(
+        r = _http_with_retry(
+            "get",
             f"https://api.github.com/repos/{owner}/{name}",
             headers=headers, timeout=HTTP_TIMEOUT_S,
         )
@@ -183,7 +270,7 @@ def enable_dependabot_for_repo(
         body = r.json()
         before = body.get("security_and_analysis") or {}
         private = body.get("private")
-    except requests.RequestException as e:
+    except _REQUEST_EXCEPTION as e:
         detail = f"ERROR: {type(e).__name__}: {e}"
         _fail_repo_step(
             repo,
@@ -229,7 +316,8 @@ def enable_dependabot_for_repo(
     patch_ep = "PATCH security_and_analysis.dependabot_security_updates"
     if apply:
         try:
-            r = requests.patch(
+            r = _http_with_retry(
+                "patch",
                 f"https://api.github.com/repos/{owner}/{name}",
                 headers=headers,
                 json={
@@ -250,7 +338,7 @@ def enable_dependabot_for_repo(
                 )
                 return EnableResult(repo=repo, before=before, actions=actions, ok=False)
             actions[patch_ep] = f"HTTP {r.status_code}"
-        except requests.RequestException as e:
+        except _REQUEST_EXCEPTION as e:
             detail = f"ERROR: {type(e).__name__}: {e}"
             actions[patch_ep] = detail
             _fail_repo_step(
@@ -269,7 +357,8 @@ def enable_dependabot_for_repo(
     alerts_ep = "PUT vulnerability-alerts"
     if apply:
         try:
-            r = requests.put(
+            r = _http_with_retry(
+                "put",
                 f"https://api.github.com/repos/{owner}/{name}/vulnerability-alerts",
                 headers=headers, timeout=HTTP_TIMEOUT_S,
             )
@@ -284,7 +373,7 @@ def enable_dependabot_for_repo(
                 )
                 return EnableResult(repo=repo, before=before, actions=actions, ok=False)
             actions[alerts_ep] = f"HTTP {r.status_code}"
-        except requests.RequestException as e:
+        except _REQUEST_EXCEPTION as e:
             detail = f"ERROR: {type(e).__name__}: {e}"
             actions[alerts_ep] = detail
             _fail_repo_step(
@@ -301,7 +390,8 @@ def enable_dependabot_for_repo(
     fixes_ep = "PUT automated-security-fixes"
     if apply:
         try:
-            r = requests.put(
+            r = _http_with_retry(
+                "put",
                 f"https://api.github.com/repos/{owner}/{name}/automated-security-fixes",
                 headers=headers, timeout=HTTP_TIMEOUT_S,
             )
@@ -316,7 +406,7 @@ def enable_dependabot_for_repo(
                 )
                 return EnableResult(repo=repo, before=before, actions=actions, ok=False)
             actions[fixes_ep] = f"HTTP {r.status_code}"
-        except requests.RequestException as e:
+        except _REQUEST_EXCEPTION as e:
             detail = f"ERROR: {type(e).__name__}: {e}"
             actions[fixes_ep] = detail
             _fail_repo_step(
@@ -329,7 +419,8 @@ def enable_dependabot_for_repo(
     else:
         actions[fixes_ep] = "DRY-RUN (would PUT)"
 
-    # Step 5: read every applied setting back (#5106 R3, #1340).
+    # Step 5: read every applied setting back (#5106 R3, #1340), allowing a
+    # brief propagation retry if freshly written toggles lag on a new repo.
     if not apply:
         actions[READ_BACK_EP] = (
             "DRY-RUN (would GET each applied setting and compare with enabled)"
@@ -337,7 +428,14 @@ def enable_dependabot_for_repo(
         return EnableResult(repo=repo, before=before, actions=actions, ok=True)
     try:
         observed = read_back_state(owner, name, headers)
-    except requests.RequestException as e:
+        private_sa_omitted, mismatches = _evaluate_read_back(observed, private)
+        for delay_s in _READ_BACK_RETRY_DELAYS_S:
+            if not mismatches or not _is_read_back_propagation_lag(observed, private):
+                break
+            time.sleep(delay_s)
+            observed = read_back_state(owner, name, headers)
+            private_sa_omitted, mismatches = _evaluate_read_back(observed, private)
+    except _REQUEST_EXCEPTION as e:
         detail = f"ERROR: {type(e).__name__}: {e}"
         actions[READ_BACK_EP] = detail
         _fail_repo_step(
@@ -347,21 +445,6 @@ def enable_dependabot_for_repo(
             "the applied Dependabot settings could not be verified for this repo",
         )
         return EnableResult(repo=repo, before=before, actions=actions, ok=False)
-    # GitHub returns `"security_and_analysis": null` on personal-account private
-    # repositories (only public repos and GHAS org repos populate it) and exposes
-    # Dependabot security updates on GET /automated-security-fixes instead (#5153).
-    private_sa_omitted = (
-        private
-        and observed.get("dependabot_security_updates") == "absent"
-        and observed.get("vulnerability-alerts") == "enabled"
-        and observed.get("automated-security-fixes") == "enabled"
-    )
-    mismatches = [
-        f"{setting} expected enabled, got {state}"
-        for setting, state in observed.items()
-        if state != "enabled"
-        and not (private_sa_omitted and setting == "dependabot_security_updates")
-    ]
     if mismatches:
         detail = "FAILED READ-BACK: " + "; ".join(mismatches)
         actions[READ_BACK_EP] = detail
@@ -397,7 +480,7 @@ def read_back_state(owner: str, name: str, headers: dict[str, str]) -> dict[str,
     base = f"https://api.github.com/repos/{owner}/{name}"
     observed: dict[str, str] = {}
 
-    r = requests.get(base, headers=headers, timeout=HTTP_TIMEOUT_S)
+    r = _http_with_retry("get", base, headers=headers, timeout=HTTP_TIMEOUT_S)
     if r.status_code == 200:
         sa = r.json().get("security_and_analysis") or {}
         status = (sa.get("dependabot_security_updates") or {}).get("status")
@@ -405,12 +488,16 @@ def read_back_state(owner: str, name: str, headers: dict[str, str]) -> dict[str,
     else:
         observed["dependabot_security_updates"] = f"HTTP {r.status_code}"
 
-    r = requests.get(f"{base}/vulnerability-alerts", headers=headers, timeout=HTTP_TIMEOUT_S)
+    r = _http_with_retry(
+        "get", f"{base}/vulnerability-alerts", headers=headers, timeout=HTTP_TIMEOUT_S,
+    )
     observed["vulnerability-alerts"] = {204: "enabled", 404: "disabled"}.get(
         r.status_code, f"HTTP {r.status_code}"
     )
 
-    r = requests.get(f"{base}/automated-security-fixes", headers=headers, timeout=HTTP_TIMEOUT_S)
+    r = _http_with_retry(
+        "get", f"{base}/automated-security-fixes", headers=headers, timeout=HTTP_TIMEOUT_S,
+    )
     if r.status_code == 200:
         enabled = r.json().get("enabled")
         observed["automated-security-fixes"] = (

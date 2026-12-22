@@ -29,6 +29,7 @@ import logging
 import os
 import subprocess
 import sys
+import time
 import tomllib
 import urllib.parse
 from dataclasses import dataclass
@@ -112,6 +113,10 @@ except ImportError:
 # classic_pat_session(). gh repo create --source . --push still reads
 # GH_TOKEN for the workflow-scoped initial push — tracked in #1000.
 import requests
+
+_REQUEST_EXCEPTION = requests.RequestException
+_TRANSIENT_HTTP_RETRY_DELAYS_S: tuple[float, ...] = (1.0, 2.0, 4.0)
+_SENTINEL_RETRY_DELAYS_S: tuple[float, ...] = (1.0, 2.0)
 
 try:
     from _pat_session import (
@@ -916,7 +921,10 @@ _LICENSE_DISPLAY = {
 
 
 def create_readme(
-    project_path: Path, name: str, license_id: str = "polyform"
+    project_path: Path,
+    name: str,
+    license_id: str = "polyform",
+    lang: str = "python",
 ) -> None:
     """
     Create the README.md file.
@@ -925,8 +933,23 @@ def create_readme(
         project_path: Path to the project root
         name: Project name
         license_id: License choice ("polyform" or "mit")
+        lang: Project language bootstrap ("python" or "none")
     """
     license_label = _LICENSE_DISPLAY.get(license_id, "PolyForm Noncommercial 1.0.0")
+    if lang == "none":
+        quick_start = """## Quick Start
+
+Add setup and run instructions for this project here."""
+    else:
+        quick_start = """## Quick Start
+
+```bash
+# Installation
+poetry install
+
+# Tests
+poetry run pytest
+```"""
     content = f"""# {name}
 
 > One-line description of what this project does.
@@ -943,15 +966,7 @@ Brief (2-3 sentence) description of the project's purpose and value.
 | Documentation | In Progress |
 | Tests | None |
 
-## Quick Start
-
-```bash
-# Installation
-poetry install  # or npm install
-
-# Run
-poetry run python src/main.py  # or npm start
-```
+{quick_start}
 
 ## Project Structure
 
@@ -1249,14 +1264,19 @@ data/unleashed/
 #
 # `data-dl/*` plus the negation, NOT a bare `data-dl/`: git cannot re-include a
 # file underneath an ignored directory, so the bare form would swallow the README
-# that explains the convention.
+# that explains the convention. Each un-ignored subdirectory also carries its
+# own `<subdir>/*` rule before `!<subdir>/.gitkeep`, because un-ignoring a
+# directory without re-ignoring its contents lets files inside it be committed.
 data-dl/*
 !data-dl/README.md
 !data-dl/audio/
+data-dl/audio/*
 !data-dl/audio/.gitkeep
 !data-dl/transcripts/
+data-dl/transcripts/*
 !data-dl/transcripts/.gitkeep
 !data-dl/reference/
+data-dl/reference/*
 !data-dl/reference/.gitkeep
 
 # NOT ignored, deliberately: data-g/ is source-of-truth the runtime depends on
@@ -2671,6 +2691,7 @@ def configure_repo_settings(github_user: str, repo_name: str, pat: str) -> bool:
         "has_wiki": False,
         "has_projects": False,
         "delete_branch_on_merge": True,
+        "allow_squash_merge": True,
         "allow_merge_commit": False,
         "allow_rebase_merge": False,
     }
@@ -2715,6 +2736,7 @@ def _deploy_workflows_via_contents_api(
     repo_name: str,
     pat: str,
     branch: str = "main",
+    skip_existing: bool = False,
 ) -> tuple[bool, int]:
     """Upload all files under .github/workflows/ via the GitHub Contents API.
 
@@ -2723,17 +2745,23 @@ def _deploy_workflows_via_contents_api(
     so this path uses classic-PAT REST calls instead. Invoked after the
     non-workflow initial commit is already on the remote. (#1000 / ADR-0216.)
 
+    When `skip_existing` is True (used by `--resume`), checks whether each
+    workflow already exists on `branch` first so already-uploaded workflows
+    are skipped cleanly without hitting 422 missing-sha or branch protection.
+
     Args:
         project_path: Local repo root.
         github_user: GitHub username (owner).
-        repo_name: Lowercased repository name.
+        repo_name: Repository name.
         pat: Classic PAT from classic_pat_session().
         branch: Target branch (default "main").
+        skip_existing: Skip files already present on remote `branch`.
 
     Returns:
         (success, count) — success is True iff every workflow file was
-        uploaded (HTTP < 300). count is the number of files uploaded.
-        If the workflows directory is missing or empty, returns (True, 0).
+        uploaded or already present (HTTP < 300). count is the number of
+        files newly uploaded. If the workflows directory is missing or empty,
+        returns (True, 0).
     """
     workflows_dir = project_path / ".github" / "workflows"
     if not workflows_dir.exists():
@@ -2745,6 +2773,42 @@ def _deploy_workflows_via_contents_api(
     uploaded = 0
     for wf in files:
         rel_path = f".github/workflows/{wf.name}"
+        if skip_existing:
+            try:
+                existing = _request_with_retry(
+                    "GET",
+                    f"{_GH_API}/repos/{github_user}/{repo_name}/contents/{rel_path}",
+                    pat,
+                    params={"ref": branch},
+                )
+            except requests.RequestException as e:
+                msg = f"Contents API GET errored for {rel_path}: {type(e).__name__}: {e}"
+                print(f"  ERROR: {msg}", file=sys.stderr)
+                alert_operator(
+                    what=f"check workflow {rel_path} on {github_user}/{repo_name}",
+                    where="tools/new_repo.py, _deploy_workflows_via_contents_api",
+                    cause=msg,
+                    consequence=f"stopped workflow upload after {uploaded} file(s)",
+                    repo=f"{github_user}/{repo_name}",
+                )
+                raise RuntimeError(msg) from e
+            if existing.status_code == 200:
+                print(f"  Already present on {branch}: {rel_path} (skipped)")
+                continue
+            if existing.status_code != 404:
+                msg = (
+                    f"Contents API GET failed for {rel_path}: "
+                    f"HTTP {existing.status_code} — {existing.text[:200]}"
+                )
+                print(f"  ERROR: {msg}", file=sys.stderr)
+                alert_operator(
+                    what=f"check workflow {rel_path} on {github_user}/{repo_name}",
+                    where="tools/new_repo.py, _deploy_workflows_via_contents_api",
+                    cause=msg,
+                    consequence=f"stopped workflow upload after {uploaded} file(s)",
+                    repo=f"{github_user}/{repo_name}",
+                )
+                raise RuntimeError(msg)
         # CRLF normalize before base64 — Path.write_text on Windows
         # writes CRLF, and the Contents API stores bytes verbatim, so
         # without this the workflow lands on origin with CRLF where the
@@ -3092,13 +3156,20 @@ def verify_pr_sentinel_installation(
         "X-GitHub-Api-Version": "2022-11-28",
     }
     full_name = f"{github_user}/{repo_name}"
-    try:
-        r = requests.get(
-            f"https://api.github.com/repos/{full_name}/installation",
-            headers=headers, timeout=30,
-        )
-    except requests.RequestException as e:
-        return False, f"could not query repo installation: {e}"
+    url = f"https://api.github.com/repos/{full_name}/installation"
+    r = None
+    for attempt in range(len(_SENTINEL_RETRY_DELAYS_S) + 1):
+        try:
+            r = requests.get(url, headers=headers, timeout=30)
+        except _REQUEST_EXCEPTION as e:
+            if attempt >= len(_SENTINEL_RETRY_DELAYS_S):
+                return False, f"could not query repo installation: {e}"
+            time.sleep(_SENTINEL_RETRY_DELAYS_S[attempt])
+            continue
+        if (r.status_code >= 500 or r.status_code == 429) and attempt < len(_SENTINEL_RETRY_DELAYS_S):
+            time.sleep(_SENTINEL_RETRY_DELAYS_S[attempt])
+            continue
+        break
     if r.status_code == 200:
         try:
             inst_id = r.json().get("id")
@@ -3444,6 +3515,16 @@ Examples:
         help="Skip GitHub repository creation (local only)"
     )
     parser.add_argument(
+        "--resume",
+        action="store_true",
+        default=False,
+        help="Resume GitHub setup for an existing local repository whose "
+             "initial scaffold is already committed on main. Does not "
+             "overwrite local files; refuses incompatible flags, stale "
+             "worktrees, missing commits, mismatched origin URLs, or "
+             "unrelated remote histories."
+    )
+    parser.add_argument(
         "--license",
         choices=["polyform", "mit"],
         default="polyform",
@@ -3531,6 +3612,30 @@ def main():
         )
         sys.exit(1)
 
+    if args.resume and args.audit:
+        msg = "--resume and --audit cannot be combined."
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert_operator(
+            what=f"parse arguments for repository {args.name}",
+            where="tools/new_repo.py, main",
+            cause=msg,
+            consequence="exited without modifying repository",
+            repo=args.name,
+        )
+        sys.exit(1)
+
+    if args.resume and args.no_github:
+        msg = "--resume converges GitHub setup and cannot be combined with --no-github."
+        print(f"ERROR: {msg}", file=sys.stderr)
+        alert_operator(
+            what=f"parse arguments for repository {args.name}",
+            where="tools/new_repo.py, main",
+            cause=msg,
+            consequence="exited without modifying repository",
+            repo=args.name,
+        )
+        sys.exit(1)
+
     # --no-pypi is now the default; emit deprecation notice if it's used
     if args.no_pypi:
         print("NOTE: --no-pypi is deprecated -- this is now the default. "
@@ -3607,26 +3712,53 @@ def main():
             print(line, file=sys.stderr)
         sys.exit(1)
 
-    # Check if directory already exists
-    if project_path.exists():
-        msg = f"Directory already exists: {project_path}"
-        print(f"ERROR: {msg}", file=sys.stderr)
-        print("Use --audit to check an existing project's structure", file=sys.stderr)
-        alert_operator(
-            what=f"create repository directory for {args.name}",
-            where="tools/new_repo.py, main",
-            cause=msg,
-            consequence="refused to overwrite existing directory",
-            repo=args.name,
-        )
-        sys.exit(1)
+    # Check directory presence: fresh runs refuse an existing path; --resume
+    # requires it and still refuses shadowing copies under any other root.
+    if args.resume:
+        if not project_path.exists():
+            msg = f"Cannot --resume: directory does not exist: {project_path}"
+            print(f"ERROR: {msg}", file=sys.stderr)
+            alert_operator(
+                what=f"resume repository setup for {args.name}",
+                where="tools/new_repo.py, main",
+                cause=msg,
+                consequence="refused to resume nonexistent directory",
+                repo=args.name,
+            )
+            sys.exit(1)
+        other_roots = [
+            r for r in searched if not _same_folder(r, project_path.parent)
+        ]
+        if other_roots:
+            refusal = held_name_refusal(args.name, other_roots)
+            if refusal:
+                for line in refusal:
+                    print(line, file=sys.stderr)
+                sys.exit(1)
+    else:
+        if project_path.exists():
+            msg = f"Directory already exists: {project_path}"
+            print(f"ERROR: {msg}", file=sys.stderr)
+            print(
+                "Use --audit to check an existing project's structure, or --resume "
+                "to finish interrupted GitHub setup for this repository",
+                file=sys.stderr,
+            )
+            alert_operator(
+                what=f"create repository directory for {args.name}",
+                where="tools/new_repo.py, main",
+                cause=msg,
+                consequence="refused to overwrite existing directory",
+                repo=args.name,
+            )
+            sys.exit(1)
 
-    # No other root may hold the name either (#4765 R2).
-    refusal = held_name_refusal(args.name, searched)
-    if refusal:
-        for line in refusal:
-            print(line, file=sys.stderr)
-        sys.exit(1)
+        # No other root may hold the name either (#4765 R2).
+        refusal = held_name_refusal(args.name, searched)
+        if refusal:
+            for line in refusal:
+                print(line, file=sys.stderr)
+            sys.exit(1)
 
     # Get GitHub username (unless --no-github)
     github_user = "owner"
@@ -3653,7 +3785,10 @@ def main():
             )
             sys.exit(1)
 
-    print(f"\nCreating repository: {args.name}")
+    if args.resume:
+        print(f"\nResuming repository setup: {args.name}")
+    else:
+        print(f"\nCreating repository: {args.name}")
     print(f"Location: {project_path}")
     print(f"Visibility: {'public' if args.public else 'private'}")
     print("=" * 60)
@@ -3939,262 +4074,378 @@ def validate_scaffold(project_path: Path) -> tuple[list[str], list[str]]:
     return blocking, advisory
 
 
-def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str) -> None:
-    """Internal repo creation logic, separated for error handling."""
-    # Pre-flight: refuse to proceed if anything already exists at project_path.
-    # No GitHub state should be created when there's a local collision; the
-    # user resolves it and re-runs. Covers the #935 stale-worktree case
-    # plus typos and accidental name reuse.
-    if project_path.exists():
-        kind, recovery_lines = _diagnose_existing_path(project_path)
-        print("\n" + "=" * 60)
-        print("[PRE-FLIGHT] Refusing to proceed: target path already exists")
-        print("=" * 60)
-        print(f"Path: {project_path}")
-        print(f"Kind: {kind}")
-        for line in recovery_lines:
-            print(f"  {line}")
-        print()
-        print("No local files written, no GitHub repo created. Resolve the collision and re-run.")
-        print(
-            f"ERROR: target path already exists ({kind}): {project_path}",
-            file=sys.stderr,
-        )
-        alert_operator(
-            what=f"pre-flight target path for {args.name}",
-            where="tools/new_repo.py, _create_repo",
-            cause=f"target path already exists ({kind}): {project_path}",
-            consequence="refused to scaffold; no local files written and no GitHub repo created",
-            repo=args.name,
-        )
-        sys.exit(1)
+def _origin_url_matches_repo(url: str, github_user: str, repo_name: str) -> bool:
+    """True iff `url` points at github.com/{github_user}/{repo_name} (HTTPS or SSH)."""
+    cleaned = url.strip().rstrip("/").removesuffix(".git")
+    expected = f"{github_user}/{repo_name}".lower()
+    lowered = cleaned.lower()
+    for prefix in (
+        "https://github.com/",
+        "http://github.com/",
+        "git@github.com:",
+        "ssh://git@github.com/",
+    ):
+        if lowered.startswith(prefix):
+            return lowered[len(prefix):] == expected
+    return False
 
-    # Pre-flight: refuse to proceed if the GitHub repo already exists (#1805).
-    # This must run BEFORE the scaffold. Detecting the collision later (at the
-    # create call, which 422s) is too late: by then a fresh initial commit
-    # exists locally, its history is unrelated to the live remote, the push is
-    # rejected, and every downstream step gated on that push -- workflow
-    # upload, repo settings, Dependabot, the post-create hooks -- silently skips. The
-    # visible symptom is a missing second pinentry prompt, which reads as a
-    # broken security flow when the real fault is scaffolding over a live repo.
-    if not args.no_github:
+
+def _validate_resume_local_repo(
+    project_path: Path, github_user: str, repo_name: str,
+) -> str | None:
+    """Validate that `project_path` is a safe local repository to `--resume`.
+
+    Returns None when valid, or an explanatory refusal message when invalid.
+    """
+    if not project_path.exists():
+        return f"target directory does not exist: {project_path}"
+    if project_path.is_file():
+        return f"target path is a regular file, not a repository: {project_path}"
+    git_entry = project_path / ".git"
+    if git_entry.is_file():
+        return f"target path is a git worktree (`.git` is a file), not a primary checkout: {project_path}"
+    if not git_entry.is_dir():
+        return f"target directory has no `.git` directory: {project_path}"
+
+    branch_res = subprocess.run(
+        ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+        cwd=str(project_path), capture_output=True, text=True,
+        timeout=DEFAULT_COMMAND_TIMEOUT_SECONDS, stdin=subprocess.DEVNULL, check=False,
+    )
+    if branch_res.returncode != 0:
+        detail = (branch_res.stderr or branch_res.stdout or "").strip()
+        return (
+            f"local repository has no initial commit on HEAD ({detail or 'unborn branch'}); "
+            "cannot resume an incomplete local scaffold"
+        )
+    branch_name = branch_res.stdout.strip()
+    if branch_name != "main":
+        return (
+            f"local repository is on branch '{branch_name}', expected 'main'; "
+            "refusing to resume on a non-main branch"
+        )
+
+    remote_res = subprocess.run(
+        ["git", "remote", "get-url", "origin"],
+        cwd=str(project_path), capture_output=True, text=True,
+        timeout=DEFAULT_COMMAND_TIMEOUT_SECONDS, stdin=subprocess.DEVNULL, check=False,
+    )
+    if remote_res.returncode == 0:
+        remote_url = remote_res.stdout.strip()
+        if not _origin_url_matches_repo(remote_url, github_user, repo_name):
+            return (
+                f"origin remote '{remote_url}' does not match "
+                f"github.com/{github_user}/{repo_name}; refusing to resume against a different repo"
+            )
+    return None
+
+
+def _http_call_with_retry(verb: str, url: str, **kwargs: Any) -> Any:
+    """Call `requests.<verb>` with bounded retries on transient 5xx/429/network errors.
+
+    Routes through module-level `requests.<verb>` so existing tests that stub
+    `new_repo.requests.post` / `new_repo.requests.get` keep working untouched.
+    On 5xx/429 exhaustion returns the last response so callers report its status.
+    """
+    call = getattr(requests, verb)
+    last_resp: Any = None
+    for attempt in range(len(_TRANSIENT_HTTP_RETRY_DELAYS_S) + 1):
         try:
-            existing = check_remote_repo_exists(github_user, args.name)
-        except RuntimeError as e:
+            resp = call(url, **kwargs)
+        except _REQUEST_EXCEPTION:
+            if attempt >= len(_TRANSIENT_HTTP_RETRY_DELAYS_S):
+                raise
+            time.sleep(_TRANSIENT_HTTP_RETRY_DELAYS_S[attempt])
+            continue
+        last_resp = resp
+        status = getattr(resp, "status_code", 0)
+        if not (status >= 500 or status == 429) or attempt >= len(_TRANSIENT_HTTP_RETRY_DELAYS_S):
+            return resp
+        time.sleep(_TRANSIENT_HTTP_RETRY_DELAYS_S[attempt])
+    return last_resp
+
+
+def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str) -> None:
+    """Internal repo creation (or `--resume` convergence) logic, separated for error handling."""
+    resume = getattr(args, "resume", False) is True
+
+    if resume:
+        resume_err = _validate_resume_local_repo(project_path, github_user, args.name)
+        if resume_err is not None:
             print("\n" + "=" * 60)
-            print("[PRE-FLIGHT] Cannot determine whether the GitHub repo exists")
+            print("[PRE-FLIGHT] Refusing to --resume: local repository check failed")
             print("=" * 60)
-            print(f"Repo:   {github_user}/{args.name}")
-            print(f"Reason: {e}")
+            print(f"Path:   {project_path}")
+            print(f"Reason: {resume_err}")
             print()
-            print("Refusing to scaffold on an unverified name. Fix the cause")
-            print("(`gh auth status`, network) and re-run, or pass --no-github")
-            print("to scaffold locally only.")
-            print()
-            print("No local files written, no GitHub state changed.")
-            msg = f"Cannot determine whether {github_user}/{args.name} exists: {e}"
-            print(f"ERROR: {msg}", file=sys.stderr)
+            print("No local files modified, no GitHub state changed.")
+            print(f"ERROR: cannot --resume {args.name}: {resume_err}", file=sys.stderr)
             alert_operator(
-                what=f"pre-flight remote existence check for {github_user}/{args.name}",
+                what=f"pre-flight --resume validation for {args.name}",
                 where="tools/new_repo.py, _create_repo",
-                cause=msg,
-                consequence="refused to scaffold on unverified repository name",
-                repo=f"{github_user}/{args.name}",
+                cause=resume_err,
+                consequence="refused to resume; no local or GitHub state changed",
+                repo=args.name,
             )
             sys.exit(1)
-
-        if existing is not None:
-            created = str(existing.get("created_at", "unknown"))[:10]
-            print("\n" + "=" * 60)
-            print("[PRE-FLIGHT] Refusing to proceed: GitHub repo already exists")
-            print("=" * 60)
-            print(f"Repo:    {existing.get('html_url', f'{github_user}/{args.name}')}")
-            print(f"Created: {created}")
-            print(f"Private: {existing.get('private', 'unknown')}")
-            print()
-            print("Scaffolding now would build a fresh initial commit whose history")
-            print("is unrelated to that repo. The push would be rejected, and every")
-            print("step gated on a successful push would be skipped -- leaving a")
-            print("local directory that can never push.")
-            print()
-            print("Clone the existing repo instead:")
-            print(f"  gh repo clone {github_user}/{args.name}")
-            print()
-            print("No local files written, no GitHub state changed.")
-            sys.exit(1)
-
-    # Step 1: Create directory
-    print("\n1. Creating directory...")
-    project_path.mkdir(parents=True)
-    print(f"  Created: {project_path}")
-
-    # Step 2: Initialize git
-    print("\n2. Initializing git...")
-    # Name the branch: every later step pushes and protects main. Git for
-    # Windows sets init.defaultBranch=main; Ubuntu's git does not, and a bare
-    # init there made master, so the push failed (#4185).
-    run_command(["git", "init", "--initial-branch=main"], cwd=project_path)
-    run_command(["git", "config", "pull.rebase", "true"], cwd=project_path)
-    print("  Initialized git repository (pull.rebase=true)")
-
-    # Step 3: Create directory structure
-    print("\n3. Creating directory structure...")
-    dirs = create_directory_structure(project_path)
-    print(f"  Created {len(dirs)} directories")
-
-    # Step 4: Create .claude/project.json
-    print("\n4. Creating .claude/project.json...")
-    create_project_json(project_path, args.name, github_user)
-    print("  Created project.json")
-
-    # Step 5: Create .claude/settings.json. Every security hook is registered
-    # centrally by the machine-wide managed settings, so the repo gets no hook
-    # of its own (#4137); the old step 5b, which copied one, is gone.
-    print("\n5. Creating .claude/settings.json...")
-    settings_outcome = create_settings_json(project_path)
-    if settings_outcome == "replaced-unparseable":
-        raise RuntimeError(
-            f"existing .claude/settings.json in {project_path} was unparseable JSON; "
-            "backed up and stopped repository creation"
-        )
-    print("  Created settings.json (security hooks are registered centrally)")
-
-    # Step 6: Create CLAUDE.md
-    print("\n6. Creating CLAUDE.md...")
-    create_claude_md(project_path, args.name, github_user, args.project_type)
-    print("  Created CLAUDE.md")
-
-    # Step 8: Create README.md
-    print("\n8. Creating README.md...")
-    create_readme(project_path, args.name, license_id=args.license)
-    print("  Created README.md")
-
-    # Step 9: Create LICENSE
-    print("\n9. Creating LICENSE...")
-    if args.license == "mit":
-        create_mit_license(project_path, github_user)
-        print("  Created LICENSE (MIT)")
+        print("\nResuming from existing local repository (Steps 1-12 skipped; local files untouched).")
+        python_ok = True
     else:
-        create_license(project_path, github_user)
-        print("  Created LICENSE (PolyForm Noncommercial 1.0.0)")
-
-    # Step 10: Create .gitignore
-    print("\n10. Creating .gitignore...")
-    create_gitignore(project_path)
-    print("  Created .gitignore")
-
-    # Step 11: Create file inventory (required per 0009 standard)
-    print("\n11. Creating docs/00003-file-inventory.md...")
-    create_file_inventory(project_path, args.name, license_id=args.license)
-    print("  Created file inventory")
-
-    # Step 11a: Create the two non-ephemeral data directories (#1563, #2485).
-    # data-g/ is the durable, committed one; data-dl/ is where downloaded bulk
-    # goes so it stops landing in data-g/. Each README carries the full
-    # three-way table, because a README that only describes its own directory
-    # does not help someone deciding which directory to use.
-    print("\n11a. Creating data-g/ and data-dl/ (three-way data convention)...")
-    create_data_g_readme(project_path)
-    print("  Created data-g/README.md and data-dl/README.md")
-
-    # Step 11b: Create .unleashed.json (wrapper configuration)
-    print("\n11b. Creating .unleashed.json...")
-    create_unleashed_json(project_path)
-    print("  Created .unleashed.json (no claude block -- #1727/#1732)")
-
-    # Step 11b2: Bootstrap Python project (#1058) — pyproject.toml,
-    # pytest, pytest-cov, conftest.py. Required for AZ implementation
-    # workflow's red/green TDD phases. Skippable via --lang none.
-    # PyPI publishing scaffold (#1074) is OPT-IN via --pypi (#1269 --
-    # inverted from earlier opt-out via --no-pypi).
-    python_ok = True
-    enable_pypi = (args.lang == "python") and args.pypi
-    if args.lang == "python":
-        if enable_pypi:
-            print("\n11b2. Bootstrapping Python project (poetry init + pytest + PyPI scaffold)...")
-        else:
-            print("\n11b2. Bootstrapping Python project (poetry init + pytest)...")
-        python_ok = create_python_project(
-            project_path,
-            args.name,
-            args.license,
-            enable_pypi=enable_pypi,
-            github_user=github_user,
-        )
-        if python_ok:
-            tail = " + src/{m}/__main__:main + URLs".format(
-                m=args.name.lower().replace("-", "_"),
-            ) if enable_pypi else ""
-            print("  Created pyproject.toml, poetry.lock, dev deps "
-                  "(pytest, pytest-cov), tests/conftest.py" + tail)
-        else:
+        # Pre-flight: refuse to proceed if anything already exists at project_path.
+        # No GitHub state should be created when there's a local collision; the
+        # user resolves it and re-runs. Covers the #935 stale-worktree case
+        # plus typos and accidental name reuse.
+        if project_path.exists():
+            kind, recovery_lines = _diagnose_existing_path(project_path)
+            print("\n" + "=" * 60)
+            print("[PRE-FLIGHT] Refusing to proceed: target path already exists")
+            print("=" * 60)
+            print(f"Path: {project_path}")
+            print(f"Kind: {kind}")
+            for line in recovery_lines:
+                print(f"  {line}")
+            print()
+            print("No local files written, no GitHub repo created. Resolve the collision and re-run.")
             print(
-                "  ERROR: Python bootstrap incomplete (poetry init/add failed). "
-                "Stopping before any GitHub repository is created.",
+                f"ERROR: target path already exists ({kind}): {project_path}",
                 file=sys.stderr,
             )
-            print("  ERROR: Python bootstrap incomplete. Run manually:")
-            print(f"    cd {project_path}")
-            print("    poetry init --no-interaction")
-            print("    poetry add --group dev pytest pytest-cov")
-    else:
-        print("\n11b2. SKIPPED Python bootstrap (--lang none)")
+            alert_operator(
+                what=f"pre-flight target path for {args.name}",
+                where="tools/new_repo.py, _create_repo",
+                cause=f"target path already exists ({kind}): {project_path}",
+                consequence="refused to scaffold; no local files written and no GitHub repo created",
+                repo=args.name,
+            )
+            sys.exit(1)
 
-    # Step 11c: Create GitHub Actions workflows (PyPI release only; #4719)
-    print("\n11c. Creating GitHub Actions workflows...")
-    create_github_workflows(project_path, enable_pypi=enable_pypi)
-    if enable_pypi:
-        print("  Created release.yml (PyPI publish on tag)")
-    else:
-        print("  No workflow files (PyPI publishing is off)")
+        # Pre-flight: refuse to proceed if the GitHub repo already exists (#1805).
+        # This must run BEFORE the scaffold. Detecting the collision later (at the
+        # create call, which 422s) is too late: by then a fresh initial commit
+        # exists locally, its history is unrelated to the live remote, the push is
+        # rejected, and every downstream step gated on that push -- workflow
+        # upload, repo settings, Dependabot, the post-create hooks -- silently skips. The
+        # visible symptom is a missing second pinentry prompt, which reads as a
+        # broken security flow when the real fault is scaffolding over a live repo.
+        if not args.no_github:
+            try:
+                existing = check_remote_repo_exists(github_user, args.name)
+            except RuntimeError as e:
+                print("\n" + "=" * 60)
+                print("[PRE-FLIGHT] Cannot determine whether the GitHub repo exists")
+                print("=" * 60)
+                print(f"Repo:   {github_user}/{args.name}")
+                print(f"Reason: {e}")
+                print()
+                print("Refusing to scaffold on an unverified name. Fix the cause")
+                print("(`gh auth status`, network) and re-run, or pass --no-github")
+                print("to scaffold locally only.")
+                print()
+                print("No local files written, no GitHub state changed.")
+                msg = f"Cannot determine whether {github_user}/{args.name} exists: {e}"
+                print(f"ERROR: {msg}", file=sys.stderr)
+                alert_operator(
+                    what=f"pre-flight remote existence check for {github_user}/{args.name}",
+                    where="tools/new_repo.py, _create_repo",
+                    cause=msg,
+                    consequence="refused to scaffold on unverified repository name",
+                    repo=f"{github_user}/{args.name}",
+                )
+                sys.exit(1)
 
-    # Step 11c2: Create .github/dependabot.yml (#1334). Step 20 enables
-    # Dependabot at the API level (alerts + security updates); without this
-    # file no *version-update* PRs ever fire. Runs after the Python bootstrap
-    # so pyproject.toml is present for ecosystem detection. Lands in the
-    # initial commit (not under .github/workflows/, so no workflow scope).
-    print("\n11c2. Creating .github/dependabot.yml...")
-    db_private = not args.public
-    db_ecos = create_dependabot_config(project_path, private=db_private)
-    print(
-        f"  Created dependabot.yml ({dependabot_lane(db_private)}; "
-        f"ecosystems: {', '.join(db_ecos)})"
-    )
+            if existing is not None:
+                created = str(existing.get("created_at", "unknown"))[:10]
+                print("\n" + "=" * 60)
+                print("[PRE-FLIGHT] Refusing to proceed: GitHub repo already exists")
+                print("=" * 60)
+                print(f"Repo:    {existing.get('html_url', f'{github_user}/{args.name}')}")
+                print(f"Created: {created}")
+                print(f"Private: {existing.get('private', 'unknown')}")
+                print()
+                print("Scaffolding now would build a fresh initial commit whose history")
+                print("is unrelated to that repo. The push would be rejected, and every")
+                print("step gated on a successful push would be skipped -- leaving a")
+                print("local directory that can never push.")
+                print()
+                print("Clone the existing repo instead:")
+                print(f"  gh repo clone {github_user}/{args.name}")
+                print()
+                print("No local files written, no GitHub state changed.")
+                sys.exit(1)
 
-    # Step 12: Initial commit — non-workflow files only.
-    # Workflow files (.github/workflows/*) require the `workflow` scope on
-    # push, which fine-grained PATs lack. Instead of requiring env-scoped
-    # classic PAT for the initial push, we commit non-workflow files here,
-    # push via normal git, then upload workflows via Contents API using an
-    # in-process classic PAT (ADR-0216, #1000).
-    print("\n12. Creating initial commit (non-workflow files)...")
-    run_command(
-        ["git", "add", "--", ".", ":!.github/workflows"],
-        cwd=project_path,
-    )
-    run_command(
-        ["git", "commit", "-m", "chore: initialize project with AssemblyZero"],
-        cwd=project_path,
-    )
-    print("  Created initial commit (workflows deferred — go via Contents API)")
+        # Step 1: Create directory
+        print("\n1. Creating directory...")
+        project_path.mkdir(parents=True)
+        print(f"  Created: {project_path}")
 
-    # Step 12b: If skipping GitHub, commit workflows locally as a second
-    # commit so the local repo is complete. With GitHub in play, workflow
-    # files stay untracked locally until `git pull` brings them back after
-    # the Contents API upload (step 16 below). A repository with no workflow
-    # file (#4719: PyPI off) has nothing to add, and `git add` of a missing
-    # path would fail the run.
-    workflows_dir = project_path / ".github" / "workflows"
-    has_workflows = workflows_dir.is_dir() and any(
-        p.is_file() for p in workflows_dir.iterdir()
-    )
-    if args.no_github and has_workflows:
-        run_command(["git", "add", ".github/workflows"], cwd=project_path)
+        # Step 2: Initialize git
+        print("\n2. Initializing git...")
+        # Name the branch: every later step pushes and protects main. Git for
+        # Windows sets init.defaultBranch=main; Ubuntu's git does not, and a bare
+        # init there made master, so the push failed (#4185). Empty --template=
+        # avoids copying unused sample hooks into .git/hooks.
+        run_command(["git", "init", "--template=", "--initial-branch=main"], cwd=project_path)
+        run_command(["git", "config", "pull.rebase", "true"], cwd=project_path)
+        print("  Initialized git repository (pull.rebase=true)")
+
+        # Step 3: Create directory structure
+        print("\n3. Creating directory structure...")
+        dirs = create_directory_structure(project_path)
+        print(f"  Created {len(dirs)} directories")
+
+        # Step 4: Create .claude/project.json
+        print("\n4. Creating .claude/project.json...")
+        create_project_json(project_path, args.name, github_user)
+        print("  Created project.json")
+
+        # Step 5: Create .claude/settings.json. Every security hook is registered
+        # centrally by the machine-wide managed settings, so the repo gets no hook
+        # of its own (#4137); the old step 5b, which copied one, is gone.
+        print("\n5. Creating .claude/settings.json...")
+        settings_outcome = create_settings_json(project_path)
+        if settings_outcome == "replaced-unparseable":
+            raise RuntimeError(
+                f"existing .claude/settings.json in {project_path} was unparseable JSON; "
+                "backed up and stopped repository creation"
+            )
+        print("  Created settings.json (security hooks are registered centrally)")
+
+        # Step 6: Create CLAUDE.md
+        print("\n6. Creating CLAUDE.md...")
+        create_claude_md(project_path, args.name, github_user, args.project_type)
+        print("  Created CLAUDE.md")
+
+        # Step 8: Create README.md
+        print("\n8. Creating README.md...")
+        create_readme(project_path, args.name, license_id=args.license, lang=args.lang)
+        print("  Created README.md")
+
+        # Step 9: Create LICENSE
+        print("\n9. Creating LICENSE...")
+        if args.license == "mit":
+            create_mit_license(project_path, github_user)
+            print("  Created LICENSE (MIT)")
+        else:
+            create_license(project_path, github_user)
+            print("  Created LICENSE (PolyForm Noncommercial 1.0.0)")
+
+        # Step 10: Create .gitignore
+        print("\n10. Creating .gitignore...")
+        create_gitignore(project_path)
+        print("  Created .gitignore")
+
+        # Step 11: Create file inventory (required per 0009 standard)
+        print("\n11. Creating docs/00003-file-inventory.md...")
+        create_file_inventory(project_path, args.name, license_id=args.license)
+        print("  Created file inventory")
+
+        # Step 11a: Create the two non-ephemeral data directories (#1563, #2485).
+        # data-g/ is the durable, committed one; data-dl/ is where downloaded bulk
+        # goes so it stops landing in data-g/. Each README carries the full
+        # three-way table, because a README that only describes its own directory
+        # does not help someone deciding which directory to use.
+        print("\n11a. Creating data-g/ and data-dl/ (three-way data convention)...")
+        create_data_g_readme(project_path)
+        print("  Created data-g/README.md and data-dl/README.md")
+
+        # Step 11b: Create .unleashed.json (wrapper configuration)
+        print("\n11b. Creating .unleashed.json...")
+        create_unleashed_json(project_path)
+        print("  Created .unleashed.json (no claude block -- #1727/#1732)")
+
+        # Step 11b2: Bootstrap Python project (#1058) — pyproject.toml,
+        # pytest, pytest-cov, conftest.py. Required for AZ implementation
+        # workflow's red/green TDD phases. Skippable via --lang none.
+        # PyPI publishing scaffold (#1074) is OPT-IN via --pypi (#1269 --
+        # inverted from earlier opt-out via --no-pypi).
+        python_ok = True
+        enable_pypi = (args.lang == "python") and args.pypi
+        if args.lang == "python":
+            if enable_pypi:
+                print("\n11b2. Bootstrapping Python project (poetry init + pytest + PyPI scaffold)...")
+            else:
+                print("\n11b2. Bootstrapping Python project (poetry init + pytest)...")
+            python_ok = create_python_project(
+                project_path,
+                args.name,
+                args.license,
+                enable_pypi=enable_pypi,
+                github_user=github_user,
+            )
+            if python_ok:
+                tail = " + src/{m}/__main__:main + URLs".format(
+                    m=args.name.lower().replace("-", "_"),
+                ) if enable_pypi else ""
+                print("  Created pyproject.toml, poetry.lock, dev deps "
+                      "(pytest, pytest-cov), tests/conftest.py" + tail)
+            else:
+                print(
+                    "  ERROR: Python bootstrap incomplete (poetry init/add failed). "
+                    "Stopping before any GitHub repository is created.",
+                    file=sys.stderr,
+                )
+                print("  ERROR: Python bootstrap incomplete. Run manually:")
+                print(f"    cd {project_path}")
+                print("    poetry init --no-interaction")
+                print("    poetry add --group dev pytest pytest-cov")
+        else:
+            print("\n11b2. SKIPPED Python bootstrap (--lang none)")
+
+        # Step 11c: Create GitHub Actions workflows (PyPI release only; #4719)
+        print("\n11c. Creating GitHub Actions workflows...")
+        create_github_workflows(project_path, enable_pypi=enable_pypi)
+        if enable_pypi:
+            print("  Created release.yml (PyPI publish on tag)")
+        else:
+            print("  No workflow files (PyPI publishing is off)")
+
+        # Step 11c2: Create .github/dependabot.yml (#1334). Step 20 enables
+        # Dependabot at the API level (alerts + security updates); without this
+        # file no *version-update* PRs ever fire. Runs after the Python bootstrap
+        # so pyproject.toml is present for ecosystem detection. Lands in the
+        # initial commit (not under .github/workflows/, so no workflow scope).
+        print("\n11c2. Creating .github/dependabot.yml...")
+        db_private = not args.public
+        db_ecos = create_dependabot_config(project_path, private=db_private)
+        print(
+            f"  Created dependabot.yml ({dependabot_lane(db_private)}; "
+            f"ecosystems: {', '.join(db_ecos)})"
+        )
+
+        # Step 12: Initial commit — non-workflow files only.
+        # Workflow files (.github/workflows/*) require the `workflow` scope on
+        # push, which fine-grained PATs lack. Instead of requiring env-scoped
+        # classic PAT for the initial push, we commit non-workflow files here,
+        # push via normal git, then upload workflows via Contents API using an
+        # in-process classic PAT (ADR-0216, #1000).
+        print("\n12. Creating initial commit (non-workflow files)...")
         run_command(
-            ["git", "commit", "-m", "chore: add GitHub Actions workflows"],
+            ["git", "add", "--", ".", ":!.github/workflows"],
             cwd=project_path,
         )
-        print("  Created workflow commit (local-only mode)")
+        run_command(
+            ["git", "commit", "-m", "chore: initialize project with AssemblyZero"],
+            cwd=project_path,
+        )
+        print("  Created initial commit (workflows deferred — go via Contents API)")
+
+        # Step 12b: If skipping GitHub, commit workflows locally as a second
+        # commit so the local repo is complete. With GitHub in play, workflow
+        # files stay untracked locally until `git pull` brings them back after
+        # the Contents API upload (step 16 below). A repository with no workflow
+        # file (#4719: PyPI off) has nothing to add, and `git add` of a missing
+        # path would fail the run.
+        workflows_dir = project_path / ".github" / "workflows"
+        has_workflows = workflows_dir.is_dir() and any(
+            p.is_file() for p in workflows_dir.iterdir()
+        )
+        if args.no_github and has_workflows:
+            run_command(["git", "add", ".github/workflows"], cwd=project_path)
+            run_command(
+                ["git", "commit", "-m", "chore: add GitHub Actions workflows"],
+                cwd=project_path,
+            )
+            print("  Created workflow commit (local-only mode)")
 
     github_created = False
     push_succeeded = False
@@ -4275,56 +4526,73 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
     else:
         print("  [FAIL] data-g/README.md missing")
 
-    # Verify data-dl/ present AND actually ignored (#2485). Presence alone is not
-    # the property that matters -- a data-dl/ that git would happily commit is the
-    # bug this directory exists to prevent, so the check asserts the ignore rule
-    # bites and that the README survives it.
+    # Verify data-dl/ present AND actually ignored, including its canonical
+    # subdirectories (audio/, transcripts/, reference/), while README.md and
+    # .gitkeep files remain tracked (#2485, #5157).
     checks_total += 1
     data_dl_readme = project_path / "data-dl" / "README.md"
-    probe = project_path / "data-dl" / ".ignore-probe"
     dl_ok = False
     dl_error: str | None = None
     if data_dl_readme.exists():
-        try:
-            probe.write_text("", encoding="utf-8")
-            probe_res = subprocess.run(
-                ["git", "check-ignore", "-q", "data-dl/.ignore-probe"],
-                cwd=project_path, capture_output=True, text=True, check=False,
-                timeout=DEFAULT_COMMAND_TIMEOUT_SECONDS, stdin=subprocess.DEVNULL,
-            )
-            readme_res = subprocess.run(
-                ["git", "check-ignore", "-q", "data-dl/README.md"],
-                cwd=project_path, capture_output=True, text=True, check=False,
-                timeout=DEFAULT_COMMAND_TIMEOUT_SECONDS, stdin=subprocess.DEVNULL,
-            )
-            if probe_res.returncode not in (0, 1):
-                detail = (probe_res.stderr or probe_res.stdout or "").strip()
-                dl_error = (
-                    f"git check-ignore failed on data-dl/.ignore-probe "
-                    f"(exit {probe_res.returncode}): {detail}"
+        probe_rels = ["data-dl/.ignore-probe"]
+        tracked_rels = ["data-dl/README.md"]
+        for subdir in ("audio", "transcripts", "reference"):
+            if (project_path / "data-dl" / subdir).is_dir():
+                probe_rels.append(f"data-dl/{subdir}/.ignore-probe")
+                tracked_rels.append(f"data-dl/{subdir}/.gitkeep")
+        dl_ok = True
+        for rel in probe_rels:
+            probe = project_path / rel
+            try:
+                probe.write_text("", encoding="utf-8")
+                probe_res = subprocess.run(
+                    ["git", "check-ignore", "-q", rel],
+                    cwd=project_path, capture_output=True, text=True, check=False,
+                    timeout=DEFAULT_COMMAND_TIMEOUT_SECONDS, stdin=subprocess.DEVNULL,
                 )
-                print(f"  ERROR: {dl_error}", file=sys.stderr)
-            elif readme_res.returncode not in (0, 1):
-                detail = (readme_res.stderr or readme_res.stdout or "").strip()
-                dl_error = (
-                    f"git check-ignore failed on data-dl/README.md "
-                    f"(exit {readme_res.returncode}): {detail}"
+                if probe_res.returncode not in (0, 1):
+                    detail = (probe_res.stderr or probe_res.stdout or "").strip()
+                    dl_error = (
+                        f"git check-ignore failed on {rel} "
+                        f"(exit {probe_res.returncode}): {detail}"
+                    )
+                    print(f"  ERROR: {dl_error}", file=sys.stderr)
+                    dl_ok = False
+                    break
+                if probe_res.returncode != 0:
+                    dl_ok = False
+                    break
+            finally:
+                if probe.exists():
+                    probe.unlink()
+        if dl_ok and dl_error is None:
+            for rel in tracked_rels:
+                keep_res = subprocess.run(
+                    ["git", "check-ignore", "-q", rel],
+                    cwd=project_path, capture_output=True, text=True, check=False,
+                    timeout=DEFAULT_COMMAND_TIMEOUT_SECONDS, stdin=subprocess.DEVNULL,
                 )
-                print(f"  ERROR: {dl_error}", file=sys.stderr)
-            else:
-                dl_ok = (probe_res.returncode == 0) and (readme_res.returncode == 1)
-        finally:
-            if probe.exists():
-                probe.unlink()
+                if keep_res.returncode not in (0, 1):
+                    detail = (keep_res.stderr or keep_res.stdout or "").strip()
+                    dl_error = (
+                        f"git check-ignore failed on {rel} "
+                        f"(exit {keep_res.returncode}): {detail}"
+                    )
+                    print(f"  ERROR: {dl_error}", file=sys.stderr)
+                    dl_ok = False
+                    break
+                if keep_res.returncode != 1:
+                    dl_ok = False
+                    break
     if dl_ok:
-        print("  [PASS] data-dl/ present, ignored, README still tracked")
+        print("  [PASS] data-dl/ (and audio/transcripts/reference) ignored; README and .gitkeep tracked")
         checks_passed += 1
     elif not data_dl_readme.exists():
         print("  [FAIL] data-dl/README.md missing")
     elif dl_error:
         print(f"  [FAIL] data-dl/ ignore verification errored: {dl_error}")
     else:
-        print("  [FAIL] data-dl/ ignore rule wrong (contents must be ignored, README must not)")
+        print("  [FAIL] data-dl/ ignore rule wrong (contents must be ignored, README/.gitkeep must not)")
 
     # Verify settings.json registers no repo-local guard (#4137): a registered
     # hook whose script is missing refuses every file tool in the repo (#3684).
@@ -4464,50 +4732,96 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
                     "X-GitHub-Api-Version": "2022-11-28",
                 }
 
-                # Step 13: Create the GitHub repo via REST API.
+                # Step 13: Create (or verify on --resume) the GitHub repo via REST API.
                 # Replaces `gh repo create --source . --push` which fails for
                 # fine-grained PATs that lack Administration: write (per
                 # ADR-0216 the fine-grained PAT is intentionally lean; admin
                 # operations use the in-process classic PAT). (#1268)
-                print(f"\n13. Creating GitHub repository ({args.name})...")
-                create_resp = requests.post(
-                    "https://api.github.com/user/repos",
-                    headers=_api_headers,
-                    json={
-                        "name": args.name,
-                        "private": not args.public,
-                        "description": f"{args.name} project",
-                    },
-                    timeout=30,
-                )
-                if create_resp.status_code == 201:
-                    print(f"  Created: https://github.com/{github_user}/{args.name}")
-                    github_created = True
-                elif create_resp.status_code == 422:
-                    # 422 typically means "name already exists" -- check
-                    # whether it's THIS user's repo (rerun mode) before failing.
-                    check_resp = requests.get(
+                remote_ahead_of_head = False
+                if resume:
+                    print(f"\n13. Checking GitHub repository ({args.name})...")
+                    existing_resp = _http_call_with_retry(
+                        "get",
                         f"https://api.github.com/repos/{github_user}/{args.name}",
-                        headers=_api_headers, timeout=30,
+                        headers=_api_headers,
+                        timeout=30,
                     )
-                    if check_resp.status_code == 200:
-                        print(f"  Already exists: https://github.com/{github_user}/{args.name}")
-                        print("  Proceeding in rerun mode against existing repo.")
+                    if existing_resp.status_code == 200:
+                        print(f"  Already exists: https://github.com/{github_user}/{args.name} (resuming)")
                         github_created = True
+                    elif existing_resp.status_code == 404:
+                        print(f"  Not found on GitHub; creating {github_user}/{args.name}...")
+                        create_resp = _http_call_with_retry(
+                            "post",
+                            "https://api.github.com/user/repos",
+                            headers=_api_headers,
+                            json={
+                                "name": args.name,
+                                "private": not args.public,
+                                "description": f"{args.name} project",
+                            },
+                            timeout=30,
+                        )
+                        if create_resp.status_code == 201:
+                            print(f"  Created: https://github.com/{github_user}/{args.name}")
+                            github_created = True
+                        else:
+                            msg = (
+                                f"POST /user/repos returned HTTP {create_resp.status_code}: "
+                                f"{create_resp.text[:400]}"
+                            )
+                            print(f"  ERROR: {msg}", file=sys.stderr)
+                            raise RuntimeError(msg)
                     else:
                         msg = (
-                            "422 from POST /user/repos but repository not found: "
-                            f"{create_resp.text[:300]}"
+                            f"GET /repos/{github_user}/{args.name} returned "
+                            f"HTTP {existing_resp.status_code}: {existing_resp.text[:300]}"
                         )
                         print(f"  ERROR: {msg}", file=sys.stderr)
                         raise RuntimeError(msg)
                 else:
-                    msg = (
-                        f"POST /user/repos returned HTTP {create_resp.status_code}: "
-                        f"{create_resp.text[:400]}"
+                    print(f"\n13. Creating GitHub repository ({args.name})...")
+                    create_resp = _http_call_with_retry(
+                        "post",
+                        "https://api.github.com/user/repos",
+                        headers=_api_headers,
+                        json={
+                            "name": args.name,
+                            "private": not args.public,
+                            "description": f"{args.name} project",
+                        },
+                        timeout=30,
                     )
-                    print(f"  ERROR: {msg}", file=sys.stderr)
-                    raise RuntimeError(msg)
+                    if create_resp.status_code == 201:
+                        print(f"  Created: https://github.com/{github_user}/{args.name}")
+                        github_created = True
+                    elif create_resp.status_code == 422:
+                        # 422 typically means "name already exists" -- check
+                        # whether it's THIS user's repo (e.g. retry after 5xx) before failing.
+                        check_resp = _http_call_with_retry(
+                            "get",
+                            f"https://api.github.com/repos/{github_user}/{args.name}",
+                            headers=_api_headers,
+                            timeout=30,
+                        )
+                        if check_resp.status_code == 200:
+                            print(f"  Already exists: https://github.com/{github_user}/{args.name}")
+                            print("  Proceeding in rerun mode against existing repo.")
+                            github_created = True
+                        else:
+                            msg = (
+                                "422 from POST /user/repos but repository not found: "
+                                f"{create_resp.text[:300]}"
+                            )
+                            print(f"  ERROR: {msg}", file=sys.stderr)
+                            raise RuntimeError(msg)
+                    else:
+                        msg = (
+                            f"POST /user/repos returned HTTP {create_resp.status_code}: "
+                            f"{create_resp.text[:400]}"
+                        )
+                        print(f"  ERROR: {msg}", file=sys.stderr)
+                        raise RuntimeError(msg)
 
                 # Step 13b: Set remote + push the initial (non-workflow) commit.
                 # The initial commit excludes .github/workflows (step 12), so
@@ -4533,24 +4847,72 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
                             msg = f"git remote add origin failed: {e}"
                             print(f"  ERROR: {msg}", file=sys.stderr)
                             raise RuntimeError(msg) from e
-                    try:
-                        run_command(
-                            ["git", "push", "-u", "origin", "main"],
-                            cwd=project_path,
+                    need_push = True
+                    if resume:
+                        subprocess.run(
+                            ["git", "fetch", "origin", "main"],
+                            cwd=str(project_path), capture_output=True, text=True,
+                            timeout=60, stdin=subprocess.DEVNULL, check=False,
                         )
-                        push_succeeded = True
-                        print("  Pushed initial commit (workflows uploaded separately via Contents API).")
-                    except Exception as e:
-                        msg = f"git push -u origin main failed: {e}"
-                        print(f"  ERROR: {msg}", file=sys.stderr)
-                        print("  Diagnose: `gh auth status` + `git remote -v`.", file=sys.stderr)
-                        print(
-                            "  Note: a second run of new_repo.py stops on the existing local "
-                            "directory and GitHub repo (it does not resume); push manually "
-                            "with `git push -u origin main` once diagnosed.",
-                            file=sys.stderr,
-                        )
-                        raise RuntimeError(msg) from e
+                        has_remote_main = subprocess.run(
+                            ["git", "rev-parse", "--verify", "origin/main"],
+                            cwd=str(project_path), capture_output=True, text=True,
+                            timeout=DEFAULT_COMMAND_TIMEOUT_SECONDS,
+                            stdin=subprocess.DEVNULL, check=False,
+                        ).returncode == 0
+                        if has_remote_main:
+                            head_in_remote = subprocess.run(
+                                ["git", "merge-base", "--is-ancestor", "HEAD", "origin/main"],
+                                cwd=str(project_path), capture_output=True, text=True,
+                                timeout=DEFAULT_COMMAND_TIMEOUT_SECONDS,
+                                stdin=subprocess.DEVNULL, check=False,
+                            ).returncode == 0
+                            if head_in_remote:
+                                need_push = False
+                                push_succeeded = True
+                                ahead_res = subprocess.run(
+                                    ["git", "rev-list", "--count", "HEAD..origin/main"],
+                                    cwd=str(project_path), capture_output=True, text=True,
+                                    timeout=DEFAULT_COMMAND_TIMEOUT_SECONDS,
+                                    stdin=subprocess.DEVNULL, check=False,
+                                )
+                                ahead_txt = (ahead_res.stdout or "0").strip()
+                                remote_ahead_of_head = ahead_txt.isdigit() and int(ahead_txt) > 0
+                                print("  Remote main already contains local HEAD (push up to date).")
+                            else:
+                                remote_in_head = subprocess.run(
+                                    ["git", "merge-base", "--is-ancestor", "origin/main", "HEAD"],
+                                    cwd=str(project_path), capture_output=True, text=True,
+                                    timeout=DEFAULT_COMMAND_TIMEOUT_SECONDS,
+                                    stdin=subprocess.DEVNULL, check=False,
+                                ).returncode == 0
+                                if not remote_in_head:
+                                    msg = (
+                                        "local main and origin/main have unrelated histories; "
+                                        "refusing to push or modify remote repository"
+                                    )
+                                    print(f"  ERROR: {msg}", file=sys.stderr)
+                                    raise RuntimeError(msg)
+                    if need_push:
+                        try:
+                            run_command(
+                                ["git", "push", "-u", "origin", "main"],
+                                cwd=project_path,
+                            )
+                            push_succeeded = True
+                            print("  Pushed initial commit (workflows uploaded separately via Contents API).")
+                        except Exception as e:
+                            msg = f"git push -u origin main failed: {e}"
+                            print(f"  ERROR: {msg}", file=sys.stderr)
+                            print("  Diagnose: `gh auth status` + `git remote -v`.", file=sys.stderr)
+                            print(
+                                "  Note: a plain second run of new_repo.py without --resume stops "
+                                "on the existing local directory and GitHub repo (it does not resume); "
+                                "fix the cause and re-run with `--resume`, or push manually with "
+                                "`git push -u origin main`.",
+                                file=sys.stderr,
+                            )
+                            raise RuntimeError(msg) from e
 
                 # Step 14: Star the repo (uses pat via REST with retry, #5155).
                 if github_created:
@@ -4573,9 +4935,14 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
                 # Step 15: Upload workflow files via Contents API.
                 if github_created and push_succeeded:
                     print("\n15. Uploading workflow files via Contents API...")
-                    success, count = _deploy_workflows_via_contents_api(
-                        project_path, github_user, args.name, pat,
-                    )
+                    if resume:
+                        success, count = _deploy_workflows_via_contents_api(
+                            project_path, github_user, args.name, pat, skip_existing=True,
+                        )
+                    else:
+                        success, count = _deploy_workflows_via_contents_api(
+                            project_path, github_user, args.name, pat,
+                        )
                     if success:
                         workflows_deployed = True
                         if count > 0:
@@ -4588,8 +4955,8 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
                         raise RuntimeError(msg)
 
                     # Step 16: Sync local repo with the Contents API commits.
-                    # Fetch before moving local workflows aside, and restore on pull failure (#4083).
-                    if workflows_deployed and count > 0:
+                    # Fetch first, move untracked workflows aside, restore on fail (#4083).
+                    if workflows_deployed and (count > 0 or (resume and remote_ahead_of_head)):
                         print("\n16. Syncing local repo with remote workflow commits...")
                         fetch = subprocess.run(
                             ["git", "fetch", "origin", "main"],
@@ -4605,8 +4972,15 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
                         staging_dir = project_path / ".github" / ".workflows-pre-pull"
                         moved_aside = False
                         if workflows_dir.exists():
-                            workflows_dir.rename(staging_dir)
-                            moved_aside = True
+                            tracked_wf = subprocess.run(
+                                ["git", "ls-files", "--", ".github/workflows"],
+                                cwd=str(project_path), capture_output=True, text=True,
+                                timeout=DEFAULT_COMMAND_TIMEOUT_SECONDS,
+                                stdin=subprocess.DEVNULL, check=False,
+                            )
+                            if tracked_wf.returncode == 0 and not tracked_wf.stdout.strip():
+                                workflows_dir.rename(staging_dir)
+                                moved_aside = True
                         pull = subprocess.run(
                             ["git", "pull", "--rebase", "origin", "main"],
                             cwd=str(project_path), capture_output=True, text=True,
@@ -4920,7 +5294,11 @@ def _emit_summary_and_failed(
         if gh_checks_passed < gh_checks_total:
             print("\nWARNING: GitHub-side checks failed. Investigate before opening PRs!")
 
-    poetry_env_path = _detect_poetry_env(project_path) if args.lang == "python" else None
+    resume = getattr(args, "resume", False) is True
+    show_python_env = args.lang == "python" and (
+        not resume or (project_path / "pyproject.toml").exists()
+    )
+    poetry_env_path = _detect_poetry_env(project_path) if show_python_env else None
 
     # Final summary
     if not args.no_github:
@@ -4931,7 +5309,7 @@ def _emit_summary_and_failed(
         # was created with the verbatim case (#1533); the summary must
         # display the same value, not a mutated lowercased form.
         print("  Local scaffold:     OK")
-        if args.lang == "python":
+        if show_python_env:
             print(f"  Python bootstrap:   {'OK' if python_ok else 'FAILED'}")
             if poetry_env_path:
                 print(f"  Poetry environment: {poetry_env_path}")
@@ -5070,12 +5448,13 @@ def stopped_run_guidance(
         lines.extend([
             "State: local scaffold only.",
             (
-                f"A second run of new_repo.py will stop at pre-flight because {abs_path} "
-                "already exists — it does not resume."
+                f"A plain second run of new_repo.py (without --resume) will stop at pre-flight "
+                f"because {abs_path} already exists — it does not resume."
             ),
             (
-                f"Next step: fix the cause, then either remove {abs_path} and run "
-                f"new_repo.py again, or create {repo_url} and push from {abs_path} manually."
+                f"Next step: fix the cause, then run `new_repo.py {repo_name} --resume` to "
+                f"create {repo_url} and finish GitHub setup without overwriting {abs_path} "
+                f"(or remove {abs_path} to start fresh)."
             ),
         ])
         return lines
@@ -5092,8 +5471,8 @@ def stopped_run_guidance(
         lines.extend([
             "State: GitHub repository created and nothing pushed.",
             (
-                f"A second run of new_repo.py will stop at pre-flight because both {abs_path} "
-                f"and {repo_url} already exist — it does not resume."
+                f"A plain second run of new_repo.py (without --resume) will stop at pre-flight "
+                f"because both {abs_path} and {repo_url} already exist — it does not resume."
             ),
             "Diagnose first -- the push uses git's credential helper",
             "(typically `gh` with the fine-grained PAT), and the initial",
@@ -5107,9 +5486,9 @@ def stopped_run_guidance(
             "visible gh storage). The fine-grained PAT is sufficient",
             "for this push; if it isn't, the problem is elsewhere.",
             (
-                f"Next step: push manually from {abs_path} (`git push -u origin main`) and "
-                f"complete remaining settings on {repo_url}, or delete both {abs_path} and "
-                f"the empty repository {repo_url} before running new_repo.py again."
+                f"Next step: fix the cause, then run `new_repo.py {repo_name} --resume` "
+                f"to push from {abs_path} and finish remaining settings on {repo_url} "
+                f"(or delete both {abs_path} and {repo_url} to start fresh)."
             ),
         ])
         return lines
@@ -5125,13 +5504,13 @@ def stopped_run_guidance(
     lines.extend([
         "State: pushed and not configured.",
         (
-            f"A second run of new_repo.py will stop at pre-flight because both {abs_path} "
-            f"and {repo_url} already exist — it does not resume."
+            f"A plain second run of new_repo.py (without --resume) will stop at pre-flight "
+            f"because both {abs_path} and {repo_url} already exist — it does not resume."
         ),
         (
-            "Next step: inspect the SUMMARY above and complete only the failed configuration "
-            f"step(s) on {repo_url} (for example `tools/enable_dependabot.py --repo "
-            f"{github_user}/{repo_name} --apply`, branch protection, repo settings, or hooks)."
+            f"Next step: inspect the SUMMARY above, fix the cause, and run "
+            f"`new_repo.py {repo_name} --resume` to converge the remaining GitHub "
+            f"configuration steps on {repo_url} idempotently."
         ),
     ])
     return lines
