@@ -178,6 +178,10 @@ def _run_main(tmp_path: Path, hook_list: Path, name: str, hook_runner: mock.Mock
         mock.patch("new_repo.check_remote_repo_exists", return_value=None),
         mock.patch("new_repo.DEFAULT_PAT_PATH", pat_file),
         mock.patch.object(new_repo, "requests", fake_requests),
+        mock.patch(
+            "new_repo._request_with_retry",
+            return_value=SimpleNamespace(status_code=204, text="", json=dict),
+        ),
         mock.patch("new_repo._deploy_workflows_via_contents_api", return_value=(True, 0)),
         mock.patch("new_repo.configure_repo_settings", return_value=True),
         mock.patch("new_repo.configure_branch_protection", return_value=True),

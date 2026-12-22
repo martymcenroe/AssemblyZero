@@ -142,6 +142,7 @@ def _run_main(tmp_path: Path, argv: list[str]):
         patch("new_repo.check_remote_repo_exists", return_value=None),
         patch("new_repo.classic_pat_session", _fake_pat_session),
         patch.object(new_repo, "requests", fake_requests),
+        patch("new_repo._request_with_retry", return_value=_response(204)),
         patch("new_repo._deploy_workflows_via_contents_api", return_value=(True, 0)),
         patch("new_repo.configure_repo_settings", return_value=True),
         patch("new_repo.configure_branch_protection", return_value=True),

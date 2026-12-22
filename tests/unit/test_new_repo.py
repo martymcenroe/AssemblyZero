@@ -635,68 +635,80 @@ class TestPythonBootstrap:
 
 
 class TestCanonicalLabels:
-    """T215-T219: create_canonical_labels (#1061)."""
+    """T215-T219: create_canonical_labels (#1061, REST classic-PAT in #5155)."""
 
-    @patch("new_repo.run_command")
-    def test_T215_creates_all_canonical_labels(self, mock_run):
-        """Both implementation and lld labels get created."""
-        mock_run.return_value = completed(returncode=0)
+    @patch("new_repo._request_with_retry")
+    def test_T215_creates_all_canonical_labels(self, mock_req):
+        """Both implementation and lld labels get created via REST POST."""
+        mock_req.return_value = FakeResponse(201)
         from new_repo import create_canonical_labels
-        created, total = create_canonical_labels("martymcenroe", "boostgauge")
+        created, total = create_canonical_labels("martymcenroe", "boostgauge", "pat")
         assert created == 2
         assert total == 2
-        # Both labels were attempted via gh CLI.
-        commands = [call[0][0] for call in mock_run.call_args_list]
-        label_names = [c[3] for c in commands if c[:3] == ["gh", "label", "create"]]
-        assert "implementation" in label_names
-        assert "lld" in label_names
+        posted = [
+            call.kwargs["json"]["name"]
+            for call in mock_req.call_args_list
+            if call.args[0] == "POST"
+        ]
+        assert "implementation" in posted
+        assert "lld" in posted
 
-    @patch("new_repo.run_command")
-    def test_T216_uses_force_for_idempotency(self, mock_run):
-        """gh label create is invoked with --force so reruns succeed."""
-        mock_run.return_value = completed(returncode=0)
-        from new_repo import create_canonical_labels
-        create_canonical_labels("martymcenroe", "TestRepo")
-        for call in mock_run.call_args_list:
-            cmd = call[0][0]
-            assert "--force" in cmd, f"--force missing from: {cmd}"
-
-    @patch("new_repo.run_command")
-    def test_T217_targets_correct_repo(self, mock_run):
-        """--repo flag is set to {github_user}/{repo_name}."""
-        mock_run.return_value = completed(returncode=0)
-        from new_repo import create_canonical_labels
-        create_canonical_labels("martymcenroe", "MyRepo")
-        for call in mock_run.call_args_list:
-            cmd = call[0][0]
-            repo_idx = cmd.index("--repo")
-            assert cmd[repo_idx + 1] == "martymcenroe/MyRepo"
-
-    @patch("new_repo.run_command")
-    def test_T218_partial_failure_returns_partial_count(self, mock_run, capsys):
-        """If one label fails, count reflects only successes; warning printed."""
-        # First call succeeds, second call fails.
-        mock_run.side_effect = [
-            completed(returncode=0),
-            completed(returncode=1, stderr="GraphQL error: insufficient scope"),
+    @patch("new_repo._request_with_retry")
+    def test_T216_updates_via_patch_on_422_for_idempotency(self, mock_req):
+        """When POST returns 422 (label exists), falls back to PATCH so reruns succeed."""
+        mock_req.side_effect = [
+            FakeResponse(422, text="already_exists"),
+            FakeResponse(200),
+            FakeResponse(422, text="already_exists"),
+            FakeResponse(200),
         ]
         from new_repo import create_canonical_labels
-        created, total = create_canonical_labels("martymcenroe", "TestRepo")
+        created, total = create_canonical_labels("martymcenroe", "TestRepo", "pat")
+        assert created == 2
+        assert total == 2
+        methods = [call.args[0] for call in mock_req.call_args_list]
+        assert methods == ["POST", "PATCH", "POST", "PATCH"]
+        patch_urls = [call.args[1] for call in mock_req.call_args_list if call.args[0] == "PATCH"]
+        assert patch_urls[0].endswith("/repos/martymcenroe/TestRepo/labels/implementation")
+        assert patch_urls[1].endswith("/repos/martymcenroe/TestRepo/labels/lld")
+
+    @patch("new_repo._request_with_retry")
+    def test_T217_targets_correct_repo(self, mock_req):
+        """REST endpoint targets /repos/{github_user}/{repo_name}/labels with pat."""
+        mock_req.return_value = FakeResponse(201)
+        from new_repo import create_canonical_labels
+        create_canonical_labels("martymcenroe", "MyRepo", "secret-pat")
+        for call in mock_req.call_args_list:
+            assert call.args[1].endswith("/repos/martymcenroe/MyRepo/labels")
+            assert call.args[2] == "secret-pat"
+
+    @patch("new_repo._request_with_retry")
+    def test_T218_partial_failure_returns_partial_count(self, mock_req, capsys):
+        """If one label fails, count reflects only successes; warning printed."""
+        mock_req.side_effect = [
+            FakeResponse(201),
+            FakeResponse(403, text="insufficient scope"),
+        ]
+        from new_repo import create_canonical_labels
+        created, total = create_canonical_labels("martymcenroe", "TestRepo", "pat")
         assert created == 1
         assert total == 2
         captured = capsys.readouterr()
         assert "WARNING" in captured.out
 
-    @patch("new_repo.run_command")
-    def test_T219_check_false_passed(self, mock_run):
-        """run_command is called with check=False so non-zero exit doesn't raise."""
-        mock_run.return_value = completed(returncode=0)
+    @patch("new_repo._request_with_retry")
+    def test_T219_422_followed_by_patch_error_is_reported(self, mock_req, capsys):
+        """A 422 whose PATCH fallback also fails counts as failure and warns."""
+        mock_req.side_effect = [
+            FakeResponse(201),
+            FakeResponse(422, text="validation failed"),
+            FakeResponse(404, text="Not Found"),
+        ]
         from new_repo import create_canonical_labels
-        create_canonical_labels("martymcenroe", "TestRepo")
-        for call in mock_run.call_args_list:
-            kwargs = call[1] if len(call) > 1 else call.kwargs
-            assert kwargs.get("check") is False, \
-                f"check=False missing from call: {call}"
+        created, total = create_canonical_labels("martymcenroe", "TestRepo", "pat")
+        assert created == 1
+        assert total == 2
+        assert "WARNING" in capsys.readouterr().out
 
 
 class TestMainAuditMode:
@@ -990,13 +1002,16 @@ class TestVerifyBranchProtection:
 
     @patch("new_repo._request_with_retry")
     def test_T293_pass_when_all_dimensions_match(self, mock_req):
-        """enforce_admins=True, 1 review, pr-sentinel check present → (True, ...)."""
+        """All six protection dimensions match fleet standard → (True, ...)."""
         mock_resp = FakeResponse(200, payload={
             "enforce_admins": {"enabled": True},
             "required_pull_request_reviews": {"required_approving_review_count": 1},
             "required_status_checks": {
+                "strict": False,
                 "contexts": ["pr-sentinel / issue-reference"],
             },
+            "allow_force_pushes": {"enabled": False},
+            "allow_deletions": {"enabled": False},
         })
         mock_req.return_value = mock_resp
         ok, msg = verify_branch_protection_on_origin("owner", "repo", "pat")
@@ -1012,8 +1027,11 @@ class TestVerifyBranchProtection:
             "enforce_admins": {"enabled": False},
             "required_pull_request_reviews": {"required_approving_review_count": 1},
             "required_status_checks": {
+                "strict": False,
                 "contexts": ["pr-sentinel / issue-reference"],
             },
+            "allow_force_pushes": {"enabled": False},
+            "allow_deletions": {"enabled": False},
         })
         mock_req.return_value = mock_resp
         ok, msg = verify_branch_protection_on_origin("owner", "repo", "pat")
