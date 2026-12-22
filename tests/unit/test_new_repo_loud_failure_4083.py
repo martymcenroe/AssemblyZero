@@ -133,6 +133,11 @@ def _setup_stubs(
             RequestException=requests.RequestException,
         ),
     )
+    monkeypatch.setattr(
+        new_repo,
+        "_request_with_retry",
+        lambda method, url, pat, **k: SimpleNamespace(status_code=star_status, text="star err"),
+    )
 
 
 class TestDetachStdinLoudFailure:
@@ -285,44 +290,57 @@ class TestNpmSettingsAndGitHubHelpers:
     def test_sites_2139_2142_2167_2168_branch_protection_raises_and_alerts(
         self, monkeypatch, capsys, operator_alerts,
     ):
-        # :2139 main absent
-        monkeypatch.setattr(new_repo.subprocess, "run", lambda *a, **k: _completed(1, stderr="Not Found"))
-        with pytest.raises(RuntimeError, match="Not Found"):
-            new_repo.configure_branch_protection("u", "r", "pat")
-        assert len(operator_alerts) == 1
-
-        # :2142 gh timeout / missing
-        operator_alerts.clear()
-        monkeypatch.setattr(
-            new_repo.subprocess,
-            "run",
-            lambda *a, **k: (_ for _ in ()).throw(FileNotFoundError("gh")),
-        )
-        with pytest.raises(RuntimeError, match="FileNotFoundError"):
-            new_repo.configure_branch_protection("u", "r", "pat")
-        assert len(operator_alerts) == 1
-
-        # :2167 PUT rejected
-        operator_alerts.clear()
-        monkeypatch.setattr(new_repo.subprocess, "run", lambda *a, **k: _completed(0))
+        # :2139 main absent (GET /branches/main returns 404)
         monkeypatch.setattr(
             new_repo,
             "_request_with_retry",
-            lambda *a, **k: SimpleNamespace(status_code=403, text="Forbidden"),
+            lambda *a, **k: SimpleNamespace(status_code=404, text="Not Found"),
         )
-        with pytest.raises(RuntimeError, match="HTTP 403"):
+        with pytest.raises(RuntimeError) as exc_info:
             new_repo.configure_branch_protection("u", "r", "pat")
+        assert "Not Found" in str(exc_info.value)
         assert len(operator_alerts) == 1
 
-        # :2168 PUT network error
+        # :2142 pre-check network error
         operator_alerts.clear()
         monkeypatch.setattr(
             new_repo,
             "_request_with_retry",
-            lambda *a, **k: (_ for _ in ()).throw(requests.ConnectionError("net down")),
+            lambda *a, **k: (_ for _ in ()).throw(requests.Timeout("branch check timed out")),
         )
-        with pytest.raises(RuntimeError, match="ConnectionError"):
+        with pytest.raises(RuntimeError) as exc_info:
             new_repo.configure_branch_protection("u", "r", "pat")
+        assert "Timeout" in str(exc_info.value)
+        assert len(operator_alerts) == 1
+
+        # :2167 PUT rejected (GET returns 200, PUT returns 403)
+        operator_alerts.clear()
+        monkeypatch.setattr(
+            new_repo,
+            "_request_with_retry",
+            lambda method, *a, **k: (
+                SimpleNamespace(status_code=200, text="{}")
+                if method == "GET"
+                else SimpleNamespace(status_code=403, text="Forbidden")
+            ),
+        )
+        with pytest.raises(RuntimeError) as exc_info:
+            new_repo.configure_branch_protection("u", "r", "pat")
+        assert "HTTP 403" in str(exc_info.value)
+        assert len(operator_alerts) == 1
+
+        # :2168 PUT network error (GET returns 200, PUT raises ConnectionError)
+        operator_alerts.clear()
+
+        def _get_ok_put_down(method, *a, **k):
+            if method == "GET":
+                return SimpleNamespace(status_code=200, text="{}")
+            raise requests.ConnectionError("net down")
+
+        monkeypatch.setattr(new_repo, "_request_with_retry", _get_ok_put_down)
+        with pytest.raises(RuntimeError) as exc_info:
+            new_repo.configure_branch_protection("u", "r", "pat")
+        assert "ConnectionError" in str(exc_info.value)
         assert len(operator_alerts) == 1
         assert "ERROR:" in capsys.readouterr().err
 
@@ -371,10 +389,10 @@ class TestNpmSettingsAndGitHubHelpers:
     ):
         monkeypatch.setattr(
             new_repo,
-            "run_command",
-            lambda *a, **k: _completed(1, stderr="scope error"),
+            "_request_with_retry",
+            lambda *a, **k: SimpleNamespace(status_code=403, text="scope error"),
         )
-        created, total = new_repo.create_canonical_labels("u", "r")
+        created, total = new_repo.create_canonical_labels("u", "r", "pat")
         assert created == 0 and total == 2
         assert "ERROR:" in capsys.readouterr().err
         assert len(operator_alerts) == 2
@@ -382,11 +400,12 @@ class TestNpmSettingsAndGitHubHelpers:
         operator_alerts.clear()
         monkeypatch.setattr(
             new_repo,
-            "run_command",
-            lambda *a, **k: (_ for _ in ()).throw(subprocess.TimeoutExpired("gh", 60)),
+            "_request_with_retry",
+            lambda *a, **k: (_ for _ in ()).throw(requests.Timeout("timed out")),
         )
-        with pytest.raises(RuntimeError, match="TimeoutExpired"):
-            new_repo.create_canonical_labels("u", "r")
+        with pytest.raises(RuntimeError) as exc_info:
+            new_repo.create_canonical_labels("u", "r", "pat")
+        assert "Timeout" in str(exc_info.value)
         assert len(operator_alerts) == 1
 
     def test_site_2781_post_create_hook_exception_logs_stderr_and_alerts(

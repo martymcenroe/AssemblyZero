@@ -78,6 +78,14 @@ class _RecordingGitHub(ThreadingHTTPServer):
 class _Handler(BaseHTTPRequestHandler):
     server: _RecordingGitHub
 
+    def do_GET(self) -> None:
+        payload = b"{}"
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
     def do_PUT(self) -> None:
         length = int(self.headers.get("Content-Length", "0"))
         body = json.loads(self.rfile.read(length).decode("utf-8"))

@@ -322,6 +322,11 @@ def _install_create_repo_stubs(monkeypatch, tmp_path: Path, *,
             ConnectionError=_requests.ConnectionError,
         ),
     )
+    monkeypatch.setattr(
+        new_repo,
+        "_request_with_retry",
+        lambda method, url, pat, **k: fake_put(url),
+    )
 
     from assemblyzero.core import alert as alert_mod
     monkeypatch.setattr(alert_mod, "alert_operator", lambda **kw: alerts.append(kw))

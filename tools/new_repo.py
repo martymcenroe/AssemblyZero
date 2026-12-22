@@ -30,6 +30,7 @@ import os
 import subprocess
 import sys
 import tomllib
+import urllib.parse
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -1232,6 +1233,12 @@ coverage.xml
 # Build artifacts
 *.generated.json
 
+# Scratch / working data directory (#5155). Repeated here rather than relying
+# solely on a machine-local global gitignore so a clone onto any host ignores
+# repo-local working data (including data/unleashed/ and data/scratch-*/).
+# Does NOT match data-g/ or data-dl/ because of the trailing slash.
+/data/
+
 # Unleashed session transcripts (auto-generated, untracked)
 data/unleashed/
 
@@ -1799,6 +1806,45 @@ def _inject_poetry_packages(pyproject_text: str, module_name: str) -> str | None
     return pyproject_text.rstrip() + f"\n\n[tool.poetry]\n{packages_line}\n"
 
 
+def _ensure_package_mode_false(pyproject_text: str) -> str | None:
+    """Set `package-mode = false` under `[tool.poetry]` for non-PyPI projects (#5155).
+
+    Poetry 2.x `poetry init` emits a PEP 621 `[project]` table with no
+    `package-mode` override, which defaults to `package-mode = true`. Without a
+    matching `src/<pkg>/` package directory (skipped when `enable_pypi=False`),
+    `poetry install` fails immediately with "No file/folder found for package".
+
+    Idempotent: preserves any explicit `package-mode` line already inside
+    `[tool.poetry]`. Returns None when neither `[tool.poetry]` nor `[project]`
+    exists so the caller fails loud on a malformed pyproject.toml.
+    """
+    lines = pyproject_text.splitlines(keepends=True)
+    tool_poetry_idx = next(
+        (i for i, line in enumerate(lines) if line.strip() == "[tool.poetry]"),
+        None,
+    )
+    if tool_poetry_idx is not None:
+        for line in lines[tool_poetry_idx + 1:]:
+            stripped = line.strip()
+            if stripped.startswith("["):
+                break
+            if not stripped or stripped.startswith("#"):
+                continue
+            if "=" in stripped and stripped.split("=", 1)[0].strip() == "package-mode":
+                return pyproject_text
+        header_body, header_eol = _split_line_ending(lines[tool_poetry_idx])
+        sep = header_eol or "\n"
+        lines[tool_poetry_idx] = header_body + sep
+        lines.insert(tool_poetry_idx + 1, "package-mode = false" + sep)
+        return "".join(lines)
+
+    has_project = any(line.strip() == "[project]" for line in lines)
+    if not has_project:
+        return None
+
+    return pyproject_text.rstrip() + "\n\n[tool.poetry]\npackage-mode = false\n"
+
+
 def create_python_project(
     project_path: Path,
     name: str,
@@ -1891,12 +1937,22 @@ def create_python_project(
 
     # Step 1b: normalize requires-python and license before poetry add so the
     # lock file matches the normalized pyproject.toml and poetry prints no
-    # deprecation warning (#1573, #4818).
+    # deprecation warning (#1573, #4818). For non-PyPI projects (#5155), also
+    # set package-mode = false before poetry add / poetry install so Poetry 2.x
+    # does not require a src/<pkg>/ package directory.
     pyproject = project_path / "pyproject.toml"
     if pyproject.exists():
         try:
             current = pyproject.read_text(encoding="utf-8")
             fixed = _normalize_license(_normalize_requires_python(current))
+            if not enable_pypi:
+                ensured = _ensure_package_mode_false(fixed)
+                if ensured is None:
+                    return _bootstrap_fail(
+                        "set package-mode = false",
+                        "pyproject.toml has neither [project] nor [tool.poetry] section for package-mode",
+                    )
+                fixed = ensured
             if fixed != current:
                 pyproject.write_text(fixed, encoding="utf-8")
         except OSError as e:
@@ -2022,6 +2078,21 @@ def create_python_project(
             pyproject.write_text(current, encoding="utf-8")
         except OSError as e:
             return _bootstrap_fail("write PyPI pyproject.toml additions", str(e))
+    elif pyproject.exists():
+        # Non-PyPI project (#5155): ensure package-mode = false survived poetry add
+        # before regenerating poetry.lock.
+        try:
+            current = pyproject.read_text(encoding="utf-8")
+            ensured = _ensure_package_mode_false(current)
+            if ensured is None:
+                return _bootstrap_fail(
+                    "set package-mode = false",
+                    "pyproject.toml has neither [project] nor [tool.poetry] section for package-mode",
+                )
+            if ensured != current:
+                pyproject.write_text(ensured, encoding="utf-8")
+        except OSError as e:
+            return _bootstrap_fail("set package-mode = false", str(e))
 
     # Step 7: regenerate poetry.lock after the last pyproject.toml mutation
     # (#4518) so `poetry check --lock` exits 0 on the repo's initial commit,
@@ -2474,10 +2545,10 @@ def configure_branch_protection(github_user: str, repo_name: str, pat: str) -> b
     """
     Configure branch protection on the main branch via GitHub REST API.
 
-    The privileged PUT is issued via `requests` using an in-process classic
-    PAT (ADR-0216) so the token never enters the subprocess argv or env block.
-    The branch-existence pre-check stays on `gh api` (read-only, fine-grained
-    PAT suffices and keeps a single source of truth for gh-CLI auth state).
+    Both the branch-existence pre-check and the privileged PUT are issued via
+    `_request_with_retry` using the in-process classic PAT (ADR-0216, #5155) so
+    the token never enters subprocess argv or env and both calls get transient-
+    error retries without depending on `gh` CLI fine-grained scopes.
 
     Sets: require PR, block force push, block deletion, enforce_admins,
     pr-sentinel / issue-reference required check.
@@ -2496,14 +2567,14 @@ def configure_branch_protection(github_user: str, repo_name: str, pat: str) -> b
     """
     full_repo = f"{github_user}/{repo_name}"
     # Branch protection requires at least one commit on main.
-    # Verify remote branch exists before attempting. Read-only — no classic PAT needed.
+    # Verify remote branch exists via classic PAT REST API before attempting (#5155).
     try:
-        check = subprocess.run(
-            ["gh", "api", f"/repos/{full_repo}/branches/main"],
-            capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL,
-            check=False,
+        check = _request_with_retry(
+            "GET",
+            f"{_GH_API}/repos/{full_repo}/branches/main",
+            pat,
         )
-    except (subprocess.TimeoutExpired, FileNotFoundError, OSError) as e:
+    except requests.RequestException as e:
         msg = f"branch-protection pre-check failed for {full_repo}: {type(e).__name__}: {e}"
         print(f"  ERROR: {msg}", file=sys.stderr)
         alert_operator(
@@ -2514,8 +2585,8 @@ def configure_branch_protection(github_user: str, repo_name: str, pat: str) -> b
             repo=full_repo,
         )
         raise RuntimeError(msg) from e
-    if check.returncode != 0:
-        detail = (check.stderr or check.stdout or f"exit {check.returncode}").strip()
+    if check.status_code != 200:
+        detail = f"HTTP {check.status_code}: {check.text[:200]}"
         msg = f"remote branch 'main' check failed for {full_repo}: {detail}"
         print(f"  ERROR: {msg}", file=sys.stderr)
         alert_operator(
@@ -2733,15 +2804,19 @@ _CANONICAL_LABELS: list[tuple[str, str, str]] = [
 ]
 
 
-def create_canonical_labels(github_user: str, repo_name: str) -> tuple[int, int]:
-    """Create canonical AssemblyZero labels on the new repo.
+def create_canonical_labels(
+    github_user: str, repo_name: str, pat: str,
+) -> tuple[int, int]:
+    """Create canonical AssemblyZero labels on the new repo via GitHub REST API (#5155).
 
-    Idempotent via `gh label create --force` — pre-existing labels
-    get updated to the canonical color/description rather than failing.
+    Uses the in-process classic PAT via `_request_with_retry` (ADR-0216) instead
+    of shelling out to `gh label create`. Idempotent: if POST returns HTTP 422
+    (label already exists), falls back to PATCH to update color/description.
 
     Args:
         github_user: GitHub username (owner).
-        repo_name: Lowercased repository name.
+        repo_name: Repository name.
+        pat: Classic PAT obtained via classic_pat_session().
 
     Returns:
         (created, total) — count of labels successfully created/updated
@@ -2750,29 +2825,23 @@ def create_canonical_labels(github_user: str, repo_name: str) -> tuple[int, int]
     repo = f"{github_user}/{repo_name}"
     created = 0
     for name, color, description in _CANONICAL_LABELS:
-        cmd = [
-            "gh", "label", "create", name,
-            "--color", color,
-            "--description", description,
-            "--force",
-            "--repo", repo,
-        ]
+        payload = {"name": name, "color": color, "description": description}
         try:
-            r = run_command(cmd, check=False)
-            if r.returncode == 0:
-                created += 1
-            else:
-                detail = (r.stderr or r.stdout or f"exit {r.returncode}").strip()
-                print(f"  WARNING: failed to create label '{name}': {detail}")
-                print(f"  ERROR: failed to create label '{name}' on {repo}: {detail}", file=sys.stderr)
-                alert_operator(
-                    what=f"create canonical label '{name}' on {repo}",
-                    where="tools/new_repo.py, create_canonical_labels",
-                    cause=detail,
-                    consequence="canonical labels incomplete; repository setup will fail",
-                    repo=repo,
+            resp = _request_with_retry(
+                "POST",
+                f"{_GH_API}/repos/{repo}/labels",
+                pat,
+                json=payload,
+            )
+            if resp.status_code == 422:
+                encoded_name = urllib.parse.quote(name, safe="")
+                resp = _request_with_retry(
+                    "PATCH",
+                    f"{_GH_API}/repos/{repo}/labels/{encoded_name}",
+                    pat,
+                    json={"new_name": name, "color": color, "description": description},
                 )
-        except (subprocess.TimeoutExpired, OSError) as e:
+        except requests.RequestException as e:
             msg = f"error creating label '{name}' on {repo}: {type(e).__name__}: {e}"
             print(f"  ERROR: {msg}", file=sys.stderr)
             alert_operator(
@@ -2783,6 +2852,20 @@ def create_canonical_labels(github_user: str, repo_name: str) -> tuple[int, int]
                 repo=repo,
             )
             raise RuntimeError(msg) from e
+
+        if resp.status_code in (200, 201):
+            created += 1
+        else:
+            detail = f"HTTP {resp.status_code}: {resp.text[:200]}"
+            print(f"  WARNING: failed to create label '{name}': {detail}")
+            print(f"  ERROR: failed to create label '{name}' on {repo}: {detail}", file=sys.stderr)
+            alert_operator(
+                what=f"create canonical label '{name}' on {repo}",
+                where="tools/new_repo.py, create_canonical_labels",
+                cause=detail,
+                consequence="canonical labels incomplete; repository setup will fail",
+                repo=repo,
+            )
     return created, len(_CANONICAL_LABELS)
 
 
@@ -2895,14 +2978,33 @@ def verify_branch_protection_on_origin(
     if reviews.get("required_approving_review_count") != 1:
         actual = reviews.get("required_approving_review_count")
         failures.append(f"required_approving_review_count={actual!r}, want 1")
-    checks = (p.get("required_status_checks") or {}).get("contexts") or []
+    status_checks = p.get("required_status_checks") or {}
+    checks = status_checks.get("contexts") or []
     if "pr-sentinel / issue-reference" not in checks:
         failures.append(
             f"'pr-sentinel / issue-reference' not in required checks ({checks!r})"
         )
+    if status_checks.get("strict") is not REQUIRED_STATUS_CHECKS_STRICT:
+        failures.append(
+            f"required_status_checks.strict={status_checks.get('strict')!r}, "
+            f"want {REQUIRED_STATUS_CHECKS_STRICT!r}"
+        )
+    force_pushes_enabled = (p.get("allow_force_pushes") or {}).get("enabled")
+    if force_pushes_enabled is not False:
+        failures.append(f"allow_force_pushes.enabled={force_pushes_enabled!r}, want False")
+    deletions_enabled = (p.get("allow_deletions") or {}).get("enabled")
+    if deletions_enabled is not False:
+        failures.append(f"allow_deletions.enabled={deletions_enabled!r}, want False")
     if failures:
         return False, "; ".join(failures)
-    return True, "enforce_admins=on, 1 review, pr-sentinel check"
+    return (
+        True,
+        (
+            "enforce_admins=on, 1 review, pr-sentinel check, "
+            f"strict={str(REQUIRED_STATUS_CHECKS_STRICT).lower()}, "
+            "force-push/deletion blocked"
+        ),
+    )
 
 
 def verify_repo_settings_on_origin(
@@ -4450,12 +4552,13 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
                         )
                         raise RuntimeError(msg) from e
 
-                # Step 14: Star the repo (uses pat via REST).
+                # Step 14: Star the repo (uses pat via REST with retry, #5155).
                 if github_created:
                     print("\n14. Starring repository...")
-                    star_resp = requests.put(
-                        f"https://api.github.com/user/starred/{github_user}/{args.name}",
-                        headers=_api_headers, timeout=30,
+                    star_resp = _request_with_retry(
+                        "PUT",
+                        f"{_GH_API}/user/starred/{github_user}/{args.name}",
+                        pat,
                     )
                     if star_resp.status_code in (204, 304):
                         print("  Starred repository")
@@ -4553,10 +4656,10 @@ def _create_repo(project_path: Path, args: argparse.Namespace, github_user: str)
                         print(f"  ERROR: {msg}", file=sys.stderr)
                         raise RuntimeError(msg)
 
-                    # Step 19: Create canonical AZ workflow labels (#1061).
+                    # Step 19: Create canonical AZ workflow labels (#1061, #5155).
                     print("\n19. Creating canonical labels...")
                     created, total = create_canonical_labels(
-                        github_user, args.name
+                        github_user, args.name, pat
                     )
                     labels_counts = (created, total)
                     print(f"  {created}/{total} labels created or updated "
