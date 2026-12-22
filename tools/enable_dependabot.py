@@ -347,10 +347,20 @@ def enable_dependabot_for_repo(
             "the applied Dependabot settings could not be verified for this repo",
         )
         return EnableResult(repo=repo, before=before, actions=actions, ok=False)
+    # GitHub returns `"security_and_analysis": null` on personal-account private
+    # repositories (only public repos and GHAS org repos populate it) and exposes
+    # Dependabot security updates on GET /automated-security-fixes instead (#5153).
+    private_sa_omitted = (
+        private
+        and observed.get("dependabot_security_updates") == "absent"
+        and observed.get("vulnerability-alerts") == "enabled"
+        and observed.get("automated-security-fixes") == "enabled"
+    )
     mismatches = [
         f"{setting} expected enabled, got {state}"
         for setting, state in observed.items()
         if state != "enabled"
+        and not (private_sa_omitted and setting == "dependabot_security_updates")
     ]
     if mismatches:
         detail = "FAILED READ-BACK: " + "; ".join(mismatches)
@@ -362,9 +372,16 @@ def enable_dependabot_for_repo(
             "the repo's Dependabot settings do not match what was applied",
         )
         return EnableResult(repo=repo, before=before, actions=actions, ok=False)
-    actions[READ_BACK_EP] = "verified: " + ", ".join(
-        f"{setting}=enabled" for setting in observed
-    )
+    if private_sa_omitted:
+        actions[READ_BACK_EP] = (
+            "verified: dependabot_security_updates=omitted-on-private"
+            "(verified via automated-security-fixes=enabled), "
+            "vulnerability-alerts=enabled, automated-security-fixes=enabled"
+        )
+    else:
+        actions[READ_BACK_EP] = "verified: " + ", ".join(
+            f"{setting}=enabled" for setting in observed
+        )
     return EnableResult(repo=repo, before=before, actions=actions, ok=True)
 
 
