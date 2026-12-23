@@ -10,3 +10,4 @@
 |---|---|---|
 | `poetry run pytest tests/unit/test_agents_md_5160.py` | 4 passed, 1 warning | `data/5160-test-a.txt` |
 | `poetry run ruff check tests/unit/test_agents_md_5160.py` | All checks passed | `data/5160-ruff-a.txt` |
+| `poetry run pytest` (whole suite, `pyproject.toml` defaults) | 18591 passed, 65 skipped, 107 deselected, 6 xfailed, 39 warnings in 1062.01s | `data/5160-suite-a.txt` |
