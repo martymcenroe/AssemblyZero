@@ -260,15 +260,15 @@ WORKERS = [
     ("worker-3p", "agy-claude-opus-high", "claude-opus-5-5-high"),
     ("worker-3p-fast", "agy-claude-sonnet-high", "claude-sonnet-5-5-high"),
 ]
-# The roles #5149 names as unchanged, each with the model it had before.
+# The roles that remain on their pre-#5149 models (`judge` moved to agy-claude-opus-high under #5162).
 ROLES_BEFORE_5149 = {
     "reviewer": "gemini-neon-high",
     "workflow": "gemini-neon-high",
-    "judge": "gemini-neon-high",
     "vision": "gemini-neon-high",
     "listener": "gemini-hydrogen-low",
     "claude-session": "claude-fable",
 }
+AGY_CLAUDE_ROLES = {"worker-3p", "worker-3p-fast", "judge"}
 AGY_CATALOG = Path(__file__).parent.parent / "fixtures" / "agy_models.txt"
 
 # config's Gemini id set is built when config is imported, from whichever switch is read then. The
@@ -331,15 +331,14 @@ def test_5149_t2_retiring_a_worker_model_stops_its_role_with_no_fallback(role, n
     assert [problem for problem in problems(copy) if f"role {role!r}" in problem]
 
 
-def test_5149_t3_no_named_role_changes_and_only_the_worker_roles_name_the_new_models():
+def test_5149_t3_no_named_role_changes_and_only_expected_roles_name_the_agy_claude_models():
     table = fleet_models.load(fleet_models.FILE)
     roles = table["roles"]
 
     assert {role: roles[role] for role in ROLES_BEFORE_5149} == ROLES_BEFORE_5149
+    assert roles["judge"] == "agy-claude-opus-high"
     new_models = {name for _, name, _ in WORKERS}
-    assert {role for role in roles if new_models & set(fleet_models.names_of(table, role))} == {
-        role for role, _, _ in WORKERS
-    }
+    assert {role for role in roles if new_models & set(fleet_models.names_of(table, role))} == AGY_CLAUDE_ROLES
 
 
 def test_5149_t4_the_gemini_id_set_holds_no_claude_id_so_a_claude_reply_is_still_refused(monkeypatch):
