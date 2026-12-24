@@ -3,8 +3,9 @@
 Every probe and audit call goes through ``gh_api_silent``. These tests put a
 real fake ``gh`` (and a fake ``git``) executable first on ``PATH``, so the
 tool's own ``subprocess.run`` starts a real child process that answers from a
-JSON file in ``tmp_path``. The only other patch is ``time.sleep``, recorded
-so no test waits. Nothing reaches GitHub.
+JSON file in ``tmp_path``. The only other patch is the tool's own
+``time.sleep``, recorded so no test waits for a rate limit (#5163). Nothing
+reaches GitHub.
 """
 
 from __future__ import annotations
@@ -27,7 +28,9 @@ import github_protection_audit as gpa
 
 FAKE_GH = '''
 import json
+import os
 import sys
+import time
 from pathlib import Path
 
 CALLS = Path({calls!r})
@@ -50,6 +53,16 @@ if "--include" not in argv and out.startswith("HTTP/"):
     out = out.split("\\r\\n\\r\\n", 1)[-1]
 sys.stdout.write(out)
 sys.stderr.write(answer["stderr"])
+linger = answer.get("linger")
+if linger:
+    # #5163: close both pipes and stay alive, so the parent has read everything
+    # and still has to wait for this process to exit.
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os.close(1)
+    os.close(2)
+    time.sleep(linger)
+    os._exit(answer["rc"])
 sys.exit(answer["rc"])
 '''
 
@@ -96,13 +109,25 @@ def fake_gh(tmp_path, monkeypatch) -> FakeGh:
     return fake
 
 
+class _ToolTime:
+    """The ``time`` module as the tool sees it: ``sleep`` is recorded, every other name is real."""
+
+    def __init__(self, recorded: list[float]) -> None:
+        self.sleep = recorded.append
+
+    def __getattr__(self, name: str):
+        return getattr(time, name)
+
+
 @pytest.fixture
 def waits(monkeypatch) -> list[float]:
-    # The tool calls time.sleep through the time module it imports, so this
-    # records its waits; patching the module (not gpa.time) lets the test run
-    # against code that has not imported time yet.
+    # Only the tool's own name for the time module is replaced (#5163).
+    # Replacing time.sleep for the whole process also recorded the sleeps of
+    # subprocess's wait loop, which runs while a child that has closed its
+    # pipes has not yet exited: on a loaded machine the tests then failed on
+    # waits the tool never asked for.
     recorded: list[float] = []
-    monkeypatch.setattr(time, "sleep", recorded.append)
+    monkeypatch.setattr(gpa, "time", _ToolTime(recorded))
     return recorded
 
 
@@ -328,3 +353,23 @@ def test_i_report_without_an_error_has_no_incomplete_line() -> None:
         [_probe("PROTECTED")], None, None, ["demo-owner/demo-repo"], "classic", ["probe"]
     )
     assert "INCOMPLETE" not in report
+
+
+def test_j_only_the_tools_own_waits_are_recorded_when_gh_is_slow_to_exit(
+    fake_gh, waits
+) -> None:
+    # #5163: this gh closes its pipes and stays alive, so subprocess.run has
+    # read everything and its own wait loop sleeps until the child exits. On a
+    # loaded machine every gh is this slow. Those sleeps are the standard
+    # library's, never the tool's, and a recorder that takes them fails here.
+    slow_429 = {
+        "stdout": _http("HTTP/2.0 429 Too Many Requests", [], "{}"),
+        "stderr": "gh: HTTP 429",
+        "rc": 1,
+        "linger": 0.2,
+    }
+    fake_gh.answer({"/repos/o/r": [slow_429, dict(OK, linger=0.2)]})
+
+    assert gpa.gh_api_silent("GET", "/repos/o/r") == (200, {"ok": True})
+    assert len(fake_gh.calls()) == 2
+    assert waits == [60]
