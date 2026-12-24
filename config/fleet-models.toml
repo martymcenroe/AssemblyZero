@@ -19,7 +19,7 @@ reviewer = "gemini-neon-high"
 # Every seat of a workflow run in the default profile.
 workflow = "gemini-neon-high"
 # Judges text against a rule.
-judge = "gemini-neon-high"
+judge = "agy-claude-opus-high"
 # A second, independent reader beside the judge.
 second-eye = "codex-sol"
 # Describes and compares pictures.
@@ -125,7 +125,7 @@ id = "claude-fable-5-2"
 status = "live"
 
 # Claude reached through agy. These spend the Google AI Ultra third-party pool, not the Gemini pool,
-# and only the worker roles name them (#5149).
+# and only the worker roles (#5149) and the judge (#5162) name them.
 [models.agy-claude-opus-high]
 provider = "agy"
 id = "claude-opus-5-5-high"
