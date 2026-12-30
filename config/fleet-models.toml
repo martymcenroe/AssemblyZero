@@ -20,10 +20,14 @@ reviewer = "gemini-neon-high"
 workflow = "gemini-neon-high"
 # Judges text against a rule.
 judge = "agy-claude-opus-high"
+# Bulk automated prose judging, translation, and boundary checks on the third-party pool (#5166).
+prose-judge = "agy-claude-sonnet-high"
+translate = "agy-claude-sonnet-high"
+boundary-judge = "agy-claude-sonnet-high"
 # A second, independent reader beside the judge.
 second-eye = "codex-sol"
-# Describes and compares pictures.
-vision = "gemini-neon-high"
+# Describes and compares pictures (Flash-class, off interactive gemini-neon-high, #5166).
+vision = "gemini-hydrogen-low"
 # Hears recordings and transcribes them.
 listener = "gemini-hydrogen-low"
 # The cheapest call that proves the transport answers.
