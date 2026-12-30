@@ -260,15 +260,14 @@ WORKERS = [
     ("worker-3p", "agy-claude-opus-high", "claude-opus-5-5-high"),
     ("worker-3p-fast", "agy-claude-sonnet-high", "claude-sonnet-5-5-high"),
 ]
-# The roles that remain on their pre-#5149 models (`judge` moved to agy-claude-opus-high under #5162).
+# The roles that remain on their pre-#5149 models (`judge` moved under #5162; `vision` moved under #5166).
 ROLES_BEFORE_5149 = {
     "reviewer": "gemini-neon-high",
     "workflow": "gemini-neon-high",
-    "vision": "gemini-neon-high",
     "listener": "gemini-hydrogen-low",
     "claude-session": "claude-fable",
 }
-AGY_CLAUDE_ROLES = {"worker-3p", "worker-3p-fast", "judge"}
+AGY_CLAUDE_ROLES = {"worker-3p", "worker-3p-fast", "judge", "prose-judge", "translate", "boundary-judge"}
 AGY_CATALOG = Path(__file__).parent.parent / "fixtures" / "agy_models.txt"
 
 # config's Gemini id set is built when config is imported, from whichever switch is read then. The
@@ -428,3 +427,24 @@ def test_5142_the_5098_tests_fail_when_the_repository_file_loses_the_claude_sess
     with pytest.raises(AssertionError) as t3:
         test_5098_t3_the_check_passes_and_the_cli_prints_the_session_model()
     assert "claude-session" in str(t3.value)
+
+
+# #5166: automated bulk judging, translation, boundary-checking, and vision roles stay off interactive
+# gemini-neon-high so overnight sweeps never compete with interactive sessions.
+
+BULK_ROLES_5166 = {
+    "prose-judge": ("agy-claude-sonnet-high", "agy", "claude-sonnet-5-5-high"),
+    "translate": ("agy-claude-sonnet-high", "agy", "claude-sonnet-5-5-high"),
+    "boundary-judge": ("agy-claude-sonnet-high", "agy", "claude-sonnet-5-5-high"),
+    "vision": ("gemini-hydrogen-low", "agy", "gemini-4-hydrogen-low"),
+}
+
+
+@pytest.mark.parametrize(("role", "expected"), sorted(BULK_ROLES_5166.items()))
+def test_5166_bulk_roles_resolve_live_and_off_interactive_gemini_neon_high(role, expected):
+    name, provider, model_id = expected
+    resolved = model_for(role, fleet_models.FILE)
+
+    assert resolved == Model(role=role, name=name, provider=provider, id=model_id)
+    assert resolved.name != "gemini-neon-high"
+    assert problems(fleet_models.FILE) == []
