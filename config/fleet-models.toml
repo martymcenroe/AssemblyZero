@@ -1,5 +1,8 @@
-# The fleet's one model switch. Every tool asks this file which model plays its role, so changing a
-# word here changes every tool that plays that role. No tool names a model itself.
+# THIS IS THE BACKUP COPY. The live switch is `fleet-models.toml` at the Projects root, beside this
+# checkout. This copy is read only where nothing is installed there, as in CI or a standalone checkout.
+# Where a switch is installed, an edit here changes nothing. Keep its roles the same as the live ones.
+#
+# The switch says which model plays each role. No tool names a model itself. In the copy that is read:
 #
 #   To change a role's model: change its word under [roles].
 #   To retire a model: set its status to "retired" under [models]. Every role on it then stops loud.
@@ -9,7 +12,7 @@
 #     2. under [roles], second-eye = "codex-sol"
 #
 # A role whose model is not live stops its tool, naming the role and the model. Nothing falls back to
-# another model. Check the whole file with:
+# another model. Check the whole of the copy that is read with:
 #
 #     python assemblyzero/fleet_models.py --check
 
@@ -19,7 +22,7 @@ reviewer = "gemini-neon-high"
 # Every seat of a workflow run in the default profile.
 workflow = "gemini-neon-high"
 # Judges text against a rule.
-judge = "agy-claude-opus-high"
+judge = "gemini-neon-high"
 # Bulk automated prose judging, translation, and boundary checks on the third-party pool (#5166).
 prose-judge = "agy-claude-sonnet-high"
 translate = "agy-claude-sonnet-high"
@@ -129,7 +132,7 @@ id = "claude-fable-5-2"
 status = "live"
 
 # Claude reached through agy. These spend the Google AI Ultra third-party pool, not the Gemini pool,
-# and only the worker roles (#5149) and the judge (#5162) name them.
+# and only the worker roles (#5149) and the bulk judging and translation roles (#5166) name them.
 [models.agy-claude-opus-high]
 provider = "agy"
 id = "claude-opus-5-5-high"
