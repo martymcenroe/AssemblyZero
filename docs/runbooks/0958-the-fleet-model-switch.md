@@ -1,6 +1,13 @@
 # 0958: The fleet model switch
 
-`config/fleet-models.toml` names, for each role a model plays, the model that plays it. Every tool asks it, through `assemblyzero/fleet_models.py`, and no tool names a model itself. The file is read when a tool runs, so an edit takes effect at the next run, with no deploy.
+`fleet-models.toml` names, for each role a model plays, the model that plays it. Every tool asks it, through `assemblyzero/fleet_models.py`, and no tool names a model itself.
+
+There are two copies, and only one is read:
+
+- **The live switch** is the one the operator installs at the Projects root, beside this checkout. Where it exists, it is the one read, and a change to a role is made in its source and installed.
+- **The backup** is this checkout's `config/fleet-models.toml`. It is read only where nothing is installed, as in CI or a standalone checkout. Where a switch is installed, an edit to the backup changes nothing. Keep its roles the same as the live ones.
+
+An installed copy that cannot be read stops the run; nothing falls back to the backup. The steps below are for whichever copy is read, and `--check` reports that copy.
 
 ## Change a role's model
 

@@ -260,14 +260,16 @@ WORKERS = [
     ("worker-3p", "agy-claude-opus-high", "claude-opus-5-5-high"),
     ("worker-3p-fast", "agy-claude-sonnet-high", "claude-sonnet-5-5-high"),
 ]
-# The roles that remain on their pre-#5149 models (`judge` moved under #5162; `vision` moved under #5166).
+# The roles on their pre-#5149 models (`judge` moved under #5162 and back under #5168; `vision` moved
+# under #5166).
 ROLES_BEFORE_5149 = {
     "reviewer": "gemini-neon-high",
     "workflow": "gemini-neon-high",
+    "judge": "gemini-neon-high",
     "listener": "gemini-hydrogen-low",
     "claude-session": "claude-fable",
 }
-AGY_CLAUDE_ROLES = {"worker-3p", "worker-3p-fast", "judge", "prose-judge", "translate", "boundary-judge"}
+AGY_CLAUDE_ROLES = {"worker-3p", "worker-3p-fast", "prose-judge", "translate", "boundary-judge"}
 AGY_CATALOG = Path(__file__).parent.parent / "fixtures" / "agy_models.txt"
 
 # config's Gemini id set is built when config is imported, from whichever switch is read then. The
@@ -335,7 +337,6 @@ def test_5149_t3_no_named_role_changes_and_only_expected_roles_name_the_agy_clau
     roles = table["roles"]
 
     assert {role: roles[role] for role in ROLES_BEFORE_5149} == ROLES_BEFORE_5149
-    assert roles["judge"] == "agy-claude-opus-high"
     new_models = {name for _, name, _ in WORKERS}
     assert {role for role in roles if new_models & set(fleet_models.names_of(table, role))} == AGY_CLAUDE_ROLES
 
